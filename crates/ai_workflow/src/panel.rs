@@ -1,0 +1,412 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use gpui::{
+    Action, AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, WeakEntity,
+    Window, div, px,
+};
+use ui::{
+    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Label, LabelSize, ListItem,
+    ListItemSpacing, prelude::*,
+};
+use uuid::Uuid;
+use workspace::Workspace;
+use workspace::dock::{DockPosition, Panel, PanelEvent};
+
+use crate::ToggleFocus;
+use crate::canvas_view::WorkflowView;
+use crate::graph::{
+    TopologyKind, WorkflowGraph, default_workflows_dir, delete_workflow, load_workflows,
+    save_workflow,
+};
+use crate::runner::discover_workspace_context_files;
+
+const WORKFLOW_PANEL_KEY: &str = "AiWorkflowPanel";
+
+pub struct WorkflowPanel {
+    workspace: WeakEntity<Workspace>,
+    focus_handle: FocusHandle,
+    position: DockPosition,
+    workflows_dir: PathBuf,
+    workflows: Vec<WorkflowGraph>,
+    discovered_context_files: Vec<String>,
+    status_message: Option<(SharedString, bool)>,
+}
+
+impl WorkflowPanel {
+    pub async fn load(
+        workspace: WeakEntity<Workspace>,
+        mut cx: AsyncWindowContext,
+    ) -> Result<Entity<Self>> {
+        workspace.update_in(&mut cx, |workspace, _window, cx| {
+            let cwd = resolve_workspace_cwd(workspace, cx);
+            cx.new(|cx| Self::new(workspace.weak_handle(), cwd, cx))
+        })
+    }
+
+    pub fn new(workspace: WeakEntity<Workspace>, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
+        let workflows_dir = default_workflows_dir();
+        let (workflows, status_message) = match load_workflows(&workflows_dir) {
+            Ok(loaded) => (loaded, None),
+            Err(error) => (
+                Vec::new(),
+                Some((
+                    SharedString::from(format!("Failed to load workflows: {error:#}")),
+                    true,
+                )),
+            ),
+        };
+        let discovered_context_files = discover_workspace_context_files(&cwd);
+
+        Self {
+            workspace,
+            focus_handle: cx.focus_handle(),
+            position: DockPosition::Left,
+            workflows_dir,
+            workflows,
+            discovered_context_files,
+            status_message,
+        }
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        match load_workflows(&self.workflows_dir) {
+            Ok(loaded) => {
+                self.workflows = loaded;
+                self.status_message = None;
+            }
+            Err(error) => {
+                self.status_message = Some((
+                    SharedString::from(format!("Failed to reload workflows: {error:#}")),
+                    true,
+                ));
+            }
+        }
+        if let Some(cwd) = self.current_cwd(cx) {
+            self.discovered_context_files = discover_workspace_context_files(&cwd);
+        }
+        cx.notify();
+    }
+
+    pub fn create_from_template(
+        &mut self,
+        template: WorkflowGraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match save_workflow(&self.workflows_dir, &template) {
+            Ok(_) => {
+                self.workflows.push(template.clone());
+                self.workflows.sort_by(|left, right| left.name.cmp(&right.name));
+                self.status_message = None;
+                self.open_workflow(template, window, cx);
+            }
+            Err(error) => {
+                self.status_message = Some((
+                    SharedString::from(format!("Failed to save workflow: {error:#}")),
+                    true,
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    fn delete_saved_workflow(&mut self, workflow_id: Uuid, cx: &mut Context<Self>) {
+        if let Err(error) = delete_workflow(&self.workflows_dir, workflow_id) {
+            self.status_message = Some((
+                SharedString::from(format!("Failed to delete workflow: {error:#}")),
+                true,
+            ));
+        } else {
+            self.workflows.retain(|workflow| workflow.id != workflow_id);
+        }
+        cx.notify();
+    }
+
+    pub fn open_workflow(
+        &mut self,
+        workflow: WorkflowGraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = workflow
+            .cwd
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| self.current_cwd(cx))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let workflows_dir = self.workflows_dir.clone();
+
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            if let Err(error) = workspace.update(cx, |workspace, cx| {
+                let view = cx.new(|cx| WorkflowView::new(workflow, workflows_dir, cwd, window, cx));
+                workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+            }) {
+                log::warn!("failed to open WorkflowView in workspace: {error:#}");
+            }
+        });
+    }
+
+    fn current_cwd(&self, cx: &App) -> Option<PathBuf> {
+        self.workspace
+            .read_with(cx, |workspace, cx| resolve_workspace_cwd(workspace, cx))
+            .ok()
+    }
+}
+
+fn resolve_workspace_cwd(workspace: &Workspace, cx: &App) -> PathBuf {
+    workspace
+        .project()
+        .read(cx)
+        .visible_worktrees(cx)
+        .next()
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl Focusable for WorkflowPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EventEmitter<PanelEvent> for WorkflowPanel {}
+
+impl Panel for WorkflowPanel {
+    fn persistent_name() -> &'static str {
+        "AI Workflows"
+    }
+
+    fn panel_key() -> &'static str {
+        WORKFLOW_PANEL_KEY
+    }
+
+    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
+        self.position
+    }
+
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        matches!(position, DockPosition::Left | DockPosition::Right)
+    }
+
+    fn set_position(
+        &mut self,
+        position: DockPosition,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.position = position;
+        cx.notify();
+    }
+
+    fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
+        px(280.0)
+    }
+
+    fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
+        Some(IconName::ListTree)
+    }
+
+    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("AI Workflows (Harness & Context Graph)")
+    }
+
+    fn toggle_action(&self) -> Box<dyn Action> {
+        Box::new(ToggleFocus)
+    }
+
+    fn activation_priority(&self) -> u32 {
+        12
+    }
+}
+
+impl Render for WorkflowPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border_color = cx.theme().colors().border;
+        let panel_bg = cx.theme().colors().panel_background;
+
+        let workflow_items: Vec<AnyElement> = self
+            .workflows
+            .iter()
+            .map(|workflow| {
+                let workflow_id = workflow.id;
+                let workflow_for_open = workflow.clone();
+                let topology = workflow.analyze_topology().kind;
+                let badge = match topology {
+                    TopologyKind::Dag => "DAG",
+                    TopologyKind::CyclicLoop => "LOOP",
+                };
+                let badge_color = match topology {
+                    TopologyKind::Dag => Color::Accent,
+                    TopologyKind::CyclicLoop => Color::Warning,
+                };
+
+                ListItem::new(SharedString::from(format!("wf-item-{workflow_id}")))
+                    .spacing(ListItemSpacing::Dense)
+                    .start_slot(
+                        Icon::new(IconName::ListTree)
+                            .size(IconSize::Small)
+                            .color(badge_color),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                Label::new(badge)
+                                    .size(LabelSize::XSmall)
+                                    .color(badge_color),
+                            )
+                            .child(
+                                Label::new(workflow.name.clone())
+                                    .size(LabelSize::Small)
+                                    .single_line()
+                                    .truncate(),
+                            ),
+                    )
+                    .end_slot(
+                        IconButton::new(
+                            SharedString::from(format!("wf-delete-{workflow_id}")),
+                            IconName::Trash,
+                        )
+                        .icon_size(IconSize::XSmall)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.delete_saved_workflow(workflow_id, cx);
+                        })),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_workflow(workflow_for_open.clone(), window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        v_flex()
+            .key_context("AiWorkflowPanel")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(panel_bg)
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_2()
+                    .py_1p5()
+                    .justify_between()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border_color)
+                    .child(Label::new("AI Workflows").size(LabelSize::Small))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                IconButton::new("wf-refresh", IconName::RotateCw)
+                                    .icon_size(IconSize::XSmall)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh(cx);
+                                    })),
+                            )
+                            .child(
+                                IconButton::new("wf-new-loop", IconName::Plus)
+                                    .icon_size(IconSize::Small)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.create_from_template(
+                                            WorkflowGraph::template_agents_skill_loop(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .p_2()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(border_color)
+                    .child(
+                        Button::new("wf-tpl-loop", "+ AGENTS/Skill Loop")
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.create_from_template(
+                                    WorkflowGraph::template_agents_skill_loop(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("wf-tpl-db", "+ DB -> AI")
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.create_from_template(
+                                    WorkflowGraph::template_db_to_ai_graph(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+            .when_some(self.status_message.clone(), |element, (message, is_error)| {
+                element.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(border_color)
+                        .child(
+                            Label::new(message)
+                                .size(LabelSize::XSmall)
+                                .color(if is_error { Color::Error } else { Color::Muted }),
+                        ),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("wf-list-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(workflow_items.is_empty(), |element| {
+                        element.p_3().child(
+                            Label::new("Create a workflow from a template above to visualize AGENTS.md, Skills, Harness steps, and Loops.")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                    })
+                    .children(workflow_items),
+            )
+            .when(!self.discovered_context_files.is_empty(), |element| {
+                element.child(
+                    v_flex()
+                        .p_2()
+                        .gap_1()
+                        .border_t_1()
+                        .border_color(border_color)
+                        .child(
+                            Label::new("Detected Context / Skills")
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .children(
+                            self.discovered_context_files
+                                .iter()
+                                .take(6)
+                                .map(|path| {
+                                    Label::new(path.clone())
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Accent)
+                                        .single_line()
+                                        .truncate()
+                                }),
+                        ),
+                )
+            })
+    }
+}

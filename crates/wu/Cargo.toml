@@ -59,6 +59,8 @@ required-features = ["visual-tests"]
 [dependencies]
 activity_indicator.workspace = true
 agent_chat.workspace = true
+ai_workflow.workspace = true
+db_client.workspace = true
 anyhow.workspace = true
 askpass.workspace = true
 assets.workspace = true

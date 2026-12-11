@@ -58,3 +58,6 @@ xcuserdata/
 /video
 /notes
 .cache
+
+# Local release build artifacts
+/dist/

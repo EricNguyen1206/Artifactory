@@ -635,6 +635,8 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
         let agent_panel = agent_chat::AgentPanel::load(workspace_handle.clone(), cx.clone());
         let chat_panel = agent_chat::ChatPanel::load(workspace_handle.clone(), cx.clone());
+        let db_panel = db_client::DbPanel::load(workspace_handle.clone(), cx.clone());
+        let workflow_panel = ai_workflow::WorkflowPanel::load(workspace_handle.clone(), cx.clone());
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
 
         async fn add_panel_when_ready(
@@ -661,6 +663,8 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(agent_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(chat_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(db_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(workflow_panel, workspace_handle.clone(), cx.clone()),
         );
 
         workspace_handle.update(cx, |workspace, cx| {
@@ -5476,6 +5480,7 @@ mod tests {
                 "action",
                 "activity_indicator",
                 "agent_chat",
+                "ai_workflow",
                 "app_menu",
                 "auto_update",
                 "branch_picker",
@@ -5485,6 +5490,7 @@ mod tests {
                 "cli",
                 "command_palette",
                 "console",
+                "db_client",
                 "debug_panel",
                 "debugger",
                 "dev",

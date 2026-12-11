@@ -4,6 +4,7 @@ members = [
     "crates/activity_indicator",
     "crates/agent_chat",
     "crates/agent_harness",
+    "crates/ai_workflow",
     "crates/askpass",
     "crates/assets",
     "crates/auto_update",
@@ -25,6 +26,7 @@ members = [
     "crates/dap",
     "crates/dap_adapters",
     "crates/db",
+    "crates/db_client",
     "crates/debug_adapter_extension",
     "crates/debugger_tools",
     "crates/debugger_ui",
@@ -205,6 +207,7 @@ edition = "2024"
 activity_indicator = { path = "crates/activity_indicator" }
 agent_chat = { path = "crates/agent_chat" }
 agent_harness = { path = "crates/agent_harness" }
+ai_workflow = { path = "crates/ai_workflow" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
 auto_update = { path = "crates/auto_update" }
@@ -224,6 +227,7 @@ component_preview = { path = "crates/component_preview" }
 dap = { path = "crates/dap" }
 dap_adapters = { path = "crates/dap_adapters" }
 db = { path = "crates/db" }
+db_client = { path = "crates/db_client" }
 debug_adapter_extension = { path = "crates/debug_adapter_extension" }
 debugger_tools = { path = "crates/debugger_tools" }
 debugger_ui = { path = "crates/debugger_ui" }
@@ -530,6 +534,7 @@ markup5ever_rcdom = "0.39"
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
 metal = "0.33"
 mime = "0.3.17"
+mongodb = "3"
 moka = { version = "0.12.10", features = ["sync"] }
 nanoid = "0.4"
 nix = "0.29"
@@ -579,6 +584,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
 ] }
 objc2-user-notifications = "0.3"
 open = "5.0.0"
+oracle = "0.6"
 ordered-float = "2.1.1"
 palette = { version = "0.7.5", default-features = false, features = ["std"] }
 parking_lot = "0.12.1"
@@ -614,6 +620,7 @@ quote = "1.0.9"
 rand = "0.9"
 raw-window-handle = "0.6"
 rayon = "1.8"
+redis = { version = "0.27", features = ["tokio-rustls-comp", "connection-manager"] }
 regex = "1.5"
 # WARNING: If you change this, you must also publish a new version of zed-reqwest to crates.io
 reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", default-features = false, features = [
@@ -659,6 +666,7 @@ slotmap = "1.0.6"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 smol = "2.0"
 sqlformat = "0.2"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "mysql", "chrono", "uuid", "json"] }
 stacksafe = "1.0"
 streaming-iterator = "0.1"
 strsim = "0.11"
