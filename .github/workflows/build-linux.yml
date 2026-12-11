@@ -1,0 +1,93 @@
+name: Build Linux (Artifactory)
+
+on:
+  push:
+    branches:
+      - dev
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: "Skip db_client & ai_workflow unit tests"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+
+jobs:
+  build_linux_x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            gcc g++ make cmake clang lld mold llvm pkg-config \
+            libasound2-dev libfontconfig-dev libgit2-dev libglib2.0-dev \
+            libssl-dev libva-dev libvulkan1 libwayland-dev \
+            libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev \
+            libsqlite3-dev libstdc++-14-dev
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x86_64-artifactory
+          cache-on-failure: true
+
+      - name: Run unit tests (db_client & ai_workflow)
+        if: ${{ inputs.skip_tests != true }}
+        run: cargo test -p db_client -p ai_workflow
+
+      - name: Build wu release binary
+        run: cargo build --release -p wu
+
+      - name: Package release archive
+        run: |
+          mkdir -p dist
+          cp target/release/wu dist/wu-editor
+          tar -czf dist/artifactory-linux-x86_64.tar.gz -C dist wu-editor
+          ls -lh dist/artifactory-linux-x86_64.tar.gz
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifactory-linux-x86_64
+          path: dist/artifactory-linux-x86_64.tar.gz
+          retention-days: 14
+
+      - name: Publish GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/artifactory-linux-x86_64.tar.gz --clobber
+          else
+            gh release create "$TAG" dist/artifactory-linux-x86_64.tar.gz \
+              --title "Artifactory ${TAG}" \
+              --generate-notes
+          fi
