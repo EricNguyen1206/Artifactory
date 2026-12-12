@@ -160,6 +160,10 @@ impl RenderOnce for Divider {
 }
 
 impl Component for Divider {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::divider::Divider")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Layout
     }

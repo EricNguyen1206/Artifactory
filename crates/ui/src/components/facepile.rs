@@ -90,6 +90,10 @@ pub const EXAMPLE_FACES: [&str; 6] = [
 ];
 
 impl Component for Facepile {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::facepile::Facepile")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Collaboration
     }

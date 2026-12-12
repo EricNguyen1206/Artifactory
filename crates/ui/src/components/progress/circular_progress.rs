@@ -182,6 +182,10 @@ impl RenderOnce for CircularProgress {
 }
 
 impl Component for CircularProgress {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::progress::circular_progress::CircularProgress")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Status
     }

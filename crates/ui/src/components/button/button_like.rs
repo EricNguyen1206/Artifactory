@@ -887,6 +887,10 @@ impl RenderOnce for ButtonLike {
 }
 
 impl Component for ButtonLike {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::button::button_like::ButtonLike")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Input
     }

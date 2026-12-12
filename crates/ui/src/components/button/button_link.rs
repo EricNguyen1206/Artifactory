@@ -77,6 +77,10 @@ impl RenderOnce for ButtonLink {
 }
 
 impl Component for ButtonLink {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::button::button_link::ButtonLink")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Navigation
     }

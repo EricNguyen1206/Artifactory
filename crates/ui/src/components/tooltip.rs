@@ -270,6 +270,10 @@ impl Render for LinkPreview {
 }
 
 impl Component for Tooltip {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::tooltip::Tooltip")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

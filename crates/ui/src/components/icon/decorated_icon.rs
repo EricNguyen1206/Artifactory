@@ -25,6 +25,10 @@ impl RenderOnce for DecoratedIcon {
 }
 
 impl Component for DecoratedIcon {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::icon::decorated_icon::DecoratedIcon")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Images
     }

@@ -246,6 +246,10 @@ impl RenderOnce for AvatarAvailabilityIndicator {
 
 // View this component preview using `workspace: open component-preview`
 impl Component for Avatar {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::avatar::Avatar")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Collaboration
     }

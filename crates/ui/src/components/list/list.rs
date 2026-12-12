@@ -96,6 +96,10 @@ impl RenderOnce for List {
 }
 
 impl Component for List {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::list::list::List")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Layout
     }

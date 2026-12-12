@@ -138,6 +138,10 @@ impl RenderOnce for TabBar {
 }
 
 impl Component for TabBar {
+    fn id() -> component::ComponentId {
+        component::ComponentId("TabBar")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Navigation
     }

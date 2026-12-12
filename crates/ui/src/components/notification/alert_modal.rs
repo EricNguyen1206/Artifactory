@@ -167,6 +167,10 @@ impl ParentElement for AlertModal {
 }
 
 impl Component for AlertModal {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::notification::alert_modal::AlertModal")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Notification
     }

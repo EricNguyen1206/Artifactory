@@ -474,6 +474,10 @@ impl RenderOnce for ListItem {
 }
 
 impl Component for ListItem {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::list::list_item::ListItem")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

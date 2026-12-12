@@ -379,6 +379,10 @@ mod tests {
 }
 
 impl Component for Label {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::label::label::Label")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Typography
     }

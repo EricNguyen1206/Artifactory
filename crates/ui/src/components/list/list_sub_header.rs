@@ -87,6 +87,10 @@ impl RenderOnce for ListSubHeader {
 }
 
 impl Component for ListSubHeader {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::list::list_sub_header::ListSubHeader")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

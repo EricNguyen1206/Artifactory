@@ -513,6 +513,10 @@ impl RenderOnce for Button {
 }
 
 impl Component for Button {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::button::button::Button")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Input
     }

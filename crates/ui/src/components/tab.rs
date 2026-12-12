@@ -95,12 +95,7 @@ impl RenderOnce for Tab {
         let hover_background = selected_background.opacity(0.6);
 
         let has_end_slot = self.end_slot.is_some();
-        let slot_layer = || {
-            h_flex()
-                .absolute()
-                .inset_0()
-                .justify_center()
-        };
+        let slot_layer = || h_flex().absolute().inset_0().justify_center();
         let slot = h_flex()
             .relative()
             .flex_none()
@@ -150,6 +145,10 @@ impl RenderOnce for Tab {
 }
 
 impl Component for Tab {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::tab::Tab")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Navigation
     }

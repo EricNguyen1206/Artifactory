@@ -185,6 +185,10 @@ impl RenderOnce for ListHeader {
 }
 
 impl Component for ListHeader {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::list::list_header::ListHeader")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

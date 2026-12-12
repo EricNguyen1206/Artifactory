@@ -59,6 +59,10 @@ impl RenderOnce for DiffStat {
 }
 
 impl Component for DiffStat {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::diff_stat::DiffStat")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::VersionControl
     }

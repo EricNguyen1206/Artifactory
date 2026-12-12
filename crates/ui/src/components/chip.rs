@@ -134,6 +134,10 @@ impl RenderOnce for Chip {
 }
 
 impl Component for Chip {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::chip::Chip")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

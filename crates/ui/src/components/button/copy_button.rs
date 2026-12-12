@@ -136,6 +136,10 @@ impl RenderOnce for CopyButton {
 }
 
 impl Component for CopyButton {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::button::copy_button::CopyButton")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Input
     }

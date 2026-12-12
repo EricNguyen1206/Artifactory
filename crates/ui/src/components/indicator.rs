@@ -85,6 +85,10 @@ impl RenderOnce for Indicator {
 }
 
 impl Component for Indicator {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::indicator::Indicator")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Status
     }

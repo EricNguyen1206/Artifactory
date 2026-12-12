@@ -121,6 +121,10 @@ impl RenderOnce for Disclosure {
 }
 
 impl Component for Disclosure {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::disclosure::Disclosure")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Input
     }

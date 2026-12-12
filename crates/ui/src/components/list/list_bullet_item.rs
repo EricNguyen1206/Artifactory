@@ -67,6 +67,10 @@ impl RenderOnce for ListBulletItem {
 }
 
 impl Component for ListBulletItem {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::list::list_bullet_item::ListBulletItem")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

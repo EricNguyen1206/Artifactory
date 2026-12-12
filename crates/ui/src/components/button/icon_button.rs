@@ -291,6 +291,10 @@ impl RenderOnce for IconButton {
 }
 
 impl Component for IconButton {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::button::icon_button::IconButton")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Input
     }

@@ -250,6 +250,10 @@ impl RenderOnce for KeybindingHint {
 }
 
 impl Component for KeybindingHint {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::keybinding_hint::KeybindingHint")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

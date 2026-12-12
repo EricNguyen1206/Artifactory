@@ -220,6 +220,10 @@ impl RenderOnce for Callout {
 }
 
 impl Component for Callout {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::callout::Callout")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

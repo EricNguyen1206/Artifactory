@@ -157,6 +157,12 @@ impl RenderOnce for AnnouncementToast {
 }
 
 impl Component for AnnouncementToast {
+    fn id() -> component::ComponentId {
+        component::ComponentId(
+            "ui::components::notification::announcement_toast::AnnouncementToast",
+        )
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Notification
     }

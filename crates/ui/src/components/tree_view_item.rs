@@ -233,6 +233,10 @@ impl RenderOnce for TreeViewItem {
 }
 
 impl Component for TreeViewItem {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::tree_view_item::TreeViewItem")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Navigation
     }

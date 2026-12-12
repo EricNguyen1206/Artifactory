@@ -90,6 +90,18 @@ pub enum PreviewPage {
     Component(ComponentId),
 }
 
+fn restored_page(saved: &str, registry: &component::ComponentRegistry) -> PreviewPage {
+    if saved == ActivePageId::default().0 {
+        return PreviewPage::AllComponents;
+    }
+
+    registry
+        .previews()
+        .find(|component| component.id().0 == saved)
+        .map(|component| PreviewPage::Component(component.id()))
+        .unwrap_or_default()
+}
+
 pub struct ComponentPreview {
     active_page: PreviewPage,
     reset_key: usize,
@@ -801,20 +813,7 @@ impl SerializableItem for ComponentPreview {
 
         let user_store = project.read(cx).user_store();
         let language_registry = project.read(cx).languages().clone();
-        let preview_page = if deserialized_active_page.0 == ActivePageId::default().0 {
-            Some(PreviewPage::default())
-        } else {
-            let component_str = deserialized_active_page.0;
-            let component_registry = components();
-            let all_components = component_registry.components();
-            let found_component = all_components.iter().find(|c| c.id().0 == component_str);
-
-            if let Some(component) = found_component {
-                Some(PreviewPage::Component(component.id()))
-            } else {
-                Some(PreviewPage::default())
-            }
-        };
+        let preview_page = Some(restored_page(&deserialized_active_page.0, &components()));
 
         window.spawn(cx, async move |cx| {
             let user_store = user_store.clone();
@@ -983,5 +982,77 @@ impl RenderOnce for ComponentPreviewPage {
             .overflow_x_hidden()
             .child(self.render_header(window, cx))
             .child(self.render_preview(window, cx))
+    }
+}
+
+#[test]
+fn test_saved_preview_identity() {
+    component::init();
+    let registry = components();
+    let saved_ids = [
+        "DropdownMenu",
+        "HighlightedLabel",
+        "KeyBinding",
+        "Spinner Label",
+        "TabBar",
+        "ToggleButtonGroup",
+        "UpdateButton",
+        "Vector",
+        "notifications::status_toast::StatusToast",
+        "ui::components::avatar::Avatar",
+        "ui::components::banner::Banner",
+        "ui::components::button::button::Button",
+        "ui::components::button::button_like::ButtonLike",
+        "ui::components::button::button_link::ButtonLink",
+        "ui::components::button::copy_button::CopyButton",
+        "ui::components::button::icon_button::IconButton",
+        "ui::components::callout::Callout",
+        "ui::components::chip::Chip",
+        "ui::components::count_badge::CountBadge",
+        "ui::components::data_table::Table",
+        "ui::components::diff_stat::DiffStat",
+        "ui::components::disclosure::Disclosure",
+        "ui::components::divider::Divider",
+        "ui::components::facepile::Facepile",
+        "ui::components::icon::Icon",
+        "ui::components::icon::decorated_icon::DecoratedIcon",
+        "ui::components::indicator::Indicator",
+        "ui::components::keybinding_hint::KeybindingHint",
+        "ui::components::label::label::Label",
+        "ui::components::list::list::List",
+        "ui::components::list::list_bullet_item::ListBulletItem",
+        "ui::components::list::list_header::ListHeader",
+        "ui::components::list::list_item::ListItem",
+        "ui::components::list::list_sub_header::ListSubHeader",
+        "ui::components::notification::alert_modal::AlertModal",
+        "ui::components::notification::announcement_toast::AnnouncementToast",
+        "ui::components::progress::circular_progress::CircularProgress",
+        "ui::components::progress::progress_bar::ProgressBar",
+        "ui::components::tab::Tab",
+        "ui::components::toggle::Checkbox",
+        "ui::components::toggle::Switch",
+        "ui::components::toggle::SwitchField",
+        "ui::components::tooltip::Tooltip",
+        "ui::components::tree_view_item::TreeViewItem",
+        "ui::styles::animation::Animation",
+        "ui::styles::color::Color",
+        "ui::styles::typography::Headline",
+        "ui_input::input_field::InputField",
+        "workspace::notifications::simple_message_notification::MessageNotification",
+    ];
+    let mut registered: Vec<_> = registry
+        .previews()
+        .map(|component| component.id().0)
+        .collect();
+    registered.sort_unstable();
+    assert_eq!(registered, saved_ids);
+    for saved in saved_ids {
+        assert!(
+            matches!(restored_page(saved, &registry), PreviewPage::Component(id) if id.0 == saved),
+            "{saved}"
+        );
+    }
+    for saved in ["AllComponents", "unknown"] {
+        assert_eq!(restored_page(saved, &registry), PreviewPage::AllComponents);
     }
 }

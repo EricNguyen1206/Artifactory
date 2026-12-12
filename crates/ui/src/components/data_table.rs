@@ -1372,6 +1372,10 @@ impl RenderOnce for Table {
 }
 
 impl Component for Table {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::data_table::Table")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Layout
     }

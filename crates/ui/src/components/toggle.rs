@@ -744,6 +744,10 @@ impl RenderOnce for SwitchField {
 }
 
 impl Component for SwitchField {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::toggle::SwitchField")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Input
     }
@@ -875,6 +879,10 @@ impl Component for SwitchField {
 }
 
 impl Component for Checkbox {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::toggle::Checkbox")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Input
     }
@@ -982,6 +990,10 @@ impl Component for Checkbox {
 }
 
 impl Component for Switch {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::toggle::Switch")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Input
     }

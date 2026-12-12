@@ -446,6 +446,10 @@ impl RenderOnce for IconWithIndicator {
 }
 
 impl Component for Icon {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::icon::Icon")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Images
     }

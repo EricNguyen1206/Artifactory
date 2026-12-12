@@ -130,6 +130,10 @@ impl RenderOnce for Banner {
 }
 
 impl Component for Banner {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::banner::Banner")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::DataDisplay
     }

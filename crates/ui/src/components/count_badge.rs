@@ -53,6 +53,10 @@ impl RenderOnce for CountBadge {
 }
 
 impl Component for CountBadge {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::count_badge::CountBadge")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Status
     }

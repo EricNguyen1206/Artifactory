@@ -88,6 +88,10 @@ impl RenderOnce for ProgressBar {
 }
 
 impl Component for ProgressBar {
+    fn id() -> component::ComponentId {
+        component::ComponentId("ui::components::progress::progress_bar::ProgressBar")
+    }
+
     fn scope() -> ComponentScope {
         ComponentScope::Status
     }
