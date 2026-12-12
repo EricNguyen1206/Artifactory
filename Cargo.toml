@@ -1,41 +1,41 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/activity_indicator",
+    "components/molecules/activity_indicator",
     "components/pages/agent_chat",
     "crates/agent_harness",
-    "crates/ai_workflow",
+    "components/pages/ai_workflow",
     "crates/askpass",
     "crates/assets",
     "crates/auto_update",
     "crates/auto_update_helper",
     "crates/auto_update_ui",
     "crates/benchmarks",
-    "crates/breadcrumbs",
+    "components/molecules/breadcrumbs",
     "crates/buffer_diff",
-    "crates/call_hierarchy",
+    "components/pages/call_hierarchy",
     "crates/cli",
     "crates/client",
     "crates/clock",
     "crates/cloud_api_types",
     "crates/collections",
-    "crates/command_palette",
+    "components/pages/command_palette",
     "crates/command_palette_hooks",
     "crates/component",
-    "crates/component_preview",
+    "components/pages/component_preview",
     "crates/dap",
     "crates/dap_adapters",
     "crates/db",
-    "crates/db_client",
+    "components/pages/db_client",
     "crates/debug_adapter_extension",
-    "crates/debugger_tools",
+    "components/pages/debugger_tools",
     "crates/debugger_ui",
-    "crates/dev_container",
-    "crates/diagnostics",
+    "components/pages/dev_container",
+    "components/pages/diagnostics",
     "crates/dictation",
-    "crates/editor",
+    "components/pages/editor",
     "crates/editor_benchmarks",
-    "crates/encoding_selector",
+    "components/pages/encoding_selector",
     "crates/env_var",
     "crates/etw_tracing",
     "crates/explorer_command_injector",
@@ -43,7 +43,7 @@ members = [
     "crates/extension_api",
     "crates/extension_cli",
     "crates/extension_host",
-    "crates/extensions_ui",
+    "components/pages/extensions_ui",
     "crates/file_finder",
     "crates/file_icons",
     "crates/fs",
@@ -53,8 +53,8 @@ members = [
     "crates/git",
     "crates/git_hosting_providers",
     "crates/git_ui",
-    "crates/git_ui_core",
-    "crates/go_to_line",
+    "components/organisms/git_ui_core",
+    "components/pages/go_to_line",
     "crates/gpui",
     "crates/gpui_apple",
     "crates/gpui_linux",
@@ -72,8 +72,8 @@ members = [
     "crates/http_client_tls",
     "crates/i18n",
     "crates/icons",
-    "crates/image_viewer",
-    "crates/inspector_ui",
+    "components/pages/image_viewer",
+    "components/pages/inspector_ui",
     "crates/install_cli",
     "crates/json_schema_store",
     "crates/keymap_editor",
@@ -81,44 +81,44 @@ members = [
     "crates/language_core",
     "crates/language_detection",
     "crates/language_extension",
-    "crates/language_onboarding",
-    "crates/language_selector",
-    "crates/language_tools",
+    "components/pages/language_onboarding",
+    "components/pages/language_selector",
+    "components/pages/language_tools",
     "crates/languages",
-    "crates/line_ending_selector",
+    "components/pages/line_ending_selector",
     "crates/lsp",
-    "crates/lsp_command_selector",
+    "components/pages/lsp_command_selector",
     "crates/lsp_locations",
-    "crates/markdown",
-    "crates/markdown_preview",
+    "components/organisms/markdown",
+    "components/pages/markdown_preview",
     "crates/menu",
     "crates/mermaid_render",
     "crates/multi_buffer",
     "crates/net",
     "crates/node_runtime",
-    "crates/notifications",
-    "crates/onboarding",
-    "crates/open_path_prompt",
+    "components/organisms/notifications",
+    "components/pages/onboarding",
+    "components/pages/open_path_prompt",
     "crates/outline",
     "crates/outline_panel",
-    "crates/panel",
+    "components/templates/panel",
     "crates/path",
     "crates/paths",
-    "crates/picker",
-    "crates/picker_preview",
-    "crates/platform_title_bar",
+    "components/organisms/picker",
+    "components/pages/picker_preview",
+    "components/templates/platform_title_bar",
     "crates/prettier",
     "crates/project",
     "crates/project_benchmarks",
     "crates/project_panel",
-    "crates/project_symbols",
+    "components/pages/project_symbols",
     "crates/proto",
-    "crates/recent_projects",
+    "components/pages/recent_projects",
     "crates/refineable",
     "crates/refineable/derive_refineable",
     "crates/release_channel",
     "crates/remote",
-    "crates/remote_connection",
+    "components/pages/remote_connection",
     "crates/remote_server",
     "crates/reqwest_client",
     "crates/rope",
@@ -131,41 +131,41 @@ members = [
     "crates/settings_content",
     "crates/settings_json",
     "crates/settings_macros",
-    "crates/settings_profile_selector",
+    "components/pages/settings_profile_selector",
     "crates/settings_ui",
     "crates/snippet",
     "crates/snippet_provider",
-    "crates/snippets_ui",
+    "components/pages/snippets_ui",
     "crates/sqlez",
     "crates/sqlez_macros",
     "crates/sum_tree",
-    "crates/svg_preview",
+    "components/pages/svg_preview",
     "crates/syntax_theme",
     "crates/system_specs",
-    "crates/tab_switcher",
-    "crates/tabular_data_preview",
+    "components/pages/tab_switcher",
+    "components/pages/tabular_data_preview",
     "crates/task",
-    "crates/tasks_ui",
+    "components/pages/tasks_ui",
     "crates/terminal",
-    "crates/terminal_view",
+    "components/pages/terminal_view",
     "crates/text",
     "components/theme",
     "crates/theme_extension",
     "crates/theme_importer",
-    "crates/theme_selector",
+    "components/pages/theme_selector",
     "crates/theme_settings",
     "crates/time_format",
     "crates/title_bar",
-    "crates/toolchain_selector",
+    "components/pages/toolchain_selector",
     "components",
-    "crates/ui_input",
+    "components/molecules/ui_input",
     "crates/ui_macros",
-    "crates/ui_prompt",
+    "components/organisms/ui_prompt",
     "crates/util",
     "crates/util_macros",
     "crates/watch",
     "crates/windows_resources",
-    "crates/workspace",
+    "components/pages/workspace",
     "crates/worktree",
     "crates/worktree_benchmarks",
     "crates/wu",
@@ -204,44 +204,44 @@ edition = "2024"
 # Workspace member crates
 #
 
-activity_indicator = { path = "crates/activity_indicator" }
+activity_indicator = { path = "components/molecules/activity_indicator" }
 agent_chat = { path = "components/pages/agent_chat" }
 agent_harness = { path = "crates/agent_harness" }
-ai_workflow = { path = "crates/ai_workflow" }
+ai_workflow = { path = "components/pages/ai_workflow" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
 auto_update = { path = "crates/auto_update" }
 auto_update_ui = { path = "crates/auto_update_ui" }
-breadcrumbs = { path = "crates/breadcrumbs" }
+breadcrumbs = { path = "components/molecules/breadcrumbs" }
 buffer_diff = { path = "crates/buffer_diff" }
-call_hierarchy = { path = "crates/call_hierarchy" }
+call_hierarchy = { path = "components/pages/call_hierarchy" }
 cli = { path = "crates/cli" }
 client = { path = "crates/client" }
 clock = { path = "crates/clock" }
 cloud_api_types = { path = "crates/cloud_api_types" }
 collections = { path = "crates/collections", version = "0.1.0" }
-command_palette = { path = "crates/command_palette" }
+command_palette = { path = "components/pages/command_palette" }
 command_palette_hooks = { path = "crates/command_palette_hooks" }
 component = { path = "crates/component" }
-component_preview = { path = "crates/component_preview" }
+component_preview = { path = "components/pages/component_preview" }
 dap = { path = "crates/dap" }
 dap_adapters = { path = "crates/dap_adapters" }
 db = { path = "crates/db" }
-db_client = { path = "crates/db_client" }
+db_client = { path = "components/pages/db_client" }
 debug_adapter_extension = { path = "crates/debug_adapter_extension" }
-debugger_tools = { path = "crates/debugger_tools" }
+debugger_tools = { path = "components/pages/debugger_tools" }
 debugger_ui = { path = "crates/debugger_ui" }
-dev_container = { path = "crates/dev_container" }
+dev_container = { path = "components/pages/dev_container" }
 derive_refineable = { path = "crates/refineable/derive_refineable" }
-diagnostics = { path = "crates/diagnostics" }
+diagnostics = { path = "components/pages/diagnostics" }
 dictation = { path = "crates/dictation" }
-editor = { path = "crates/editor" }
-encoding_selector = { path = "crates/encoding_selector" }
+editor = { path = "components/pages/editor" }
+encoding_selector = { path = "components/pages/encoding_selector" }
 env_var = { path = "crates/env_var" }
 etw_tracing = { path = "crates/etw_tracing" }
 extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
-extensions_ui = { path = "crates/extensions_ui" }
+extensions_ui = { path = "components/pages/extensions_ui" }
 file_finder = { path = "crates/file_finder" }
 file_icons = { path = "crates/file_icons" }
 fs = { path = "crates/fs" }
@@ -250,8 +250,8 @@ fuzzy_nucleo = { path = "crates/fuzzy_nucleo" }
 git = { path = "crates/git" }
 git_hosting_providers = { path = "crates/git_hosting_providers" }
 git_ui = { path = "crates/git_ui" }
-git_ui_core = { path = "crates/git_ui_core" }
-go_to_line = { path = "crates/go_to_line" }
+git_ui_core = { path = "components/organisms/git_ui_core" }
+go_to_line = { path = "components/pages/go_to_line" }
 gpui = { path = "crates/gpui", default-features = false }
 gpui_apple = { path = "crates/gpui_apple" }
 gpui_linux = { path = "crates/gpui_linux", default-features = false }
@@ -269,8 +269,8 @@ http_client = { path = "crates/http_client" }
 http_client_tls = { path = "crates/http_client_tls" }
 i18n = { path = "crates/i18n" }
 icons = { path = "crates/icons" }
-image_viewer = { path = "crates/image_viewer" }
-inspector_ui = { path = "crates/inspector_ui" }
+image_viewer = { path = "components/pages/image_viewer" }
+inspector_ui = { path = "components/pages/inspector_ui" }
 install_cli = { path = "crates/install_cli" }
 json_schema_store = { path = "crates/json_schema_store" }
 keymap_editor = { path = "crates/keymap_editor" }
@@ -278,43 +278,43 @@ language = { path = "crates/language" }
 language_core = { path = "crates/language_core" }
 language_detection = { path = "crates/language_detection" }
 language_extension = { path = "crates/language_extension" }
-language_onboarding = { path = "crates/language_onboarding" }
-language_selector = { path = "crates/language_selector" }
-language_tools = { path = "crates/language_tools" }
+language_onboarding = { path = "components/pages/language_onboarding" }
+language_selector = { path = "components/pages/language_selector" }
+language_tools = { path = "components/pages/language_tools" }
 languages = { path = "crates/languages" }
-line_ending_selector = { path = "crates/line_ending_selector" }
+line_ending_selector = { path = "components/pages/line_ending_selector" }
 lsp = { path = "crates/lsp" }
-lsp_command_selector = { path = "crates/lsp_command_selector" }
+lsp_command_selector = { path = "components/pages/lsp_command_selector" }
 lsp_locations = { path = "crates/lsp_locations" }
-markdown = { path = "crates/markdown" }
-markdown_preview = { path = "crates/markdown_preview" }
+markdown = { path = "components/organisms/markdown" }
+markdown_preview = { path = "components/pages/markdown_preview" }
 menu = { path = "crates/menu" }
 mermaid_render = { path = "crates/mermaid_render" }
 multi_buffer = { path = "crates/multi_buffer" }
 net = { path = "crates/net" }
 node_runtime = { path = "crates/node_runtime" }
-notifications = { path = "crates/notifications" }
-onboarding = { path = "crates/onboarding" }
-open_path_prompt = { path = "crates/open_path_prompt" }
+notifications = { path = "components/organisms/notifications" }
+onboarding = { path = "components/pages/onboarding" }
+open_path_prompt = { path = "components/pages/open_path_prompt" }
 outline = { path = "crates/outline" }
 outline_panel = { path = "crates/outline_panel" }
-panel = { path = "crates/panel" }
+panel = { path = "components/templates/panel" }
 path = { path = "crates/path" }
 paths = { path = "crates/paths" }
 perf = { path = "tooling/perf" }
-picker = { path = "crates/picker" }
-picker_preview = { path = "crates/picker_preview" }
-platform_title_bar = { path = "crates/platform_title_bar" }
+picker = { path = "components/organisms/picker" }
+picker_preview = { path = "components/pages/picker_preview" }
+platform_title_bar = { path = "components/templates/platform_title_bar" }
 prettier = { path = "crates/prettier" }
 project = { path = "crates/project" }
 project_panel = { path = "crates/project_panel" }
-project_symbols = { path = "crates/project_symbols" }
+project_symbols = { path = "components/pages/project_symbols" }
 proto = { path = "crates/proto" }
-recent_projects = { path = "crates/recent_projects" }
+recent_projects = { path = "components/pages/recent_projects" }
 refineable = { path = "crates/refineable" }
 release_channel = { path = "crates/release_channel" }
 remote = { path = "crates/remote" }
-remote_connection = { path = "crates/remote_connection" }
+remote_connection = { path = "components/pages/remote_connection" }
 remote_server = { path = "crates/remote_server" }
 reqwest_client = { path = "crates/reqwest_client" }
 rodio = { git = "https://github.com/RustAudio/rodio", rev = "e50e726ddd0292f6ef9de0dda6b90af4ed1fb66a", features = ["wav", "playback", "wav_output", "recording"] }
@@ -327,39 +327,39 @@ settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }
 settings_json = { path = "crates/settings_json", default-features = false }
 settings_macros = { path = "crates/settings_macros" }
-settings_profile_selector = { path = "crates/settings_profile_selector" }
+settings_profile_selector = { path = "components/pages/settings_profile_selector" }
 settings_ui = { path = "crates/settings_ui" }
 snippet = { path = "crates/snippet" }
 snippet_provider = { path = "crates/snippet_provider" }
-snippets_ui = { path = "crates/snippets_ui" }
+snippets_ui = { path = "components/pages/snippets_ui" }
 sqlez = { path = "crates/sqlez" }
 sqlez_macros = { path = "crates/sqlez_macros" }
 sum_tree = { path = "crates/sum_tree" }
-svg_preview = { path = "crates/svg_preview" }
+svg_preview = { path = "components/pages/svg_preview" }
 syntax_theme = { path = "crates/syntax_theme" }
 system_specs = { path = "crates/system_specs" }
-tab_switcher = { path = "crates/tab_switcher" }
-tabular_data_preview = { path = "crates/tabular_data_preview"}
+tab_switcher = { path = "components/pages/tab_switcher" }
+tabular_data_preview = { path = "components/pages/tabular_data_preview"}
 task = { path = "crates/task" }
-tasks_ui = { path = "crates/tasks_ui" }
+tasks_ui = { path = "components/pages/tasks_ui" }
 terminal = { path = "crates/terminal" }
-terminal_view = { path = "crates/terminal_view" }
+terminal_view = { path = "components/pages/terminal_view" }
 text = { path = "crates/text" }
 theme = { path = "components/theme" }
 theme_extension = { path = "crates/theme_extension" }
-theme_selector = { path = "crates/theme_selector" }
+theme_selector = { path = "components/pages/theme_selector" }
 theme_settings = { path = "crates/theme_settings" }
 time_format = { path = "crates/time_format" }
 title_bar = { path = "crates/title_bar" }
-toolchain_selector = { path = "crates/toolchain_selector" }
+toolchain_selector = { path = "components/pages/toolchain_selector" }
 ui = { path = "components" }
-ui_input = { path = "crates/ui_input" }
+ui_input = { path = "components/molecules/ui_input" }
 ui_macros = { path = "crates/ui_macros" }
-ui_prompt = { path = "crates/ui_prompt" }
+ui_prompt = { path = "components/organisms/ui_prompt" }
 util = { path = "crates/util" }
 util_macros = { path = "crates/util_macros" }
 watch = { path = "crates/watch" }
-workspace = { path = "crates/workspace" }
+workspace = { path = "components/pages/workspace" }
 worktree = { path = "crates/worktree" }
 wu_actions = { path = "crates/wu_actions" }
 wu_env_vars = { path = "crates/wu_env_vars" }

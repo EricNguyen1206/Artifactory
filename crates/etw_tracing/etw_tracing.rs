@@ -1,7 +1,7 @@
 #![cfg(target_os = "windows")]
 
 use anyhow::{Context as _, Result, bail};
-use gpui::{App, AppContext as _, DismissEvent, Global, actions};
+use gpui::{App, AppContext as _, Global, actions};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -9,8 +9,7 @@ use util::{ResultExt as _, defer};
 use windows::Win32::Foundation::{VARIANT_BOOL, VARIANT_FALSE};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoInitializeEx};
 use windows_core::{BSTR, Interface};
-use workspace::notifications::simple_message_notification::MessageNotification;
-use workspace::notifications::{NotificationId, show_app_notification};
+use workspace::notifications::EtwNotification;
 use wprcontrol::*;
 
 actions!(
@@ -26,8 +25,6 @@ actions!(
         CancelEtwTrace,
     ]
 );
-
-struct EtwNotification;
 
 enum EtwSessionState {
     Recording,
@@ -52,45 +49,6 @@ struct GlobalEtwSession(Option<EtwSessionHandle>);
 
 impl Global for GlobalEtwSession {}
 
-fn show_etw_notification(cx: &mut App, message: impl Into<gpui::SharedString>) {
-    let message = message.into();
-    show_app_notification(NotificationId::unique::<EtwNotification>(), cx, move |cx| {
-        cx.new(|cx| MessageNotification::new(message.clone(), cx))
-    });
-}
-
-fn show_etw_status_notification(cx: &mut App, status: Result<StatusMessage>) {
-    match status {
-        Ok(StatusMessage::Stopped { output_path }) => {
-            let message = format!("ETW trace saved to {}", output_path.display());
-            show_app_notification(NotificationId::unique::<EtwNotification>(), cx, move |cx| {
-                let message = message.clone();
-                let output_path = output_path.clone();
-                cx.new(|cx| {
-                    MessageNotification::new(message, cx)
-                        .primary_message("Show in File Manager")
-                        .primary_on_click(move |_window, cx| {
-                            cx.reveal_path(&output_path);
-                            cx.emit(DismissEvent);
-                        })
-                })
-            });
-        }
-        Ok(StatusMessage::Cancelled) => {
-            show_etw_notification(cx, "ETW recording cancelled");
-        }
-        Ok(StatusMessage::Error { message }) => {
-            show_etw_notification(cx, format!("ETW recording failed: {message}"));
-        }
-        Ok(StatusMessage::Started) => {
-            show_etw_notification(cx, "ETW recording ended unexpectedly");
-        }
-        Err(error) => {
-            show_etw_notification(cx, format!("Failed to complete ETW recording: {error:#}"));
-        }
-    }
-}
-
 pub fn init(cx: &mut App) {
     cx.set_global(GlobalEtwSession(None));
 
@@ -113,7 +71,7 @@ pub fn init(cx: &mut App) {
 
 fn prompt_for_etw_output_path(cx: &mut App) {
     let Some(session) = cx.global_mut::<GlobalEtwSession>().0.as_mut() else {
-        show_etw_notification(cx, "No active ETW recording to stop");
+        EtwNotification::NothingToStop.show(cx);
         return;
     };
     match &session.state {
@@ -121,11 +79,11 @@ fn prompt_for_etw_output_path(cx: &mut App) {
             session.state = EtwSessionState::ChoosingOutputPath;
         }
         EtwSessionState::ChoosingOutputPath => {
-            show_etw_notification(cx, "ETW recording is already waiting for a save location");
+            EtwNotification::ChoosingPath.show(cx);
             return;
         }
         EtwSessionState::Stopping => {
-            show_etw_notification(cx, "ETW recording is already stopping");
+            EtwNotification::AlreadyStopping.show(cx);
             return;
         }
     }
@@ -138,7 +96,7 @@ fn prompt_for_etw_output_path(cx: &mut App) {
             Ok(None) => resume_etw_recording(cx),
             Err(error) => {
                 resume_etw_recording(cx);
-                show_etw_notification(cx, format!("Failed to pick save location: {error:#}"));
+                EtwNotification::PathFailed(format!("{error:#}")).show(cx);
             }
         });
     })
@@ -159,11 +117,11 @@ fn save_etw_recording(output_path: PathBuf, cx: &mut App) {
     match send_json(&mut session.writer, &command) {
         Ok(()) => {
             session.state = EtwSessionState::Stopping;
-            show_etw_notification(cx, "Stopping ETW recording...");
+            EtwNotification::Stopping.show(cx);
         }
         Err(error) => {
             session.state = EtwSessionState::Recording;
-            show_etw_notification(cx, format!("Failed to stop ETW recording: {error:#}"));
+            EtwNotification::StopFailed(format!("{error:#}")).show(cx);
         }
     }
 }
@@ -179,29 +137,29 @@ fn resume_etw_recording(cx: &mut App) {
 
 fn cancel_etw_recording(cx: &mut App) {
     let Some(session) = cx.global_mut::<GlobalEtwSession>().0.as_mut() else {
-        show_etw_notification(cx, "No active ETW recording to cancel");
+        EtwNotification::NothingToCancel.show(cx);
         return;
     };
     if matches!(&session.state, EtwSessionState::Stopping) {
-        show_etw_notification(cx, "ETW recording is already stopping");
+        EtwNotification::AlreadyStopping.show(cx);
         return;
     }
 
     match send_json(&mut session.writer, &Command::Cancel) {
         Ok(()) => {
             session.state = EtwSessionState::Stopping;
-            show_etw_notification(cx, "Cancelling ETW recording...");
+            EtwNotification::Cancelling.show(cx);
         }
         Err(error) => {
             session.state = EtwSessionState::Recording;
-            show_etw_notification(cx, format!("Failed to cancel ETW recording: {error:#}"));
+            EtwNotification::CancelFailed(format!("{error:#}")).show(cx);
         }
     }
 }
 
 fn start_etw_recording(cx: &mut App, heap_pid: Option<u32>) {
     if cx.global::<GlobalEtwSession>().0.is_some() {
-        show_etw_notification(cx, "ETW recording is already in progress");
+        EtwNotification::AlreadyRecording.show(cx);
         return;
     }
     cx.spawn(async move |cx| {
@@ -213,7 +171,7 @@ fn start_etw_recording(cx: &mut App, heap_pid: Option<u32>) {
             Ok(session) => session,
             Err(error) => {
                 cx.update(|cx| {
-                    show_etw_notification(cx, format!("Failed to start ETW recording: {error:#}"));
+                    EtwNotification::StartFailed(format!("{error:#}")).show(cx);
                 });
                 return;
             }
@@ -221,7 +179,7 @@ fn start_etw_recording(cx: &mut App, heap_pid: Option<u32>) {
 
         cx.update(|cx| {
             cx.global_mut::<GlobalEtwSession>().0 = Some(handle);
-            show_etw_notification(cx, "ETW recording started");
+            EtwNotification::Started.show(cx);
         });
 
         let status = cx
@@ -231,7 +189,14 @@ fn start_etw_recording(cx: &mut App, heap_pid: Option<u32>) {
             .await;
         cx.update(|cx| {
             cx.global_mut::<GlobalEtwSession>().0 = None;
-            show_etw_status_notification(cx, status);
+            match status {
+                Ok(StatusMessage::Stopped { output_path }) => EtwNotification::Saved(output_path),
+                Ok(StatusMessage::Cancelled) => EtwNotification::Cancelled,
+                Ok(StatusMessage::Error { message }) => EtwNotification::Failed(message),
+                Ok(StatusMessage::Started) => EtwNotification::UnexpectedEnd,
+                Err(error) => EtwNotification::CompletionFailed(format!("{error:#}")),
+            }
+            .show(cx);
         });
     })
     .detach();

@@ -5,16 +5,16 @@
 | Behavior | Starting point |
 | --- | --- |
 | Application startup | [wu](../crates/wu/src/main.rs) |
-| Windows, panes and workspace actions | [workspace](../crates/workspace/src/workspace.rs) |
-| Editing and selection | [editor](../crates/editor/src/editor.rs) |
+| Windows, panes and workspace actions | [workspace](../components/pages/workspace/src/workspace.rs) |
+| Editing and selection | [editor](../components/pages/editor/src/editor.rs) |
 | Agent conversation UI and model selection | [agent_chat](../components/pages/agent_chat/src/model_picker.rs) |
 | Codex process and protocol integration | [agent_harness](../crates/agent_harness/src/codex.rs) |
-| Workflow and database changes | [ai_workflow](../crates/ai_workflow/src/ai_workflow.rs) and [db_client](../crates/db_client/src/db_client.rs) |
+| Workflow and database changes | [ai_workflow](../components/pages/ai_workflow/src/ai_workflow.rs) and [db_client](../components/pages/db_client/src/db_client.rs) |
 
 ## Runtime boundaries
 
 - [Startup](../crates/wu/src/main.rs) initializes theme settings, the editor, workspace and feature modules. Find the registration site before adding another window or workspace handler.
-- [Workflow actions](../crates/ai_workflow/src/ai_workflow.rs) register on new workspaces. Follow a new workflow from the workspace action through the panel to a graph template. The [graph](../crates/ai_workflow/src/graph.rs) owns topology and persistence. The [runner](../crates/ai_workflow/src/runner.rs) evaluates nodes and selects outgoing branches.
+- [Workflow actions](../components/pages/ai_workflow/src/ai_workflow.rs) register on new workspaces. Follow a new workflow from the workspace action through the panel to a graph template. The [graph](../components/pages/ai_workflow/src/graph.rs) owns topology and persistence. The [runner](../components/pages/ai_workflow/src/runner.rs) evaluates nodes and selects outgoing branches.
 - [Agent sessions](../components/pages/agent_chat/src/session.rs) use the shared [harness API](../crates/agent_harness/src/agent_harness.rs). For a model or reasoning change, trace picker selection through turn settings and the provider request. Check events on the return path and reopen the chat to verify restored state.
 
 ## Reuse

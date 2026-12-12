@@ -479,6 +479,75 @@ pub fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+pub enum EtwNotification {
+    Saved(std::path::PathBuf),
+    Cancelled,
+    UnexpectedEnd,
+    Failed(String),
+    CompletionFailed(String),
+    NothingToStop,
+    ChoosingPath,
+    AlreadyStopping,
+    PathFailed(String),
+    Stopping,
+    StopFailed(String),
+    NothingToCancel,
+    Cancelling,
+    CancelFailed(String),
+    AlreadyRecording,
+    StartFailed(String),
+    Started,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl EtwNotification {
+    fn presentation(self) -> (String, Option<std::path::PathBuf>) {
+        let message = match self {
+            Self::Saved(path) => {
+                return (format!("ETW trace saved to {}", path.display()), Some(path));
+            }
+            Self::Cancelled => "ETW recording cancelled".into(),
+            Self::UnexpectedEnd => "ETW recording ended unexpectedly".into(),
+            Self::Failed(message) => format!("ETW recording failed: {message}"),
+            Self::CompletionFailed(error) => format!("Failed to complete ETW recording: {error}"),
+            Self::NothingToStop => "No active ETW recording to stop".into(),
+            Self::ChoosingPath => "ETW recording is already waiting for a save location".into(),
+            Self::AlreadyStopping => "ETW recording is already stopping".into(),
+            Self::PathFailed(error) => format!("Failed to pick save location: {error}"),
+            Self::Stopping => "Stopping ETW recording...".into(),
+            Self::StopFailed(error) => format!("Failed to stop ETW recording: {error}"),
+            Self::NothingToCancel => "No active ETW recording to cancel".into(),
+            Self::Cancelling => "Cancelling ETW recording...".into(),
+            Self::CancelFailed(error) => format!("Failed to cancel ETW recording: {error}"),
+            Self::AlreadyRecording => "ETW recording is already in progress".into(),
+            Self::StartFailed(error) => format!("Failed to start ETW recording: {error}"),
+            Self::Started => "ETW recording started".into(),
+        };
+        (message, None)
+    }
+
+    pub fn show(self, cx: &mut App) {
+        let (message, reveal) = self.presentation();
+        show_app_notification(NotificationId::unique::<Self>(), cx, move |cx| {
+            cx.new(|cx| {
+                let notification =
+                    simple_message_notification::MessageNotification::new(message.clone(), cx);
+                if let Some(path) = reveal.clone() {
+                    notification
+                        .primary_message("Show in File Manager")
+                        .primary_on_click(move |_window, cx| {
+                            cx.reveal_path(&path);
+                            cx.emit(DismissEvent);
+                        })
+                } else {
+                    notification
+                }
+            })
+        });
+    }
+}
+
 pub mod simple_message_notification {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1779,6 +1848,18 @@ mod tests {
     use crate::tests::init_test;
 
     use super::*;
+
+    #[test]
+    fn etw_reveal_path_only_for_saved_traces() {
+        let path = std::path::PathBuf::from("trace.etl");
+        let (message, reveal) = EtwNotification::Saved(path.clone()).presentation();
+        assert_eq!(message, "ETW trace saved to trace.etl");
+        assert_eq!(reveal, Some(path));
+        let (message, reveal) = EtwNotification::Failed("denied".into()).presentation();
+        assert_eq!(message, "ETW recording failed: denied");
+        assert_eq!(reveal, None);
+        assert_eq!(EtwNotification::Cancelled.presentation().1, None);
+    }
 
     #[gpui::test]
     async fn test_notification_auto_dismiss_with_notifications_from_multiple_language_servers(

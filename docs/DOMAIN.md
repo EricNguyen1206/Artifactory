@@ -10,5 +10,5 @@
 
 ## Invariants
 
-- **Workflow identity.** Saving a workflow with the same UUID updates the same JSON file in its workflow directory. Renaming the workflow alone preserves identity. See [save_workflow](../crates/ai_workflow/src/graph.rs).
-- **Loop limit.** A gate continues only while its condition matches and its own true count is below `max_iterations`. A false condition or exhausted budget selects the false branch only. A zero limit never continues. See [ConditionLoop execution](../crates/ai_workflow/src/runner.rs).
+- **Workflow identity.** Saving a workflow with the same UUID updates the same JSON file in its workflow directory. Renaming the workflow alone preserves identity. See [save_workflow](../components/pages/ai_workflow/src/graph.rs).
+- **Loop limit.** A gate continues only while its condition matches and its own true count is below `max_iterations`. A false condition or exhausted budget selects the false branch only. A zero limit never continues. See [ConditionLoop execution](../components/pages/ai_workflow/src/runner.rs).

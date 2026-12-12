@@ -137,7 +137,7 @@ def prepare_workload(directory, arguments):
         "crates/rope/src/rope.rs", "crates/rope/src/chunk.rs",
         "crates/rope/src/point.rs", "crates/rope/src/point_utf16.rs",
         "crates/rope/src/offset_utf16.rs", "crates/rope/src/unclipped.rs",
-        "crates/editor/src/editor.rs", "crates/workspace/src/workspace.rs",
+        "components/pages/editor/src/editor.rs", "components/pages/workspace/src/workspace.rs",
     ]
     files.extend(str(path.relative_to(project)) for path in sorted((project / "crates/languages/src").glob("*.rs"))[:12])
     (project / "benchmark-edit.rs").write_text("fn main() {}\n")
