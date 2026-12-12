@@ -68,6 +68,28 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("docs/change.md", result.stdout)
         self.assertNotIn("unrelated", result.stdout)
 
+    def test_domain_edges(self):
+        from docs.scan_ui import forbidden_edges, normal_local_edges
+
+        pages = {"agent_chat", "editor", "db_client"}
+        allowed = {("agent_chat", "editor")}
+        for directory in ("crates", "components/pages"):
+            metadata = {"packages": [
+                {"name": "agent_chat", "dependencies": [
+                    {"name": "editor", "rename": "buffer_editor", "kind": None, "path": f"{directory}/editor"},
+                    {"name": "db_client", "kind": "dev", "path": "crates/db_client"},
+                ]},
+                {"name": "ui", "dependencies": [
+                    {"name": "editor", "kind": "build", "path": f"{directory}/editor"},
+                    {"name": "agent_chat", "kind": None, "path": None},
+                ]},
+            ]}
+            edges = normal_local_edges(metadata)
+            self.assertEqual(edges, allowed)
+            self.assertEqual(forbidden_edges(edges, allowed, pages), set())
+            invalid = {("ui", "agent_chat"), ("db_client", "agent_chat")}
+            self.assertEqual(forbidden_edges(edges | invalid, allowed, pages), invalid)
+
     def test_graph(self):
         graph = {"workspace_root": "/project", "packages": [
             {"name": name, "manifest_path": f"/project/crates/{directory}/Cargo.toml",

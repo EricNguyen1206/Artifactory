@@ -136,6 +136,10 @@ esac
 | a | shared | shared |
 | web | web | framework |
 <!-- ui-owners:end -->
+<!-- ui-page-edges:start -->
+| page | dependencies |
+| --- | --- |
+<!-- ui-page-edges:end -->
 <!-- ui-rules:start -->
 | owner | module | symbol | kind | level | role | aliases | story |
 | --- | --- | --- | --- | --- | --- | --- | --- |

@@ -96,6 +96,61 @@ The scanner resolves native owners from the nearest Cargo manifest. Scope descri
 | wu | workspace | page |
 <!-- ui-owners:end -->
 
+Keep ui independent of pages. Pages may retain the existing normal local dependencies below. Use Cargo package names across both roots. Build and development dependencies are outside this boundary.
+
+<!-- ui-page-edges:start -->
+| page | dependencies |
+| --- | --- |
+| agent_chat | editor, workspace |
+| ai_workflow | db_client, editor, workspace |
+| auto_update_ui | editor, markdown_preview, workspace |
+| call_hierarchy | editor, workspace |
+| command_palette | workspace |
+| component_preview | workspace |
+| db_client | editor, workspace |
+| debugger_tools | editor, workspace |
+| debugger_ui | debugger_tools, editor, search, tasks_ui, terminal_view, workspace |
+| dev_container | workspace |
+| diagnostics | editor, workspace |
+| editor | workspace |
+| encoding_selector | editor, workspace |
+| extensions_ui | editor, workspace |
+| file_finder | editor, open_path_prompt, picker_preview, workspace |
+| git_ui | agent_chat, editor, remote_connection, workspace |
+| go_to_line | editor, workspace |
+| image_viewer | editor, workspace |
+| inspector_ui | editor, workspace |
+| keymap_editor | command_palette, editor, search, workspace |
+| language_onboarding | editor, workspace |
+| language_selector | editor, open_path_prompt, workspace |
+| language_tools | editor, workspace |
+| line_ending_selector | editor, workspace |
+| lsp_command_selector | editor, workspace |
+| lsp_locations | editor, picker_preview, workspace |
+| markdown_preview | editor, workspace |
+| onboarding | workspace |
+| open_path_prompt | workspace |
+| outline | editor, picker_preview, workspace |
+| outline_panel | editor, outline, search, workspace |
+| picker_preview | editor |
+| project_panel | editor, markdown_preview, svg_preview, workspace |
+| project_symbols | editor, picker_preview, workspace |
+| recent_projects | dev_container, editor, open_path_prompt, remote_connection, workspace |
+| remote_connection | workspace |
+| search | editor, picker_preview, workspace |
+| settings_profile_selector | workspace |
+| settings_ui | editor, search, workspace |
+| snippets_ui | open_path_prompt, workspace |
+| svg_preview | workspace |
+| tab_switcher | editor, workspace |
+| tabular_data_preview | editor, workspace |
+| tasks_ui | editor, workspace |
+| terminal_view | editor, workspace |
+| theme_selector | workspace |
+| toolchain_selector | editor, open_path_prompt, workspace |
+| wu | agent_chat, ai_workflow, auto_update_ui, call_hierarchy, command_palette, component_preview, db_client, debugger_tools, debugger_ui, dev_container, diagnostics, editor, encoding_selector, extensions_ui, file_finder, git_ui, go_to_line, image_viewer, inspector_ui, keymap_editor, language_onboarding, language_selector, language_tools, line_ending_selector, lsp_command_selector, lsp_locations, markdown_preview, onboarding, outline, outline_panel, project_panel, project_symbols, recent_projects, search, settings_profile_selector, settings_ui, snippets_ui, svg_preview, tab_switcher, tabular_data_preview, tasks_ui, terminal_view, theme_selector, toolchain_selector, workspace |
+<!-- ui-page-edges:end -->
+
 Use manifest-relative modules (website-relative for web). A wildcard module allows a unique symbol to move within its owner. A wildcard symbol gives a uniform module default, overridden by exact symbols. A wildcard kind includes all render kinds. Shared atomic directories determine composition after migration. Unmatched views outside migrated packages remain Unclassified. Helpers stay in the source index only. Separate former names with commas. A dash means no alias or story. Use a stable story ID such as `shared.badge` on a single `<template data-story="shared.badge">` in Storybook. Keep groups within one domain and level. Reserve `web.*` for React examples. For a native-only demonstration record `native(Preview ID or action) reason` instead. The scanner checks every shared record and native page, then reports remaining records without examples by domain.
 
 <!-- ui-rules:start -->

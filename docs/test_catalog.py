@@ -175,6 +175,10 @@ class CatalogTests(unittest.TestCase):
 | agent_chat | agent_chat | page |
 | web | web | framework |
 <!-- ui-owners:end -->
+<!-- ui-page-edges:start -->
+| page | dependencies |
+| --- | --- |
+<!-- ui-page-edges:end -->
 <!-- ui-rules:start -->
 | owner | module | symbol | kind | level | role | aliases | story |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -323,6 +327,18 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(len(item["style"]), 14)
             for key, color in item["style"].items():
                 self.assertEqual(color, original["style"][key])
+
+    def test_forbidden_dependency_with_fresh_inventory(self):
+        self.require_parser()
+        command = [sys.executable, self.script]
+        subprocess.run(command, check=True, capture_output=True)
+        self.metadata["packages"][0]["dependencies"] = [
+            {"name": "agent_chat", "path": "crates/agent_chat", "kind": None},
+        ]
+        (self.root / "cargo").write_text(f"#!/bin/sh\necho '{json.dumps(self.metadata)}'\n")
+        result = subprocess.run([*command, "--check"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ui -> agent_chat", result.stderr)
 
     def test_stale_contract(self):
         self.require_parser()

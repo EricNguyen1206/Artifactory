@@ -153,12 +153,37 @@ def policy_table(design, name, columns):
     return rows[2:]
 
 
+def normal_local_edges(metadata: dict) -> set[tuple[str, str]]:
+    return {(package["name"], dependency["name"])
+            for package in metadata["packages"] for dependency in package.get("dependencies", [])
+            if dependency["kind"] is None and dependency.get("path")}
+
+
+def forbidden_edges(edges: set[tuple[str, str]], allowed: set[tuple[str, str]],
+                    pages: set[str]) -> set[tuple[str, str]]:
+    return {(source, target) for source, target in edges if target in pages and
+            (source == "ui" or (source in pages and (source, target) not in allowed))}
+
+
 def build_contract(rows: list[list], design: str, metadata: dict, helper_owners=None) -> list[dict]:
     owners = {}
     for package, domain, scope in policy_table(design, "owners", ["package", "domain", "scope"]):
         if package in owners or scope not in ("shared", "page", "framework"):
             raise ValueError(f"Invalid or duplicate owner: {package}")
         owners[package] = domain, scope
+
+    pages = {name for name, (_, scope) in owners.items() if scope == "page"}
+    allowed = set()
+    for page, dependencies in policy_table(design, "page-edges", ["page", "dependencies"]):
+        for dependency in dependencies.split(","):
+            target = dependency.strip()
+            if page not in pages or target not in pages or (page, target) in allowed:
+                raise ValueError(f"Invalid or duplicate page dependency: {page} -> {target}")
+            allowed.add((page, target))
+    forbidden = forbidden_edges(normal_local_edges(metadata), allowed, pages)
+    if forbidden:
+        details = ", ".join(f"{source} -> {target}" for source, target in sorted(forbidden))
+        raise ValueError(f"Forbidden domain dependencies: {details}")
 
     packages = {}
     for package in metadata["packages"]:
