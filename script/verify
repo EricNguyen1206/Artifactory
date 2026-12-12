@@ -40,15 +40,18 @@ def merge_base(base: str | None) -> str:
     return subprocess.check_output(["git", "merge-base", commit, "HEAD"], text=True).strip()
 
 
+def untracked_paths() -> set[str]:
+    output = subprocess.check_output([
+        "git", "ls-files", "--others", "--exclude-standard", "-z", "--", *ACTIVE_PATHS
+    ])
+    return {os.fsdecode(name) for name in output.split(b"\0") if name}
+
+
 def changes_since(revision: str) -> set[str]:
-    paths = set()
-    for args in (
-        ["diff", "--name-only", "--no-renames", "-z", revision],
-        ["ls-files", "--others", "--exclude-standard", "-z"],
-    ):
-        output = subprocess.check_output(["git", *args, "--", *ACTIVE_PATHS])
-        paths.update(os.fsdecode(name) for name in output.split(b"\0") if name)
-    return paths
+    output = subprocess.check_output([
+        "git", "diff", "--name-only", "--no-renames", "-z", revision, "--", *ACTIVE_PATHS
+    ])
+    return {os.fsdecode(name) for name in output.split(b"\0") if name} | untracked_paths()
 
 
 def changed_paths(base: str | None) -> set[str]:
@@ -177,6 +180,9 @@ def run_check(command: list[str], dry_run: bool) -> str:
         print("BLOCKED", error)
         return "BLOCKED"
     code = process.returncode
+    # Some Git versions also set the difference bit for clean new files.
+    if command[:4] == ["git", "diff", "--no-index", "--check"] and code == 1:
+        code = 0
     if code:
         status = "BLOCKED" if command[1:] == ["docs/scan_ui.py", "--check"] and code == 2 else "FAIL"
         print(status, f"(exit {code})")
@@ -235,6 +241,10 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
     if not selection.paths and mode != "full":
         return []
     results = [run_check(["git", "diff", "--check", selection.revision, "--", *ACTIVE_PATHS], dry_run)]
+    for name in sorted(untracked_paths()):
+        path = Path(name)
+        if not path.is_symlink() and path.is_file():
+            results.append(run_check(["git", "diff", "--no-index", "--check", "--", os.devnull, name], dry_run))
     if mode == "full" or selection.workspace:
         results.extend(rust_checks(None, selection.test_targets, mode == "quick", dry_run))
     else:
@@ -252,6 +262,11 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
             results.append("BLOCKED")
     if mode == "full" or selection.harness:
         results.extend(harness_checks(dry_run))
+    elif (Path("docs/scan_ui.py").is_file() or Path("docs/storybook.html").exists()) and any(
+        path.startswith(("crates/", "extensions/", "tooling/", "website/src/"))
+        and path.endswith((".rs", ".tsx")) for path in selection.paths
+    ):
+        results.append(run_check(["python3", "docs/scan_ui.py", "--check"], dry_run))
     return results
 
 

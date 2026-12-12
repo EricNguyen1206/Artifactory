@@ -15,7 +15,7 @@ except ImportError as error:
     print(f"{error}. Install the tree-sitter dependencies in docs/DESIGN.md", file=sys.stderr)
     sys.exit(2)
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).absolute().parents[1]
 RUST = Language(tree_sitter_rust.language())
 TSX = Language(tree_sitter_typescript.language_tsx())
 
@@ -48,10 +48,22 @@ def excluded(node):
     return False
 
 
+def checked_path(relative):
+    path = ROOT
+    for part in Path(relative).parts:
+        path /= part
+        if path.is_symlink():
+            raise ValueError(f"Refusing symlink: {path}")
+    return path
+
+
 def entries(path):
+    source = checked_path(path)
+    if not source.is_file():
+        return
     web = path.endswith(".tsx")
     parser, query = tsx if web else rust
-    tree = parser.parse((ROOT / path).read_bytes())
+    tree = parser.parse(source.read_bytes())
     for node in query.captures(tree.root_node).get("entry", []):
         name = field(node, "name")
         if web:
@@ -81,7 +93,7 @@ def inventory():
     ).decode().split("\0")
     catalog = []
     for path in sorted(set(paths)):
-        if not path.endswith((".rs", ".tsx")) or not (ROOT / path).is_file():
+        if not path.endswith((".rs", ".tsx")):
             continue
         if path.startswith("tooling/lints/") or path.endswith("/visual_test_runner.rs"):
             continue
@@ -95,7 +107,7 @@ def inventory():
 
 
 def review_exports(catalog):
-    exports = ROOT / "crates/ui/src/components.rs"
+    exports = checked_path("crates/ui/src/components.rs")
     if not exports.is_file():
         return
     modules = set(re.findall(r"^pub use (\w+)::", exports.read_text(), re.MULTILINE))
@@ -113,7 +125,7 @@ def main():
     args = parser.parse_args()
     catalog = inventory()
     review_exports(catalog)
-    page = ROOT / "docs/storybook.html"
+    page = checked_path("docs/storybook.html")
     source = page.read_bytes().decode()
     marker = 'id="inventory">'
     if source.count(marker) != 1:

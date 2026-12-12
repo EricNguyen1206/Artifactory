@@ -155,11 +155,36 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"tree-sitter", result.stderr)
 
-    def test_check_preserves_bytes(self):
+    def require_parser(self):
         if not all(importlib.util.find_spec(name) for name in (
             "tree_sitter", "tree_sitter_rust", "tree_sitter_typescript"
         )):
             self.skipTest("Install scanner dependencies per docs/DESIGN.md")
+
+    def test_rejects_symlinks(self):
+        self.require_parser()
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+        for name in ("crates/ui/src/components/demo.rs", "crates/ui/src/components.rs",
+                     "website/src/demo.tsx", "docs/storybook.html", "crates/ui/src/components"):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not path.exists():
+                    path.touch()
+                target = self.root / "sentinel"
+                path.rename(target)
+                path.symlink_to(target)
+                before = target.read_bytes() if target.is_file() else None
+                result = subprocess.run([sys.executable, self.script], capture_output=True)
+                path.unlink()
+                target.rename(path)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b"symlink", result.stderr)
+                if before is not None:
+                    self.assertEqual(path.read_bytes(), before)
+
+    def test_check_preserves_bytes(self):
+        self.require_parser()
         command = [sys.executable, self.script]
         before = self.page.read_bytes()
         result = subprocess.run([*command, "--check"], capture_output=True)

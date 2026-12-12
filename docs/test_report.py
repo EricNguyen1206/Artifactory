@@ -1,7 +1,9 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -102,3 +104,36 @@ esac
         report = self.verify(0, "quick")
         self.assertIn("cargo check --locked -p a", report)
         self.assertNotIn("cargo test", report)
+
+    def test_untracked_whitespace(self):
+        self.change.write_text("bad  \n")
+        self.assertIn("trailing whitespace", self.verify(1, "quick"))
+        self.change.write_bytes(b"binary\0  \n")
+        target = self.root / ".git/sentinel"
+        target.write_text("bad  \n")
+        (self.change.parent / "link").symlink_to(target)
+        self.verify(0, "quick")
+        self.assertEqual(subprocess.check_output(["git", "diff", "--cached"], cwd=self.root), b"")
+
+    def test_inventory_for_source_only_changes(self):
+        if not all(importlib.util.find_spec(name) for name in (
+            "tree_sitter", "tree_sitter_rust", "tree_sitter_typescript"
+        )):
+            self.skipTest("Install scanner dependencies per docs/DESIGN.md")
+        (self.root / "docs").mkdir()
+        scanner = self.root / "docs/scan_ui.py"
+        shutil.copy(VERIFY.parents[1] / "docs/scan_ui.py", scanner)
+        (self.root / "docs/storybook.html").write_text('<script id="inventory">[]</script>')
+        web = self.change.with_suffix(".tsx")
+        web.write_text("function Demo() { return <div/> }")
+        self.change.write_text("impl Render for Demo {}")
+        subprocess.run(["python3", scanner], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                        "commit", "-qm", "catalog"], cwd=self.root, check=True)
+        for source in (self.change, web):
+            original = source.read_text()
+            source.write_text("\n" + original)
+            for mode in ("quick", "targeted"):
+                self.assertIn("Stale inventory", self.verify(1, mode))
+            source.write_text(original)
