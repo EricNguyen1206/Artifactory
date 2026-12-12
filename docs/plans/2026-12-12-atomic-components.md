@@ -32,7 +32,7 @@
 
 Use the spec table for all 41 shared modules. Move crates/ui/src/* to components/*, then replace components/components.rs and its module directory with atoms.rs, molecules.rs, organisms.rs and their sibling directories. Keep utilities and traits in their existing modules. Preserve the internal src/ layout of every other moved package.
 
-The embedded gallery currently identifies 62 crates/ owners. Confirm the list in T1. For each package P below, the source is crates/P/ and the destination is the listed directory plus /P/. Each row defines destinations, not build order.
+The T1 gallery baseline identifies 62 native crate owners. The source review also identified the `project_symbols` picker as a production UI owner. For each package P below, the source is crates/P/ and the destination is the listed directory plus /P/. Each row defines destinations, not build order.
 
 | Task | Destination | Packages |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ The embedded gallery currently identifies 62 crates/ owners. Confirm the list in
 
 ### T7 package checklist
 
-Each entry owns one move cycle in direct, non-optional dependency order. Verify enabled features in T1.
+Each entry owns one move cycle in direct dependency order for the enabled normal edges reported by T1 Cargo metadata.
 
 - [ ] markdown → components/organisms/markdown/
 - [ ] ui_input → components/molecules/ui_input/
@@ -80,6 +80,7 @@ Each entry owns one move cycle in direct, non-optional dependency order. Verify 
 - [ ] lsp_command_selector → components/pages/lsp_command_selector/
 - [ ] markdown_preview → components/pages/markdown_preview/
 - [ ] picker_preview → components/pages/picker_preview/
+- [ ] project_symbols → components/pages/project_symbols/
 - [ ] recent_projects → components/pages/recent_projects/
 - [ ] snippets_ui → components/pages/snippets_ui/
 - [ ] tab_switcher → components/pages/tab_switcher/
@@ -115,11 +116,13 @@ T8 handles wu. Keep gpui and component runtime/registry code under crates/. Clas
 
 **Files and interfaces** — docs/scan_ui.py inventory() returns [symbol, path, line, kind] rows. Use docs/storybook.html, Cargo.toml and this plan. Keep raw evidence outside Git.
 
-- [ ] Record BASE as the actual integration fork commit. Run `python3 docs/scan_ui.py --check` with docs/DESIGN.md dependencies. Resolve stale rows before counting.
-- [ ] Check the order below against enabled dependencies and adjust the checklist for newly discovered owners. Compare `cargo metadata --locked --format-version 1` with the catalog. For each source symbol record owner, target file/name, consumers and any exception in the migration evidence. Expand macros, inline layouts, helper-only owners and non-gallery files manually. Review scripts and active workflows for old paths.
+- [x] Record BASE as the actual integration fork commit. Run `python3 docs/scan_ui.py --check` with docs/DESIGN.md dependencies. Resolve stale rows before counting. BASE is `4e21b1a02c74712e9bf987d7101f71b0d499d83a`, the merge base with `origin/dev` when the plan branch forked. The scanner passed with 793 entries in 297 files, including 752 native rows in 62 crate owners.
+- [x] Check the package order against enabled dependencies and adjust the checklist for newly discovered owners. Locked Cargo metadata contains 180 workspace members and matches every native owner. `project_symbols` joins T7 after `picker_preview`. Its PickerDelegate renders rows through an associated type. The per-symbol mappings, source references, supplemental source review and script/workflow paths are recorded in the ignored T1 workspace.
 - [ ] Capture current component IDs and preview names via component::components().components() after registration. Save baseline screenshots, keyboard, failure and cancellation results and production line counts using the same set of tracked non-test Rust paths before and after each batch.
+  - Source evidence contains 54 candidate registrations and unique IDs, including `TabBar` and `ui::components::label::label::Label`. The registered runtime inventory and native interaction evidence remain open. The baseline is 976,153 physical lines across 1,164 tracked production Rust paths under `crates/` and `components/`. Carry those paths forward through moves and account for splits and new files separately.
 - [ ] Unless explicitly waived, create docs/specs/2026-12-12-atomic-components.html for interactive review of Preview restoration, badges, tabs and chat states. Record explicit approval or waiver before native edits.
-- [ ] Commit the checklist and any prototype by path with message “Record UI migration baseline”.
+  - The prototype is in `37dfef3`. Chrome passed the prototype and offline and live Storybook checks at 375 and 1280 px. The harness passed 54 tests. Explicit prototype approval or waiver is pending. Reviewed native fixtures were unavailable.
+- [x] Commit the checklist and any prototype by path with message “Record UI migration baseline”.
 
 ### Task 2 — Teach tooling about both roots
 
@@ -171,6 +174,7 @@ T8 handles wu. Keep gpui and component runtime/registry code under crates/. Clas
 **Files and interfaces** — use the T1 per-package checklist and exact map. Keep Editor and Workspace together with their Render impls. Retain each package's public init signature and feature flags.
 
 - [ ] Execute one move cycle per T7 checklist entry. For each mixed owner compare normal dependency edges before and after. Reject new page-to-page edges. If a cycle occurs, first restore the original edge direction and keep the owning type with its implementation.
+- [ ] In the `auto_update_ui` cycle, account for the package-manager and non-bundled update prompts currently authored in `auto_update::check`. Put their presentation with Update UI and preserve the `auto_update::Check` action and updater ownership.
 - [ ] Before each affected commit rerun T3 and the relevant smoke case. For editor/workspace reopen a split pane and verify focus and selection. For db_client cancel a connection and fail a connection without losing the form. For ai_workflow cancel a run and verify the next run starts. For selectors test Escape and focus return. For remaining pages open and close the registered view and compare with T1.
 - [ ] Verify `cargo test --locked -p db_client -p ai_workflow` and the Linux workflow's `cargo build --release -p wu` succeed. Update .github/workflows/build-linux.yml only where changed paths require it.
 
@@ -180,6 +184,7 @@ T8 handles wu. Keep gpui and component runtime/registry code under crates/. Clas
 
 - [ ] Add a catalog assertion in docs/test_catalog.py that no production view from the T1 shell list remains under crates/wu/src/. Run `python3 -m unittest docs.test_catalog` and expect the named shell rows to fail.
 - [ ] Move those views to components/pages/wu_shell/src/ with library root wu_shell.rs and workspace package wu_shell. The binary remains under crates/wu and consumes the shell package. Pass app-only actions through existing GPUI dispatch. Keep startup and action registration order intact. Include macro-only views found in T1. Update Cargo.toml and crates/wu/Cargo.toml and refresh Cargo.lock for a new package.
+- [ ] Include inline application presentation found in T1. Cover launch-directory errors, platform file-watcher errors, software GPU warnings, quit confirmation, formatted keymap load notifications and CLI installation prompts, notifications and toasts. Keep startup, platform detection and action control flow with their existing owners.
 - [ ] Remove obsolete UI path fallbacks from the scanner, tests and scripts. Refresh the index and run the catalog tests plus T3. Compare T1 rows by mapped symbol, owner and kind, accounting for splits explicitly. Require zero unexplained losses and zero unclassified production views.
 - [ ] Launch `cargo run --locked -p wu --bin wu`. Check About, quick actions and cancelling the URL modal. Commit “Move application views and finalize component discovery”.
 
