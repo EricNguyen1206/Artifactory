@@ -26,7 +26,7 @@
 .perf-runs
 /assets/*licenses.*
 /crates/collab/seed.json
-/crates/theme/schemas/theme.json
+/components/theme/schemas/theme.json
 /crates/wu/resources/flatpak/flatpak-cargo-sources.json
 /crates/project_panel/benches/linux_repo_snapshot.txt
 /me.farshed.Wu*.json

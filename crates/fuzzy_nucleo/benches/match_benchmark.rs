@@ -13,7 +13,7 @@ const DIRS: &[&str] = &[
     "crates/language/src",
     "crates/terminal/src",
     "crates/assistant/src",
-    "crates/theme/src",
+    "components/theme/src",
     "tests/integration",
     "tests/unit",
     "docs/architecture",

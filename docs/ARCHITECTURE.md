@@ -19,4 +19,4 @@
 
 ## Reuse
 
-Check [UI primitives](../crates/ui/src/ui.rs) and [theme](../crates/theme) for presentation, [GPUI helpers](../crates/gpui_util) for framework integration and [utilities](../crates/util) for general helpers. Check callers with `cargo tree -i <package>` before changing a shared contract. Keep this map under 200 lines.
+Check [UI primitives](../crates/ui/src/ui.rs) and [theme](../components/theme) for presentation, [GPUI helpers](../crates/gpui_util) for framework integration and [utilities](../crates/util) for general helpers. Check callers with `cargo tree -i <package>` before changing a shared contract. Keep this map under 200 lines.

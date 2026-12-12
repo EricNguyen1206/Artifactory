@@ -149,7 +149,7 @@ members = [
     "crates/terminal",
     "crates/terminal_view",
     "crates/text",
-    "crates/theme",
+    "components/theme",
     "crates/theme_extension",
     "crates/theme_importer",
     "crates/theme_selector",
@@ -345,7 +345,7 @@ tasks_ui = { path = "crates/tasks_ui" }
 terminal = { path = "crates/terminal" }
 terminal_view = { path = "crates/terminal_view" }
 text = { path = "crates/text" }
-theme = { path = "crates/theme" }
+theme = { path = "components/theme" }
 theme_extension = { path = "crates/theme_extension" }
 theme_selector = { path = "crates/theme_selector" }
 theme_settings = { path = "crates/theme_settings" }
