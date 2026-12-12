@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wu · Kiểm tra component</title>
+<style>
+:root{color-scheme:dark;--gap:1rem;font:15px/1.55 system-ui,sans-serif;background:#191b20;color:#e8ebf0}
+body{max-width:740px;margin:5vh auto;padding:0 5%}
+header,nav,.row{display:flex;flex-wrap:wrap;align-items:center;gap:.65rem}
+header{justify-content:space-between}
+section{margin:var(--gap) 0;padding:var(--gap);background:#22252c;border:1px solid #393e47;border-radius:12px}
+h1,h2,p{margin:0 0 var(--gap)}h1{font-size:1.55rem}h2{font-size:1.05rem}
+small,p,a{color:#b5bccc}button,select{font:inherit;border:1px solid #464c58;background:#30343e;padding:.35em .75em;border-radius:6px;cursor:pointer}
+button:hover:enabled,[aria-pressed=true]{background:#3c5275;border-color:#89b2ff}
+output{display:block;margin-top:var(--gap);color:#a6c5ff}
+#badge{background:#743846;border-radius:1em;padding:0 .6em}
+[hidden]{display:none}
+</style>
+<header><a href="../storybook.html">Wu / Storybook</a><nav>
+<label>Mật độ <select id="density"><option value=".65">Gọn</option><option value="1.4">Rộng</option></select></label>
+<label><input type="checkbox" id="large"> Chữ lớn</label></nav></header>
+<hr><h1>Kiểm tra sau khi chuyển component</h1>
+<p>Mô phỏng trên trình duyệt. Chọn một trang đã lưu để xem cách Wu khôi phục phiên cũ.</p>
+<section>
+<h2>Component Preview</h2>
+<div class="row"><label>Trang cũ <select id="saved"><option>TabBar</option><option>CountBadge</option><option>Label</option><option>Unknown</option></select></label>
+<button id="restore">Mở lại</button></div><output id="page"></output>
+</section>
+<section>
+<h2>Tabs · Badge</h2>
+<nav><button id="first" aria-pressed="true">Đã ghim</button><button id="second" aria-pressed="false">Tin nhắn <span id="badge">99</span></button></nav>
+<p id="panel">Tệp đã ghim</p>
+<label>Số tin nhắn <input id="count" type="range" min="0" max="120" value="99"></label> <span id="actual">99</span>
+</section>
+<section>
+<h2>Agent Chat</h2>
+<p>Mô phỏng hai cửa sổ dùng chung một phiên. Chọn kết quả để kiểm tra số thông báo.</p>
+<div class="row"><button id="start">Gửi</button><button id="done">Hoàn thành</button><button id="fail">Lỗi kết nối</button><button id="cancel">Hủy</button></div>
+<output id="status"></output>
+</section>
+<script>
+const get = id => document.getElementById(id);
+function resize() {
+  document.documentElement.style.setProperty('--gap', get('density').value+'rem');
+  document.documentElement.style.fontSize = get('large').checked ? '20px' : '15px';
+}
+get('density').onchange = get('large').onchange = resize;
+resize();
+get('restore').onclick = () => {
+  get('page').textContent = ({TabBar:'Tabs',CountBadge:'Badge',Label:'Typography'})[get('saved').value] || 'AllComponents';
+};
+get('restore').click();
+for (const id of ['first','second']) get(id).onclick = () => {
+  for (const tab of ['first','second']) get(tab).setAttribute('aria-pressed', tab===id);
+  get('panel').textContent = id==='first' ? 'Tệp đã ghim' : 'Hộp thư';
+};
+get('count').oninput = event => {
+  const count = event.target.valueAsNumber;
+  get('actual').textContent = count;
+  get('badge').textContent = count>99 ? '99+' : count;
+};
+function update(state) {
+  const busy = state==='start';
+  get('start').disabled = busy;
+  get('start').textContent = state==='fail' ? 'Thử lại' : 'Gửi';
+  for (const id of ['done','fail','cancel']) get(id).disabled = !busy;
+  const text = {idle:'Sẵn sàng',start:'Đang gửi…',done:'Hoàn thành',cancel:'Đã hủy',fail:'Mất kết nối. Hãy thử lại.'};
+  get('status').textContent = text[state]+' · '+(state==='done'?1:0)+' thông báo cho lượt này';
+}
+for (const id of ['start','done','fail','cancel']) get(id).onclick = () => update(id);
+update('idle');
+</script>
+</html>
