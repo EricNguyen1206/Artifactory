@@ -102,7 +102,7 @@ Each entry owns one move cycle in direct dependency order for the enabled normal
 - [ ] outline_panel → components/pages/outline_panel/
 - [ ] settings_ui → components/pages/settings_ui/
 
-T8 handles wu. Keep gpui and component runtime/registry code under crates/. Classify ComponentExample and ComponentExampleGroup as preview infrastructure. Inspect any application-specific views in those owners in T1. Do not move platform backends with title bar views.
+T8 handles wu. Keep gpui and component runtime/registry code under crates/. Classify ComponentExample and ComponentExampleGroup as preview infrastructure. Keep `crates/auto_update_helper/src/dialog.rs` with the standalone Windows updater binary. The dialog uses its own Win32 message loop and progress controls. Keep platform backends with their current owners.
 
 **Move cycle** — repeat for each package, using the package checkboxes below. Use the package name from Cargo metadata as P. Start each cycle from the preceding green commit.
 
@@ -119,9 +119,9 @@ T8 handles wu. Keep gpui and component runtime/registry code under crates/. Clas
 - [x] Record BASE as the actual integration fork commit. Run `python3 docs/scan_ui.py --check` with docs/DESIGN.md dependencies. Resolve stale rows before counting. BASE is `4e21b1a02c74712e9bf987d7101f71b0d499d83a`, the merge base with `origin/dev` when the plan branch forked. The scanner passed with 793 entries in 297 files, including 752 native rows in 62 crate owners.
 - [x] Check the package order against enabled dependencies and adjust the checklist for newly discovered owners. Locked Cargo metadata contains 180 workspace members and matches every native owner. `project_symbols` joins T7 after `picker_preview`. Its PickerDelegate renders rows through an associated type. The per-symbol mappings, source references, supplemental source review and script/workflow paths are recorded in the ignored T1 workspace.
 - [ ] Capture current component IDs and preview names via component::components().components() after registration. Save baseline screenshots, keyboard, failure and cancellation results and production line counts using the same set of tracked non-test Rust paths before and after each batch.
-  - Source evidence contains 54 candidate registrations and unique IDs, including `TabBar` and `ui::components::label::label::Label`. The registered runtime inventory and native interaction evidence remain open. The baseline is 976,153 physical lines across 1,164 tracked production Rust paths under `crates/` and `components/`. Carry those paths forward through moves and account for splits and new files separately.
+  - Source evidence contains 54 candidate registrations and unique IDs, including `TabBar` and `ui::components::label::label::Label`. The registered runtime inventory and native interaction evidence remain open. The baseline excludes dedicated test and benchmark sources and contains 959,298 physical lines across 1,134 tracked production Rust paths under `crates/` and `components/`. Carry those paths forward through moves and account for splits and new files separately.
 - [ ] Unless explicitly waived, create docs/specs/2026-12-12-atomic-components.html for interactive review of Preview restoration, badges, tabs and chat states. Record explicit approval or waiver before native edits.
-  - The prototype is in `37dfef3`. Chrome passed the prototype and offline and live Storybook checks at 375 and 1280 px. The harness passed 54 tests. Explicit prototype approval or waiver is pending. Reviewed native fixtures were unavailable.
+  - Chrome passed the prototype and offline and live Storybook checks at 375 and 1280 px. Preview restoration uses the original literal `TabBar` and the full stored `CountBadge` and `Label` IDs. Chrome verified all three IDs and the unknown-ID fallback at both widths. The harness passed 54 tests. Explicit prototype approval or waiver is pending. Reviewed native fixtures were unavailable.
 - [x] Commit the checklist and any prototype by path with message “Record UI migration baseline”.
 
 ### Task 2 — Teach tooling about both roots
@@ -175,6 +175,7 @@ T8 handles wu. Keep gpui and component runtime/registry code under crates/. Clas
 
 - [ ] Execute one move cycle per T7 checklist entry. For each mixed owner compare normal dependency edges before and after. Reject new page-to-page edges. If a cycle occurs, first restore the original edge direction and keep the owning type with its implementation.
 - [ ] In the `auto_update_ui` cycle, account for the package-manager and non-bundled update prompts currently authored in `auto_update::check`. Put their presentation with Update UI and preserve the `auto_update::Check` action and updater ownership.
+- [ ] In the `workspace` cycle, move the Windows ETW status notification presentation from `crates/etw_tracing/etw_tracing.rs` into Workspace notifications. Preserve the shared notification identity, reveal-and-dismiss behavior, and existing `etw_tracing` dependency on `workspace`. Keep action registration, save-path selection, and ETW recording and subprocess handling with `etw_tracing`.
 - [ ] Before each affected commit rerun T3 and the relevant smoke case. For editor/workspace reopen a split pane and verify focus and selection. For db_client cancel a connection and fail a connection without losing the form. For ai_workflow cancel a run and verify the next run starts. For selectors test Escape and focus return. For remaining pages open and close the registered view and compare with T1.
 - [ ] Verify `cargo test --locked -p db_client -p ai_workflow` and the Linux workflow's `cargo build --release -p wu` succeed. Update .github/workflows/build-linux.yml only where changed paths require it.
 

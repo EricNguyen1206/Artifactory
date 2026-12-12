@@ -23,7 +23,12 @@ output{display:block;margin-top:var(--gap);color:#a6c5ff}
 <p>Mô phỏng trên trình duyệt. Chọn một trang đã lưu để xem cách Wu khôi phục phiên cũ.</p>
 <section>
 <h2>Component Preview</h2>
-<div class="row"><label>Trang cũ <select id="saved"><option>TabBar</option><option>CountBadge</option><option>Label</option><option>Unknown</option></select></label>
+<div class="row"><label>Trang cũ <select id="saved">
+  <option value="TabBar">TabBar</option>
+  <option value="ui::components::count_badge::CountBadge">CountBadge</option>
+  <option value="ui::components::label::label::Label">Label</option>
+  <option value="Unknown">Unknown</option>
+</select></label>
 <button id="restore">Mở lại</button></div><output id="page"></output>
 </section>
 <section>
@@ -46,8 +51,13 @@ function resize() {
 }
 get('density').onchange = get('large').onchange = resize;
 resize();
+const savedPages = new Map([
+  ['TabBar', 'Tabs'],
+  ['ui::components::count_badge::CountBadge', 'Badge'],
+  ['ui::components::label::label::Label', 'Typography'],
+]);
 get('restore').onclick = () => {
-  get('page').textContent = ({TabBar:'Tabs',CountBadge:'Badge',Label:'Typography'})[get('saved').value] || 'AllComponents';
+  get('page').textContent = savedPages.get(get('saved').value) ?? 'AllComponents';
 };
 get('restore').click();
 for (const id of ['first','second']) get(id).onclick = () => {
