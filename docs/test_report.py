@@ -137,3 +137,22 @@ esac
             for mode in ("quick", "targeted"):
                 self.assertIn("Stale inventory", self.verify(1, mode))
             source.write_text(original)
+
+    def test_components_scan(self):
+        self.change.unlink()
+        change = self.root / "components/pages/agent_chat/src/chat_view.rs"
+        change.parent.mkdir(parents=True)
+        change.touch()
+        (self.root / "docs").mkdir()
+        (self.root / "docs/scan_ui.py").touch()
+        subprocess.run(["git", "add", "docs/scan_ui.py"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                        "commit", "-qm", "scanner"], cwd=self.root, check=True)
+        metadata = {"packages": [
+            {"name": "ui", "manifest_path": "components/Cargo.toml"},
+            {"name": "agent_chat", "manifest_path": "components/pages/agent_chat/Cargo.toml"},
+        ]}
+        for mode in ("quick", "targeted"):
+            with self.subTest(mode=mode):
+                report = self.verify(0, mode, "--dry-run", GRAPH=json.dumps(metadata))
+                self.assertIn("$ python3 docs/scan_ui.py --check", report)

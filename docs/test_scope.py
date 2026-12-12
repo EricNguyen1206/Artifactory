@@ -105,6 +105,18 @@ echo '{"packages":[{"name":"added","manifest_path":"crates/new/Cargo.toml"}]}'
         self.assertIn("Owners ['added']", result.stdout)
         self.assertNotIn("Workspace required", result.stdout)
 
+    def test_nested_page_owner(self):
+        metadata = {"workspace_root": "/project", "packages": [
+            {"name": "ui", "manifest_path": "/project/components/Cargo.toml"},
+            {"name": "agent_chat", "manifest_path": "/project/components/pages/agent_chat/Cargo.toml"},
+            {"name": "wu", "manifest_path": "/project/crates/wu/Cargo.toml",
+             "dependencies": [{"name": "agent_chat", "path": "/project/components/pages/agent_chat"}]},
+        ]}
+        self.assertEqual(
+            self.verify["affected"]({"components/pages/agent_chat/src/chat_view.rs"}, metadata),
+            ({"agent_chat"}, {"wu"}),
+        )
+
     def test_extension_readme_ownership(self):
         self.write("Cargo.toml", '[workspace]\nmembers = ["extensions/*"]')
         self.write("extensions/test-extension/Cargo.toml", '[package]\nname = "test-extension"')

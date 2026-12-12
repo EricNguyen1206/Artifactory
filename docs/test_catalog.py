@@ -1,5 +1,6 @@
 import datetime
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -198,3 +199,35 @@ class CatalogTests(unittest.TestCase):
         self.page.write_text('<script id="inventory">invalid</script>')
         result = subprocess.run([*command, "--check"], capture_output=True)
         self.assertEqual(result.returncode, 2)
+
+    def test_atomic_inventory(self):
+        self.require_parser()
+        command = [sys.executable, self.script]
+        for group in ("components", "atoms", "molecules", "organisms", "templates"):
+            with self.subTest(group=group):
+                directory = self.root / "components" / group
+                directory.mkdir(parents=True)
+                exports = directory.with_suffix(".rs")
+                exports.write_text(f"pub use demo::*;\npub use missing_{group}::*;\n")
+                source = directory / "demo.rs"
+                source.write_text("impl Render for NewDemo {}\npub fn h_flex() {}\n")
+
+                result = subprocess.run(command, check=True, capture_output=True, text=True)
+                rows = json.loads(self.page.read_text().split('id="inventory">')[1].split("</script>")[0])
+                self.assertCountEqual([row[0] for row in rows], ["Demo", "NewDemo", "h_flex"])
+                self.assertIn(["h_flex", f"components/{group}/demo.rs", 2, "Layout"], rows)
+                self.assertIn(f"missing_{group}", result.stderr)
+                self.assertNotRegex(result.stderr, r"\bdemo\b")
+                subprocess.run([*command, "--check"], check=True, capture_output=True)
+
+                sentinel = self.root / "sentinel"
+                for path in (source, exports):
+                    path.rename(sentinel)
+                    path.symlink_to(sentinel)
+                    result = subprocess.run(command, capture_output=True)
+                    path.unlink()
+                    sentinel.rename(path)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(b"symlink", result.stderr)
+            shutil.rmtree(directory)
+            exports.unlink()

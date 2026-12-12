@@ -16,6 +16,14 @@ except ImportError as error:
     sys.exit(2)
 
 ROOT = Path(__file__).absolute().parents[1]
+SHARED_COMPONENT_PREFIXES = (
+    "crates/ui/src/components/",
+    "components/components/",
+    "components/atoms/",
+    "components/molecules/",
+    "components/organisms/",
+    "components/templates/",
+)
 RUST = Language(tree_sitter_rust.language())
 TSX = Language(tree_sitter_typescript.language_tsx())
 
@@ -75,7 +83,7 @@ def entries(path):
             if kind not in ("Render", "RenderOnce", "Element"):
                 continue
             name = field(node, "type").split("<")[0].split("::")[-1]
-        elif path.startswith("crates/ui/src/components/") and name.startswith(("h_group", "v_group", "h_flex", "v_flex")):
+        elif path.startswith(SHARED_COMPONENT_PREFIXES) and name.startswith(("h_group", "v_group", "h_flex", "v_flex")):
             kind = "Layout"
         elif name.startswith("render_") and re.search(r"\b(AnyElement|IntoElement|Div|Stateful|Element)\b", field(node, "return_type")):
             kind = "Helper"
@@ -89,7 +97,7 @@ def entries(path):
 def inventory():
     paths = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-         "crates", "extensions", "tooling", "website/src"], cwd=ROOT
+         "crates", "components", "extensions", "tooling", "website/src"], cwd=ROOT
     ).decode().split("\0")
     catalog = []
     for path in sorted(set(paths)):
@@ -107,15 +115,18 @@ def inventory():
 
 
 def review_exports(catalog):
-    exports = checked_path("crates/ui/src/components.rs")
-    if not exports.is_file():
-        return
-    modules = set(re.findall(r"^pub use (\w+)::", exports.read_text(), re.MULTILINE))
-    covered = {
-        Path(path).parts[4].removesuffix(".rs")
-        for _, path, _, _ in catalog if path.startswith("crates/ui/src/components/")
-    }
-    if missing := modules - covered:
+    missing = set()
+    for prefix in SHARED_COMPONENT_PREFIXES:
+        exports = checked_path(prefix.removesuffix("/") + ".rs")
+        if not exports.is_file():
+            continue
+        modules = set(re.findall(r"^pub use (\w+)::", exports.read_text(), re.MULTILINE))
+        covered = {
+            path.removeprefix(prefix).split("/", 1)[0].removesuffix(".rs")
+            for _, path, _, _ in catalog if path.startswith(prefix)
+        }
+        missing.update(modules - covered)
+    if missing:
         print("Review unclassified shared exports:", ", ".join(sorted(missing)), file=sys.stderr)
 
 

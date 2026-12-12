@@ -263,7 +263,7 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
     if mode == "full" or selection.harness:
         results.extend(harness_checks(dry_run))
     elif (Path("docs/scan_ui.py").is_file() or Path("docs/storybook.html").exists()) and any(
-        path.startswith(("crates/", "extensions/", "tooling/", "website/src/"))
+        path.startswith(("crates/", "components/", "extensions/", "tooling/", "website/src/"))
         and path.endswith((".rs", ".tsx")) for path in selection.paths
     ):
         results.append(run_check(["python3", "docs/scan_ui.py", "--check"], dry_run))
