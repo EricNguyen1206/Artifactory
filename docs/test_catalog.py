@@ -207,12 +207,39 @@ class CatalogTests(unittest.TestCase):
         chat_views = [record for record in records if record["symbol"] == "ChatView"]
         self.assertEqual(len(chat_views), 2)
         self.assertEqual({record["domain"] for record in chat_views}, {"agent_chat", "web"})
-        picker, badge = records[2:]
+        picker = next(record for record in records if record["symbol"] == "ModelPicker")
+        badge = next(record for record in records if record["symbol"] == "Badge")
         self.assertEqual((picker["owner"], picker["level"], picker["role"]),
                          ("agent_chat", "Organisms", "Autocomplete"))
         self.assertEqual(badge["aliases"], ["CountBadge", "Counter"])
         rows[0][2] += 1
         self.assertEqual(build(rows, policy, self.metadata), records)
+
+    def test_contract_declaration_order(self):
+        build, rows, policy = self.contract_fixture()
+        rows.append(["PickerHeader", rows[2][1], 1610, "Render"])
+        before = build(rows, policy, self.metadata)
+        rows[2][2], rows[-1][2] = rows[-1][2], rows[2][2]
+        rows[2], rows[-1] = rows[-1], rows[2]
+        self.assertEqual(build(rows, policy, self.metadata), before)
+
+    def test_nested_shared_package(self):
+        build, rows, policy = self.contract_fixture()
+        package = Path("components/organisms/git_ui_core")
+        manifest = self.root / package / "Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.touch()
+        self.metadata["packages"].append({"name": "git_ui_core", "manifest_path": str(manifest)})
+        rows.append(["DeleteWorktreeTooltip", str(package / "src/worktree_picker.rs"), 10, "Render"])
+        policy = policy.replace("<!-- ui-owners:end -->", "| git_ui_core | git | shared |\n<!-- ui-owners:end -->")
+        with self.assertRaises(ValueError):
+            build(rows, policy, self.metadata)
+        policy = policy.replace("<!-- ui-rules:end -->",
+                                "| git_ui_core | * | DeleteWorktreeTooltip | Render | Atoms | Tooltip | - | - |\n"
+                                "<!-- ui-rules:end -->")
+        records = build(rows, policy, self.metadata)
+        tooltip = next(record for record in records if record["symbol"] == "DeleteWorktreeTooltip")
+        self.assertEqual((tooltip["owner"], tooltip["domain"], tooltip["level"]), ("git_ui_core", "git", "Atoms"))
 
     def test_contract_rejects_invalid_policy(self):
         build, rows, policy = self.contract_fixture()

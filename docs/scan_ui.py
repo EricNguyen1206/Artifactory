@@ -189,7 +189,7 @@ def build_contract(rows: list[list], design: str, metadata: dict) -> list[dict]:
         domain, scope = owners[owner]
         level = "Unclassified"
         if scope == "shared" and path.startswith("components/"):
-            level = next((item for item in LEVELS if relative.parts[1] == item.lower()), level)
+            level = next((item for item in LEVELS if module.parts[0] == item.lower()), level)
         modules[identity] = str(module)
         records[identity] = dict(path=path, symbol=symbol, kind=kind, owner=owner, domain=domain,
                                  level=level, role="Wu-specific", aliases=[], story="")
@@ -222,7 +222,7 @@ def build_contract(rows: list[list], design: str, metadata: dict) -> list[dict]:
         if (path.startswith("components/") and not path.startswith("components/components/")
                 and record["level"] == "Unclassified"):
             raise ValueError(f"Unclassified moved component: {key}")
-    return list(records.values())
+    return [records[identity] for identity in sorted(records)]
 
 
 def generated_block(source, name, data, check):
