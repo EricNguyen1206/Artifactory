@@ -1,10 +1,10 @@
-# Atomic Components Implementation Plan
+# Wu Domain UI and Atomic Components Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make every native Wu screen and shared control discoverable under components/ while preserving behavior and saved state.
+**Goal:** Align docs/DESIGN.md, native components/ and docs/storybook.html on Material UI roles, Atomic Design levels, domain ownership, tokens and observable states.
 
-**Architecture:** Move existing packages intact where possible. Organize shared code by composition and private views by feature. Keep the existing dependency direction and flat Rust imports.
+**Architecture:** Keep feature-local UI with its domain and organize shared controls by composition. Derive Storybook metadata from Rust source and the reviewed rules in docs/DESIGN.md. Keep flat imports, stable identities and existing package boundaries wherever possible.
 
 **Tech Stack:** Pinned Rust, Cargo workspace, GPUI, Python 3.10+, tree-sitter, Storybook and Wu verification scripts.
 
@@ -18,17 +18,36 @@
 - Keep ui and ui::prelude flat. No permanent Rust aliases. Add a service package only for a demonstrated cycle or independent consumer.
 - Follow docs/README.md and docs/DESIGN.md. Exclude both archive directories from discovery. Use ./script/clippy. Never accept visual baselines automatically.
 
+- Keep domain vocabulary in docs/DOMAIN.md. Keep rules in docs/DESIGN.md and source identities in Rust. Never hand-edit generated Storybook data.
+- Keep the chosen subagent-driven workflow. T1 and T2 evidence stands. T3–5 are new tooling and documentation tasks. Obtain T1 prototype approval or waiver before T6 native edits. Previous tasks 3–9 are now T6–12.
+
 ## Review Focus
 
-1. A saved preview must reopen after a type rename or a module-only move (T3–5).
-2. A change under a nested page manifest must select the page and its consumers (T2).
-3. Two windows sharing a session must emit one notification per eligible event (T6).
-4. The badge must show 99 at 99 and 99+ at 100 (T5).
-5. Cancelling or failing an operation must leave the originating view usable (T6–8).
+1. Native and React ChatView must link to their own implementations, even after a move (T3–4).
+2. A private control keeps its domain and composition level when a role resembles a generic control (T3, T9–10).
+3. Stale offline values or a failed live token fetch must never look current (T5).
+4. Old Preview IDs must restore after renames. Unknown IDs must fall back safely (T6–8).
+5. Missing examples, invalid references and forbidden dependencies must fail verification even if the inventory is fresh (T4, T10–12).
 
 ---
 
 ## File map and repeatable checks
+
+Extend docs/scan_ui.py, docs/storybook.html and the existing Python tests. Keep the four-field inventory for source discovery. Add generated JSON blocks ui-contract and ui-tokens to the same HTML file. Update docs/DESIGN.md in the implementation batches that change the rules. Do not add a parallel hand-maintained catalog.
+
+Use the following review examples throughout the migration. The owner is independent of the role. Before T8 the first four symbols keep their current Rust spelling.
+
+| Current → canonical | Role | Level | Domain | Example check |
+| --- | --- | --- | --- | --- |
+| Label → Typography | Typography | Atoms | shared | Enlarged text and truncation |
+| CountBadge → Badge | Badge | Atoms | shared | 0, 99, 100 and 99+ display cap |
+| Facepile → AvatarGroup | AvatarGroup | Molecules | shared | Arbitrary children and overlap order |
+| TabBar → Tabs | Tabs | Molecules | shared | Pinned tabs and keyboard focus |
+| ModelPicker | Autocomplete | Organisms | agent_chat | Empty results and Escape |
+| AgentPanel | Wu-specific | Pages | agent_chat | Retry and cancellation |
+| Workspace | Wu-specific | Pages | workspace | Reopen split panes |
+
+
 
 Use the spec table for all 41 shared modules. Move crates/ui/src/* to components/*, then replace components/components.rs and its module directory with atoms.rs, molecules.rs, organisms.rs and their sibling directories. Keep utilities and traits in their existing modules. Preserve the internal src/ layout of every other moved package.
 
@@ -39,7 +58,7 @@ The T1 gallery baseline identifies 62 native crate owners. The source review als
 | 4 | components | theme |
 | 6 | components/pages | agent_chat |
 
-### T7 package checklist
+### T10 package checklist
 
 Each entry owns one move cycle in direct dependency order for the enabled normal edges reported by T1 Cargo metadata.
 
@@ -102,13 +121,13 @@ Each entry owns one move cycle in direct dependency order for the enabled normal
 - [ ] outline_panel → components/pages/outline_panel/
 - [ ] settings_ui → components/pages/settings_ui/
 
-T8 handles wu. Keep gpui and component runtime/registry code under crates/. Classify ComponentExample and ComponentExampleGroup as preview infrastructure. Keep `crates/auto_update_helper/src/dialog.rs` with the standalone Windows updater binary. The dialog uses its own Win32 message loop and progress controls. Keep platform backends with their current owners.
+T11 handles wu. Keep gpui and component runtime/registry code under crates/. Classify ComponentExample and ComponentExampleGroup as preview infrastructure. Keep `crates/auto_update_helper/src/dialog.rs` with the standalone Windows updater binary. The dialog uses its own Win32 message loop and progress controls. Keep platform backends with their current owners.
 
-**Move cycle** — repeat for each package, using the package checkboxes below. Use the package name from Cargo metadata as P. Start each cycle from the preceding green commit.
+**Move cycle** — repeat for each package, using the package checkboxes above. Use the package name from Cargo metadata as P. Start each cycle from the preceding green commit.
 
 1. Assert the target path with `test -f "$DEST/Cargo.toml"` (fails before move). Capture `cargo tree --locked -i "$P"` and existing package tests.
 2. Use git mv. Update root Cargo.toml members, workspace dependencies, relative paths in consumers, includes, assets, build scripts, CI and current guide links in the same change. Check package-relative paths against the new depth. Preserve package names, features and entry points.
-3. Run `cargo metadata --locked --offline --no-deps --format-version 1`. Require the expected manifest, unchanged consumer names and no unexplained package delta. Recheck the target path. Refresh with `python3 docs/scan_ui.py` then require `python3 docs/scan_ui.py --check` exit 0.
+3. Run `cargo metadata --locked --offline --no-deps --format-version 1`. Require the expected manifest, unchanged consumer names and no unexplained package delta. Recheck the target path. Update affected policy references, examples, docs/design.mdx and current guide links. Refresh with `python3 docs/scan_ui.py` then require `python3 docs/scan_ui.py --check` exit 0.
 4. Run `cargo fmt -p "$P" -- --check`, `cargo check --locked -p "$P"`, `cargo test --locked -p "$P"`, `./script/clippy -p "$P"` and check each direct consumer with cargo check --locked -p. Require exit 0 and compare test counts.
 5. Review the staged diff with rename detection. Record test counts, change in production Rust lines across both roots and package count, explaining any growth. Commit only reviewed paths with `git commit -m "Move $P to $DEST" -- "${paths[@]}"` after staging that explicit path list. Stop on regression and repair the current batch before continuing.
 
@@ -117,7 +136,7 @@ T8 handles wu. Keep gpui and component runtime/registry code under crates/. Clas
 **Files and interfaces** — docs/scan_ui.py inventory() returns [symbol, path, line, kind] rows. Use docs/storybook.html, Cargo.toml and this plan. Keep raw evidence outside Git.
 
 - [x] Record BASE as the actual integration fork commit. Run `python3 docs/scan_ui.py --check` with docs/DESIGN.md dependencies. Resolve stale rows before counting. BASE is `4e21b1a02c74712e9bf987d7101f71b0d499d83a`, the merge base with `origin/dev` when the plan branch forked. The scanner passed with 793 entries in 297 files, including 752 native rows in 62 crate owners.
-- [x] Check the package order against enabled dependencies and adjust the checklist for newly discovered owners. Locked Cargo metadata contains 180 workspace members and matches every native owner. `project_symbols` joins T7 after `picker_preview`. Its PickerDelegate renders rows through an associated type. The per-symbol mappings, source references, supplemental source review and script/workflow paths are recorded in the ignored T1 workspace.
+- [x] Check the package order against enabled dependencies and adjust the checklist for newly discovered owners. Locked Cargo metadata contains 180 workspace members and matches every native owner. `project_symbols` joins T10 after `picker_preview`. Its PickerDelegate renders rows through an associated type. The per-symbol mappings, source references, supplemental source review and script/workflow paths are recorded in the ignored T1 workspace.
 - [x] Capture current component IDs and preview names via component::components().components() after registration. A separate local probe linked all eight registering packages. Its 54 runtime ID/name pairs matched the source inventory exactly. The Wu dev binary built with the macOS system linker and gpui_platform/runtime_shaders because the configured Homebrew linker and Xcode metal command were unavailable.
 - [ ] Save baseline screenshots, keyboard, failure and cancellation results and production line counts using the same set of tracked non-test Rust paths before and after each batch.
   - The macOS visual runner saved five current images to the ignored T1 workspace. All five comparison groups failed on absent reviewed PNGs, preventing the remaining three captures. No images were promoted to baselines.
@@ -139,7 +158,36 @@ T8 handles wu. Keep gpui and component runtime/registry code under crates/. Clas
 
 T2 evidence (79d43fe2). The focused suite had seven failing subtests before the change and passed all 28 tests after it. Targeted verification against 4e21b1a0 passed all 57 harness tests with zero ignored and the 793-row catalog check. The current diff selected documentation and harness checks only. Nested Cargo owners were exercised by fixtures. Independent review passed for scope and code quality.
 
-### Task 3 — Protect saved Preview identity
+### Task 3 — Define ownership and generate the component contract
+
+**Files and interfaces** — docs/DESIGN.md, docs/scan_ui.py, docs/storybook.html, docs/test_catalog.py and docs/test_report.py. Keep inventory() rows [symbol, path, line, kind]. Add `build_contract(rows: list[list], design: str, metadata: dict) -> list[dict]`. Each record carries path, symbol, kind, owner, domain, level, role, aliases and story. Join on (path, symbol, kind). Resolve owner from the nearest Cargo.toml package name. Line numbers belong only to source links. Exclude helpers from the join.
+
+- [ ] Add test_contract_identity and test_contract_rejects_invalid_policy to CatalogTests. Use both ChatView paths from T1, ModelPicker and a moved Badge fixture. Assert `len(chat_views) == 2`, `{r["domain"] for r in chat_views} == {"agent_chat", "web"}`, and `(picker["owner"], picker["level"], picker["role"]) == ("agent_chat", "Organisms", "Autocomplete")`. Assert ValueError for missing, ambiguous and duplicate targets, unknown levels and mismatched owners.
+- [ ] Run `python3 -m unittest docs.test_catalog docs.test_report`. Expect missing build_contract. Extend temporary repositories with the required design, manifests and HTML markers.
+- [ ] Replace the heuristic guidance in docs/DESIGN.md with the five composition definitions, reuse rule, domain glossary link, state expectations and two bounded Markdown tables. Use markers `<!-- ui-owners:start -->` and `<!-- ui-owners:end -->`, with the same convention for ui-rules. Columns are package/domain/scope and owner/module/symbol/kind/level/role/aliases/story. Use paths relative to the owning manifest for module, with * for any module. Split aliases on commas and use a dash for none.
+- [ ] List domain overrides and page roots in the owner table, using columns package/domain/scope with scope shared, page or framework. Declare every application package in scope. Group git_ui and git_ui_core under git, ai_workflow under workflow, db_client under database, agent_chat under agent_chat, and workspace and the shell under workspace. Use package names as the domain value for other features. Shared primitives use shared, framework rows use framework and React uses web. Keep previously shared packages with domain behavior under their explicit domain even when stored in organisms/.
+- [ ] Implement build_contract using checked_path and one `cargo metadata --locked --offline --no-deps --format-version 1` result per scan. Inject fixture metadata in isolated tests. Infer shared levels from atomic directories. Default private views to Organisms only when they own a feature region. Specify a module default in the rule table with symbol * for uniform groups, and an exact selector for page roots and any exceptions. Exact selectors take precedence over module defaults. Keep unmatched entries unclassified. Seed the review examples above, migrate approved Material UI aliases from parts and retain specialized names. For unmigrated packages show unclassified records in the index and report their counts. Require complete classifications for each moved package, with the temporary components/components/ tree remaining transitional through T7. Reject conflicting shared level and path.
+- [ ] Generate ui-contract alongside inventory using the existing JSON escaping. Check both blocks without writing on --check. Test stale metadata with unchanged source rows, a line-only move and a repeated generation with zero byte changes. Run the focused suite, refresh and run `python3 docs/scan_ui.py --check`. Require clean results. Commit “Define domain and component ownership for Wu”.
+
+### Task 4 — Bind Storybook examples to the contract
+
+**Files and interfaces** — docs/storybook.html, docs/scan_ui.py, docs/test_catalog.py, script/verify_ui.py and docs/test_visual.py. Read T3 records. Use `sample(storyId, template)` with an HTMLTemplateElement for reviewed native examples, keyed by a stable string such as shared.badge or agent_chat.model_picker. Group related examples only when domain and level agree.
+
+- [ ] Add test_story_bindings. Assert missing and duplicate sample IDs, an orphaned story and a native story targeting only web records fail --check. Add browser assertions in preview(page, url) for distinct native/web ChatView links, model picker search by Autocomplete, exact domain and level filters, and clearing all filters. Run focused tests and the browser check. Expect failures from silent sample omission and absent filters.
+- [ ] Replace native alias(), atomic(), path-based scope guesses and name-only sample matching with T3 data. Render role and actual symbol separately. Display owner, domain, level, kind and source link. Search former names, role, symbol and domain. Keep web examples scoped to web, helpers in their separate filter and all existing Vietnamese controls usable by keyboard.
+- [ ] Bind explicit story IDs to static HTML example templates using data-story attributes. Use only trusted local templates for markup. Render metadata via textContent. Validate references in docs/scan_ui.py with the standard HTML parser. Use `native(<Preview ID or action>) <reason>` for native-only cases. Require a story or this evidence for every public shared control family and domain entry screen. Cover the review examples, keeping actual Rust names until T8. Report remaining coverage by domain.
+- [ ] Verify `python3 -m unittest docs.test_catalog docs.test_visual` and `python3 -c 'from pathlib import Path; from script.verify_ui import browser; assert browser(Path.cwd()) == "PASS"'`. Require both widths and both sources, including no horizontal overflow. Commit “Connect Storybook examples to their actual owners”.
+
+### Task 5 — Keep design tokens and checks reproducible
+
+**Files and interfaces** — docs/scan_ui.py, docs/storybook.html, docs/DESIGN.md, docs/test_catalog.py, docs/test_visual.py, script/verify_ui.py and new .github/workflows/ui-contract.yml. Implement `token_snapshot(theme: dict, spacing: str, typography: str) -> dict` returning themes, spacing and sizes in the shapes consumed by render().
+
+- [ ] Add test_token_snapshot and test_stale_contract. Assert the Base8 row equals [4,8,10], the four sizes equal {"Large":16,"Default":14,"Small":12,"XSmall":10} at baseline, and each displayed palette key equals the source value for Wu Dark, Wu Dark Translucent and Wu Light. Change one fixture color, remove a size and tamper with a generated value separately. Expect stale exit 1 or invalid-input exit 2 with the offending source named. Run the T4 focused command to see red.
+- [ ] Generate ui-tokens from assets/themes/wu/wu.json and the active ui styles/spacing.rs and styles/typography.rs. Replace hand-copied offline arrays. Preserve live fetches and compare the displayed subset for both modes. Update token links and the Base8 example in docs/DESIGN.md. Use separate checked markers for ui-tokens and ui-contract, preserve all surrounding handwritten HTML, and update the catalog and report fixtures for both blocks. Ensure --check detects a conflicting documented Base8 row. Regenerate twice and require byte-identical output.
+- [ ] In script/verify_ui.py simulate one failed token request and assert the visible fallback label and unchanged offline values. Verify compact, comfortable and enlarged text, all three themes and a successful reload. Repeat T4 checks and require green.
+- [ ] Add a read-only pull_request workflow running `python3 docs/scan_ui.py --check` and focused catalog tests on Python 3.12 with the pinned parser versions from docs/DESIGN.md. Run on every pull request, including docs-only changes skipped by the Linux build. Use the pinned Rust toolchain for metadata and contents: read permission. Keep existing Linux release triggers. Add a workflow assertion in docs/test_workflow.py. Run `./script/verify harness` and require PASS. Commit “Verify Storybook tokens and component metadata on pull requests”.
+
+### Task 6 — Protect saved Preview identity
 
 **Files and interfaces** — crates/component/src/component.rs supplies Component::id() -> ComponentId. In crates/component_preview/src/component_preview.rs extract the existing restore lookup as `fn restored_page(saved: &str, registry: &component::ComponentRegistry) -> PreviewPage`.
 
@@ -148,56 +196,60 @@ T2 evidence (79d43fe2). The focused suite had seven failing subtests before the 
 - [ ] Reuse the existing lookup and fallback in the helper and deserializer. Initialize the test registry via component::init(). For each moved registered type whose default would change, override `fn id() -> ComponentId` in its existing Component impl with the original literal captured in T1. Leave already stable IDs alone.
 - [ ] Repeat the test and compare registry keys with the baseline, including count and uniqueness. Compare the full application registry separately in Wu to cover registrations absent from the test binary. Require all saved selections to resolve. Commit “Keep component preview identities stable”.
 
-### Task 4 — Move shared UI and theme
+### Task 7 — Move shared UI and theme
 
 **Files and interfaces** — crates/ui/Cargo.toml becomes components/Cargo.toml with [lib] path = "ui.rs". Preserve theme and ui dependencies. Update script/verify_ui.py, docs/storybook.html, docs/test_visual.py, docs/ARCHITECTURE.md and docs/DESIGN.md.
 
 - [ ] Add test_component_token_paths asserting both live spacing and typography sources resolve under components/styles/ and exist. Run `python3 -m unittest docs.test_visual` and confirm the old paths fail.
 - [ ] Run the move cycle for theme.
 - [ ] Run the move cycle for ui. Flatten only ui/src, updating the temporary shared export path and Storybook live token fetches in the same batch. Keep ui_macros separate.
-- [ ] Repeat visual tests and T3. Open offline and live galleries and verify the data-source label and links before committing the ui batch.
+- [ ] Switch T5 paths and the generated snapshot together. Update docs/design.mdx, docs/DESIGN.md and live token allowlists. Repeat visual tests and T6. Open offline and live galleries and verify the data-source label and links before committing the ui batch.
 
-### Task 5 — Apply Atomic Design and Material UI names
+### Task 8 — Apply Atomic Design and Material UI names
 
 **Files and interfaces** — components/ui.rs, prelude.rs, component_prelude.rs, each mapped module and its callers. Preserve constructors returning Self for Typography::new(label: impl Into<SharedString>), Badge::new(count: usize), AvatarGroup::new(faces: SmallVec<[AnyElement; 2]>) and Tabs::new(id: impl Into<ElementId>).
 
 - [ ] Add test_atomic_exports in components/ui.rs importing all four names from ui's root and checking prelude visibility for previously exported names. Construct AvatarGroup with a non-avatar element. In the current count_badge.rs test a private `fn badge_text(count: usize) -> String` used by render. Assert `[0, 99, 100, usize::MAX].map(badge_text) == ["0", "99", "99+", "99+"]`.
 - [ ] Run `cargo test --locked -p ui` before adding exports. Expect unresolved renamed symbols.
-- [ ] Apply the spec table. Split toggle.rs into atoms/checkbox.rs, atoms/switch.rs and molecules/switch_field.rs. Preserve specialized labels, menu variants and list item behavior. Re-export through ui.rs and update internal sibling imports. Replace only resolved UI symbols across callers, doctests, preview display names and examples. Retain T3 IDs.
-- [ ] Refresh the catalog. Run the ui cycle checks, T3 and `cargo check --locked --workspace`. Check pinned and unpinned tabs in workspace and confirm no old Rust imports remain. Commit “Organize shared controls and migrate their public names”.
+- [ ] Apply the spec table. Split toggle.rs into atoms/checkbox.rs, atoms/switch.rs and molecules/switch_field.rs. Preserve specialized labels, menu variants and list item behavior. Re-export through ui.rs and update internal sibling imports. Replace only resolved UI symbols across callers, doctests, preview display names and examples. Retain T6 IDs.
+- [ ] Change the four T3 selectors to canonical Rust names and record the previous names as search aliases. Update docs/design.mdx and the DESIGN.md component examples. Confirm old and new searches resolve to one source and that badge, tabs, text and avatar examples preserve the review cases. Refresh the catalog. Run the ui cycle checks, T6 and `cargo check --locked --workspace`. Check pinned and unpinned tabs in workspace and confirm no old Rust imports remain. Commit “Organize shared controls and migrate their public names”.
 
-### Task 6 — Pilot the page move with Agent Chat
+### Task 9 — Pilot the page move with Agent Chat
 
 **Files and interfaces** — crates/agent_chat/src/{agent_chat,session,notifications,agent_panel,commit_message}.rs and chat_view/persistence.rs move together. Preserve AgentStore::global(languages: Arc<LanguageRegistry>, cx: &mut App) -> Entity<Self> and agent_chat::init.
 
 - [ ] Add GPUI test_global_store_reuse in session.rs with two global lookups. Assert `assert_eq!(first.entity_id(), second.entity_id())`. Run `cargo test --locked -p agent_chat test_global_store_reuse` as a passing characterization test.
 - [ ] Run the move cycle for agent_chat. Keep notifications::watch inside the one-time creation branch. Check git_ui and wu consumers.
+- [ ] Verify agent_chat ownership for AgentPanel, ChatPanel, ChatView, ModelPicker and UsageRings. Add the empty-result and Escape cases to the ModelPicker story. Confirm the native ChatView link points into components/pages/agent_chat/ and the web counterpart stays unchanged.
 - [ ] Before committing, open two windows, restore a chat, trigger one eligible background completion and count one notification. Cancel a request then simulate provider failure. Verify no stuck progress, visible error and a usable retry. Record observed counts separately from the entity identity test.
 
-### Task 7 — Migrate the remaining packages
+### Task 10 — Migrate the remaining packages
 
 **Files and interfaces** — use the T1 per-package checklist and exact map. Keep Editor and Workspace together with their Render impls. Retain each package's public init signature and feature flags.
 
-- [ ] Execute one move cycle per T7 checklist entry. For each mixed owner compare normal dependency edges before and after. Reject new page-to-page edges. If a cycle occurs, first restore the original edge direction and keep the owning type with its implementation.
+- [ ] Add test_domain_edges to docs/test_scope.py. Compare normal local dependency pairs by package name with the T1 graph. Exclude build and dev dependencies. Assert a synthetic ui → agent_chat edge and a new db_client → agent_chat page edge are rejected, existing agent_chat → editor is preserved and path-only changes pass. Run `python3 -m unittest docs.test_scope` to see red.
+- [ ] Implement `forbidden_edges(edges: set[tuple[str, str]], allowed: set[tuple[str, str]], pages: set[str]) -> set[tuple[str, str]]` in docs/scan_ui.py using T3 metadata and a reviewed list of existing page edges in docs/DESIGN.md. Reject shared ui → page and new page → page dependencies on --check. Check by package name across both roots during migration. Retest and require green. Commit “Check domain dependency boundaries”.
+- [ ] Execute one move cycle per T10 checklist entry. In each cycle require tests for missing domain rules and missing required stories to fail on a deliberately incomplete fixture. Update T3 rules and T4 examples with the move, rerun --check and the T4 browser checks and record the migrated domain. Preserve the UUID and loop-limit rules from docs/DOMAIN.md when moving ai_workflow. Update affected links there. For each mixed owner compare normal dependency edges before and after. Reject new page-to-page edges. If a cycle occurs, first restore the original edge direction and keep the owning type with its implementation.
 - [ ] In the `auto_update_ui` cycle, account for the package-manager and non-bundled update prompts currently authored in `auto_update::check`. Put their presentation with Update UI and preserve the `auto_update::Check` action and updater ownership.
 - [ ] In the `workspace` cycle, move the Windows ETW status notification presentation from `crates/etw_tracing/etw_tracing.rs` into Workspace notifications. Preserve the shared notification identity, reveal-and-dismiss behavior, and existing `etw_tracing` dependency on `workspace`. Keep action registration, save-path selection, and ETW recording and subprocess handling with `etw_tracing`.
-- [ ] Before each affected commit rerun T3 and the relevant smoke case. For editor/workspace reopen a split pane and verify focus and selection. For db_client cancel a connection and fail a connection without losing the form. For ai_workflow cancel a run and verify the next run starts. For selectors test Escape and focus return. For remaining pages open and close the registered view and compare with T1.
+- [ ] Before each affected commit rerun T6 and the relevant smoke case. For editor/workspace reopen a split pane and verify focus and selection. For db_client cancel a connection and fail a connection without losing the form. For ai_workflow cancel a run and verify the next run starts. For selectors test Escape and focus return. For remaining pages open and close the registered view and compare with T1.
 - [ ] Verify `cargo test --locked -p db_client -p ai_workflow` and the Linux workflow's `cargo build --release -p wu` succeed. Update .github/workflows/build-linux.yml only where changed paths require it.
 
-### Task 8 — Move Wu shell views and close coverage gaps
+### Task 11 — Move Wu shell views and close coverage gaps
 
 **Files and interfaces** — crates/wu/src/wu.rs (AboutWindow), wu/quick_action_bar.rs and its preview, wu/open_url_modal.rs and wu/move_to_applications.rs. Keep crates/wu/src/main.rs startup and visual_test_runner.rs in wu.
 
 - [ ] Add a catalog assertion in docs/test_catalog.py that no production view from the T1 shell list remains under crates/wu/src/. Run `python3 -m unittest docs.test_catalog` and expect the named shell rows to fail.
 - [ ] Move those views to components/pages/wu_shell/src/ with library root wu_shell.rs and workspace package wu_shell. The binary remains under crates/wu and consumes the shell package. Pass app-only actions through existing GPUI dispatch. Keep startup and action registration order intact. Include macro-only views found in T1. Update Cargo.toml and crates/wu/Cargo.toml and refresh Cargo.lock for a new package.
 - [ ] Include inline application presentation found in T1. Cover launch-directory errors, platform file-watcher errors, software GPU warnings, quit confirmation, formatted keymap load notifications and CLI installation prompts, notifications and toasts. Keep startup, platform detection and action control flow with their existing owners.
-- [ ] Remove obsolete UI path fallbacks from the scanner, tests and scripts. Refresh the index and run the catalog tests plus T3. Compare T1 rows by mapped symbol, owner and kind, accounting for splits explicitly. Require zero unexplained losses and zero unclassified production views.
+- [ ] Remove obsolete UI path fallbacks from the scanner, tests and scripts. Refresh the index and run the catalog tests plus T6. Compare T1 rows by mapped symbol, owner and kind, accounting for splits explicitly. Require zero unexplained losses and zero unclassified production views. Fail --check for any remaining unclassified application view, missing required story or native-only reason, or stale ownership rule. Test by removing a domain mapping and an example independently. Verify docs/DESIGN.md, docs/design.mdx and docs/ARCHITECTURE.md contain no obsolete active UI links.
 - [ ] Launch `cargo run --locked -p wu --bin wu`. Check About, quick actions and cancelling the URL modal. Commit “Move application views and finalize component discovery”.
 
-### Task 9 — Verify the complete branch
+### Task 12 — Verify the complete branch
 
 **Files and interfaces** — record evidence beside this plan's checkboxes. Use BASE from T1.
 
+- [ ] Record per-domain totals for classified views, shared control families, example coverage, justified native-only cases and unresolved records. Require zero unresolved records. Review sample states against native Preview separately.
 - [ ] Run `./script/verify harness` and `./script/verify targeted --base "$BASE"`. Review owners, consumers, omissions and actual test counts.
 - [ ] Run `./script/verify full --base "$BASE"` and `./script/verify ui --base "$BASE"`. Require PASS (0). Record Chrome at 375 and 1280 px, offline and live previews, native macOS Metal results with reviewed fixtures, both densities and enlarged text. Missing evidence stays open.
 - [ ] Review `git diff --check "$BASE"`, the complete rename-aware diff, staged, unstaged and new paths excluding archives. Compare line and package counts with T1, confirm no unintended UI duplication and record coverage gaps.
