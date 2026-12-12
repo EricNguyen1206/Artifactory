@@ -1,3 +1,4 @@
+from io import StringIO
 import os
 from pathlib import Path
 import shutil
@@ -14,6 +15,9 @@ from script import verify_ui
 
 class VisualTests(unittest.TestCase):
     def setUp(self):
+        streams = patch.multiple(sys, stdout=StringIO(), stderr=StringIO())
+        streams.start()
+        self.addCleanup(streams.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
@@ -52,26 +56,49 @@ class VisualTests(unittest.TestCase):
             self.assertEqual(verify_ui.native(self.root), "PASS")
             child_env = runner.call_args.kwargs["env"]
             self.assertNotIn("UPDATE_BASELINE", child_env)
-            self.assertNotIn("VISUAL_TEST_OUTPUT_DIR", child_env)
+            output = Path(child_env["VISUAL_TEST_OUTPUT_DIR"])
+            self.assertTrue(output.is_absolute())
+            self.assertEqual(output.parent, self.root.resolve() / "target/visual_tests")
+            self.assertEqual(list(output.iterdir()), [])
             runner.return_value.stdout = ""
             self.assertEqual(verify_ui.native(self.root), "BLOCKED")
+            self.assertNotEqual(str(output), runner.call_args.kwargs["env"]["VISUAL_TEST_OUTPUT_DIR"])
+
+    def test_symlinked_baseline(self):
+        for name in verify_ui.BASELINE_NAMES:
+            (self.baselines / (name + ".png")).write_bytes(b"reviewed")
+        fixture = self.baselines / "project_panel.png"
+        output = self.root / "target/visual_tests/project_panel.png"
+        output.parent.mkdir(parents=True)
+        fixture.rename(output)
+        fixture.symlink_to(output)
+        with patch("subprocess.run") as runner:
+            self.assertEqual(verify_ui.native(self.root), "BLOCKED")
+            runner.assert_not_called()
 
     def test_disposable_comparison(self):
         cargo = self.root / "cargo"
         cargo.write_text(
-            "#!/bin/sh\n"
+            "#!/bin/sh -u\n"
+            'test -n "$VISUAL_TEST_OUTPUT_DIR" || exit 1\n'
+            'cp actual.png "$VISUAL_TEST_OUTPUT_DIR/project_panel.png" || exit 1\n'
             f"cmp actual.png {verify_ui.BASELINE_DIR}/project_panel.png || exit 1\n"
             "echo 'Passed: 5'\necho 'Failed: 0'\n"
         )
         cargo.chmod(0o755)
         for name in verify_ui.BASELINE_NAMES:
             (self.baselines / (name + ".png")).write_bytes(b"reviewed")
+        previous = self.root / "target/visual_tests/project_panel.png"
+        previous.parent.mkdir(parents=True)
+        previous.hardlink_to(self.baselines / previous.name)
         with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
             actual = self.root / "actual.png"
             actual.write_bytes(b"reviewed")
             self.assertEqual(verify_ui.native(self.root), "PASS")
             actual.write_bytes(b"different")
             self.assertEqual(verify_ui.native(self.root), "FAIL")
+
+        self.assertEqual(previous.read_bytes(), b"reviewed")
 
     def test_preview_server(self):
         for name in (*verify_ui.ASSETS, "private.txt"):

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 
 
@@ -26,14 +27,31 @@ def native(root):
     if sys.platform != "darwin":
         print("BLOCKED native requires macOS Metal")
         return "BLOCKED"
-    missing = [name for name in BASELINE_NAMES
-               if not (root / BASELINE_DIR / (name + ".png")).is_file()]
+    root = root.resolve()
+    directory = root
+    for part in BASELINE_DIR.parts:
+        directory = directory / part
+        if directory.is_symlink():
+            print("BLOCKED native symlinked baseline directory", directory)
+            return "BLOCKED"
+    missing = []
+    for name in BASELINE_NAMES:
+        fixture = directory / (name + ".png")
+        if fixture.is_symlink():
+            print("BLOCKED native symlinked baseline", fixture)
+            return "BLOCKED"
+        if not fixture.is_file():
+            missing.append(name)
     if missing:
         print("BLOCKED native missing reviewed baselines in", BASELINE_DIR, missing)
         return "BLOCKED"
     env = os.environ.copy()
     env.pop("UPDATE_BASELINE", None)
-    env.pop("VISUAL_TEST_OUTPUT_DIR", None)
+    outputs = root / "target/visual_tests"
+    outputs.mkdir(parents=True, exist_ok=True)
+    # Old screenshots may be hard links to the reviewed images.
+    env["VISUAL_TEST_OUTPUT_DIR"] = tempfile.mkdtemp(prefix="run-", dir=outputs)
+    print("Native screenshots and diffs", env["VISUAL_TEST_OUTPUT_DIR"])
     result = subprocess.run(RUNNER, cwd=root, env=env, text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, errors="replace")
     print(result.stdout)
