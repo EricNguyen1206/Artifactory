@@ -352,7 +352,7 @@ impl Render for GoToLine {
                     .px_2()
                     .py_1()
                     .gap_1()
-                    .child(Label::new(help_text).color(Color::Muted)),
+                    .child(Typography::new(help_text).color(Color::Muted)),
             )
     }
 }

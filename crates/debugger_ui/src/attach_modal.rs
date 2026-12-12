@@ -330,7 +330,10 @@ impl PickerDelegate for AttachModalDelegate {
                 .child(
                     v_flex()
                         .items_start()
-                        .child(Label::new(format!("{} {}", candidate.name, candidate.pid)))
+                        .child(Typography::new(format!(
+                            "{} {}",
+                            candidate.name, candidate.pid
+                        )))
                         .child(
                             div()
                                 .id(format!("process-entry-{ix}-command"))
@@ -343,7 +346,7 @@ impl PickerDelegate for AttachModalDelegate {
                                         .join(" "),
                                 ))
                                 .child(
-                                    Label::new(format!(
+                                    Typography::new(format!(
                                         "{} {}",
                                         candidate.name,
                                         candidate

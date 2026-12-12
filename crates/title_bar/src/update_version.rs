@@ -101,7 +101,7 @@ impl Render for UpdateVersion {
                         }
                         _ => Self::version_tooltip_message(&rendered_version),
                     };
-                    Label::new(message).into_any_element()
+                    Typography::new(message).into_any_element()
                 });
                 UpdateButton::downloading(*progress)
                     .tooltip_fn(tooltip)

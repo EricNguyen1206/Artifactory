@@ -4,8 +4,8 @@ use settings::Settings;
 use theme_settings::ThemeSettings;
 use ui::{
     ActiveTheme, Color, Context, Disableable, DocumentationAside, DocumentationSide, FluentBuilder,
-    InteractiveElement, IntoElement, Label, LabelCommon, ListItem, ListItemSpacing, ParentElement,
-    Render, ScrollAxes, Scrollbars, Styled, StyledExt, Window, WithScrollbar, div, h_flex,
+    InteractiveElement, IntoElement, LabelCommon, ListItem, ListItemSpacing, ParentElement, Render,
+    ScrollAxes, Scrollbars, Styled, StyledExt, Typography, Window, WithScrollbar, div, h_flex,
     rems_from_px, utils::WithRemSize, v_flex,
 };
 
@@ -267,7 +267,7 @@ impl<D: PickerDelegate> Picker<D> {
                                 .inset(true)
                                 .spacing(ListItemSpacing::Sparse)
                                 .disabled(true)
-                                .child(Label::new(text).color(Color::Muted)),
+                                .child(Typography::new(text).color(Color::Muted)),
                         ),
                     )
                 })

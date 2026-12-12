@@ -1305,7 +1305,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                                                 ))
                                                 .when_some(branch, |this, branch| {
                                                     this.child(
-                                                        Label::new(branch)
+                                                        Typography::new(branch)
                                                             .color(Color::Muted)
                                                             .truncate(),
                                                     )
@@ -1320,7 +1320,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                                         )
                                         .when(show_path, |this| {
                                             this.child(
-                                                Label::new(path.to_string_lossy().to_string())
+                                                Typography::new(path.to_string_lossy().to_string())
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted),
                                             )
@@ -1709,7 +1709,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                                     .w_full()
                                     .gap_1()
                                     .justify_between()
-                                    .child(Label::new(t!("Open Local Folders")))
+                                    .child(Typography::new(t!("Open Local Folders")))
                                     .child(KeyBinding::for_action_in(
                                         &workspace::Open {
                                             create_new_window: Some(self.create_new_window),
@@ -1738,7 +1738,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                                     .w_full()
                                     .gap_1()
                                     .justify_between()
-                                    .child(Label::new(t!("Open Remote Folder")))
+                                    .child(Typography::new(t!("Open Remote Folder")))
                                     .child(KeyBinding::for_action(
                                         &OpenRemote {
                                             from_existing_connection: false,

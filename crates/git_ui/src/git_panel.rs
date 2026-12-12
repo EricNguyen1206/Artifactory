@@ -4073,7 +4073,7 @@ impl GitPanel {
                             })),
                     )
                     .child(
-                        Label::new(t!("Generating…"))
+                        Typography::new(t!("Generating…"))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
@@ -6604,7 +6604,7 @@ impl GitPanel {
                                         window.dispatch_action(Box::new(SkipHooks), cx)
                                     })
                                     .documentation_aside(DocumentationSide::Left, |_| {
-                                        Label::new("git commit --no-verify").into_any_element()
+                                        Typography::new("git commit --no-verify").into_any_element()
                                     }),
                             )
                     }))
@@ -6759,7 +6759,7 @@ impl GitPanel {
             ButtonLike::new_rounded_left("git-changes-actions-split-button-left")
                 .layer(ElevationIndex::ModalSurface)
                 .size(ButtonSize::Compact)
-                .child(Label::new(text).size(LabelSize::Small).mr_0p5())
+                .child(Typography::new(text).size(LabelSize::Small).mr_0p5())
                 .tooltip(Tooltip::for_action_title_in(
                     tooltip,
                     action.as_ref(),
@@ -6815,7 +6815,7 @@ impl GitPanel {
                                         .color(Color::Muted),
                                 )
                                 .child(
-                                    Label::new(t!("View Diff"))
+                                    Typography::new(t!("View Diff"))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 )
@@ -6889,7 +6889,7 @@ impl GitPanel {
                 .color(Color::Muted),
             )
             .child(
-                Label::new(t!("Repositories"))
+                Typography::new(t!("Repositories"))
                     .color(Color::Muted)
                     .size(LabelSize::Small),
             )
@@ -6972,9 +6972,9 @@ impl GitPanel {
                     .min_w_0()
                     .flex_1()
                     .gap_1p5()
-                    .child(Label::new(name).size(LabelSize::Small).truncate())
+                    .child(Typography::new(name).size(LabelSize::Small).truncate())
                     .children(branch_name.map(|branch_name| {
-                        Label::new(branch_name)
+                        Typography::new(branch_name)
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .truncate()
@@ -6982,7 +6982,7 @@ impl GitPanel {
             )
             .when(change_count > 0, |this| {
                 this.child(
-                    Label::new(change_count.to_string())
+                    Typography::new(change_count.to_string())
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -7133,7 +7133,7 @@ impl GitPanel {
                                 .color(Color::Warning),
                         )
                         .child(
-                            Label::new(t!(
+                            Typography::new(t!(
                                 "Commit message title exceeds {max_title_length}-character limit.",
                                 max_title_length = max_title_length
                             ))
@@ -7232,7 +7232,7 @@ impl GitPanel {
                     .size(ButtonSize::Compact)
                     .disabled(!can_commit || self.modal_open)
                     .child(
-                        Label::new(title.clone())
+                        Typography::new(title.clone())
                             .size(LabelSize::Small)
                             .color(label_color)
                             .mr_0p5(),
@@ -7292,7 +7292,7 @@ impl GitPanel {
                     .overflow_hidden()
                     .max_w(relative(0.85))
                     .child(
-                        Label::new(t!("This will update your most recent commit."))
+                        Typography::new(t!("This will update your most recent commit."))
                             .size(LabelSize::Small)
                             .truncate(),
                     ),
@@ -7332,7 +7332,7 @@ impl GitPanel {
                         .line_clamp(1)
                         .hover(|s| s.bg(cx.theme().colors().element_hover))
                         .child(
-                            Label::new(commit.subject.clone())
+                            Typography::new(commit.subject.clone())
                                 .size(LabelSize::Small)
                                 .truncate(),
                         )
@@ -7437,10 +7437,10 @@ impl GitPanel {
                     s.bg(cx.theme().colors().editor_background.opacity(0.6))
                         .border_color(cx.theme().colors().border.opacity(0.6))
                 })
-                .child(Label::new(label).when(!active, |this| this.color(Color::Muted)))
+                .child(Typography::new(label).when(!active, |this| this.color(Color::Muted)))
                 .when(show_changes && self.changes_count > 0, |this| {
                     this.child(
-                        Label::new(format!("({})", self.changes_count))
+                        Typography::new(format!("({})", self.changes_count))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
@@ -7566,7 +7566,7 @@ impl GitPanel {
         h_flex()
             .flex_1()
             .justify_center()
-            .child(Label::new(message).color(Color::Muted))
+            .child(Typography::new(message).color(Color::Muted))
     }
 
     fn commit_history_entries(&self) -> &[CommitHistoryEntry] {
@@ -8478,7 +8478,7 @@ impl GitPanel {
                 .size(px(14.))
                 .render(window, cx);
             let dot_separator = || {
-                Label::new("•")
+                Typography::new("•")
                     .size(LabelSize::Small)
                     .color(Color::Muted)
                     .alpha(0.5)
@@ -8508,7 +8508,7 @@ impl GitPanel {
                         .gap_1()
                         .w_full()
                         .min_w_0()
-                        .child(Label::new(subject).truncate())
+                        .child(Typography::new(subject).truncate())
                         .children(tags)
                         .children(unpushed),
                 )
@@ -8520,7 +8520,7 @@ impl GitPanel {
                         .child(div().flex_none().child(avatar))
                         .when(!author_name.is_empty(), |this| {
                             this.child(
-                                Label::new(author_name)
+                                Typography::new(author_name)
                                     .size(LabelSize::Small)
                                     .color(Color::Muted)
                                     .truncate(),
@@ -8529,7 +8529,7 @@ impl GitPanel {
                         })
                         .when(!relative_time.is_empty(), |this| {
                             this.child(
-                                Label::new(relative_time)
+                                Typography::new(relative_time)
                                     .size(LabelSize::Small)
                                     .color(Color::Muted)
                                     .flex_none(),
@@ -8537,7 +8537,7 @@ impl GitPanel {
                             .child(dot_separator())
                         })
                         .child(
-                            Label::new(short_sha)
+                            Typography::new(short_sha)
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                                 .flex_none(),
@@ -8773,7 +8773,7 @@ impl GitPanel {
                     .pr_2()
                     .child(
                         div().flex_shrink(1.).min_w_0().child(
-                            Label::new(subject)
+                            Typography::new(subject)
                                 .when(is_head, |label| label.weight(gpui::FontWeight::SEMIBOLD))
                                 .truncate(),
                         ),
@@ -8783,7 +8783,7 @@ impl GitPanel {
                     .when(branch.is_none() && !author_name.is_empty(), |this| {
                         this.child(
                             div().flex_1().min_w(px(30.)).child(
-                                Label::new(author_name)
+                                Typography::new(author_name)
                                     .size(LabelSize::Small)
                                     .color(Color::Muted)
                                     .truncate(),
@@ -8842,14 +8842,14 @@ impl GitPanel {
             .hover(|s| s.bg(cx.theme().colors().element_hover))
             .child(git_status_icon(status))
             .child(
-                Label::new(file_name)
+                Typography::new(file_name)
                     .size(LabelSize::Small)
                     .flex_none()
                     .truncate(),
             )
             .when(!directory.is_empty(), |this| {
                 this.child(
-                    Label::new(directory)
+                    Typography::new(directory)
                         .size(LabelSize::Small)
                         .color(Color::Muted)
                         .truncate_start(),
@@ -8884,7 +8884,7 @@ impl GitPanel {
         let row = h_flex().w_full().pr_2().gap_1p5();
         self.history_file_row_frame(row, commit, None, window, cx)
             .child(
-                Label::new(message)
+                Typography::new(message)
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -8912,7 +8912,7 @@ impl GitPanel {
         v_flex()
             .gap_1()
             .items_center()
-            .child(Label::new(t!("No changes to commit")).color(Color::Muted))
+            .child(Typography::new(t!("No changes to commit")).color(Color::Muted))
             .when(show_branch_diff, |this| {
                 this.child(
                     Button::new("view_branch_diff", t!("View Branch Diff"))
@@ -8945,7 +8945,7 @@ impl GitPanel {
         v_flex()
                 .px_4()
                 .gap_1()
-                .child(Label::new(message).color(Color::Muted))
+                .child(Typography::new(message).color(Color::Muted))
                 .child(
                     h_flex()
                         .flex_wrap()
@@ -8986,7 +8986,7 @@ impl GitPanel {
             v_flex()
                 .gap_1()
                 .items_center()
-                .child(Label::new(t!("No Git Repositories")).color(Color::Muted))
+                .child(Typography::new(t!("No Git Repositories")).color(Color::Muted))
                 .when(has_directory_worktree, |this| {
                     this.child(
                         Button::new("initialize_repository", t!("Initialize Repository"))
@@ -9229,8 +9229,8 @@ impl GitPanel {
             )
     }
 
-    fn entry_label(&self, label: impl Into<SharedString>, color: Color) -> Label {
-        Label::new(label.into()).single_line().color(color)
+    fn entry_label(&self, label: impl Into<SharedString>, color: Color) -> Typography {
+        Typography::new(label.into()).single_line().color(color)
     }
 
     fn list_item_height(&self) -> Rems {
@@ -9299,7 +9299,7 @@ impl GitPanel {
                         .color(Color::Muted),
                     )
                     .child(
-                        Label::new(header.title())
+                        Typography::new(header.title())
                             .color(Color::Muted)
                             .size(LabelSize::Small),
                     ),
@@ -9391,7 +9391,7 @@ impl GitPanel {
             .pr_1()
             .opacity(0.8)
             .child(
-                Label::new(message)
+                Typography::new(message)
                     .color(Color::Placeholder)
                     .size(LabelSize::Small),
             )
@@ -9707,7 +9707,7 @@ impl GitPanel {
                 if tree_view {
                     this.pl(px(depth as f32 * TREE_INDENT)).child(
                         self.entry_label(display_name, label_color)
-                            .when(status.is_deleted(), Label::strikethrough)
+                            .when(status.is_deleted(), Typography::strikethrough)
                             .truncate(),
                     )
                 } else {
@@ -10061,7 +10061,7 @@ impl GitPanel {
             .child(
                 div().flex_none().child(
                     self.entry_label(file_name, label_color)
-                        .when(strikethrough, Label::strikethrough),
+                        .when(strikethrough, Typography::strikethrough),
                 ),
             )
             .when_some(directory, |this, dir| {
@@ -10074,7 +10074,7 @@ impl GitPanel {
                 this.child(
                     self.entry_label(path_name, path_color)
                         .truncate_start()
-                        .when(strikethrough, Label::strikethrough),
+                        .when(strikethrough, Typography::strikethrough),
                 )
             })
     }
@@ -10753,7 +10753,7 @@ impl RenderOnce for PanelRepoFooter {
                         this.child(div().child(repo_selector).min_w_0()).when(
                             show_separator,
                             |this| {
-                                this.child(Label::new("/").size(LabelSize::Small).color(
+                                this.child(Typography::new("/").size(LabelSize::Small).color(
                                     Color::Custom(cx.theme().colors().text_muted.opacity(0.4)),
                                 ))
                             },

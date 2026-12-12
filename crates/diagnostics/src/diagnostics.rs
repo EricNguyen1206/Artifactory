@@ -43,7 +43,7 @@ use text::{BufferId, OffsetRangeExt};
 use theme::ActiveTheme;
 use toolbar_controls::DiagnosticsToolbarEditor;
 pub use toolbar_controls::ToolbarControls;
-use ui::{Icon, IconName, Label, h_flex, prelude::*};
+use ui::{Icon, IconName, Typography, h_flex, prelude::*};
 use util::ResultExt;
 use workspace::{
     ItemNavHistory, Workspace,
@@ -117,7 +117,7 @@ impl Render for ProjectDiagnosticsEditor {
                     .items_center()
                     .text_center()
                     .bg(cx.theme().colors().editor_background)
-                    .child(Label::new(label).color(Color::Muted))
+                    .child(Typography::new(label).color(Color::Muted))
                     .when(self.summary.warning_count > 0, |this| {
                         let label = if self.summary.warning_count == 1 {
                             t!("Show 1 warning")
@@ -770,7 +770,7 @@ impl Item for ProjectDiagnosticsEditor {
                         h_flex()
                             .gap_1()
                             .child(Icon::new(IconName::Check).color(Color::Success))
-                            .child(Label::new(t!("No problems")).color(params.text_color())),
+                            .child(Typography::new(t!("No problems")).color(params.text_color())),
                     )
                 },
             )
@@ -780,7 +780,7 @@ impl Item for ProjectDiagnosticsEditor {
                         .gap_1()
                         .child(Icon::new(IconName::XCircle).color(Color::Error))
                         .child(
-                            Label::new(self.summary.error_count.to_string())
+                            Typography::new(self.summary.error_count.to_string())
                                 .color(params.text_color()),
                         ),
                 )
@@ -791,7 +791,7 @@ impl Item for ProjectDiagnosticsEditor {
                         .gap_1()
                         .child(Icon::new(IconName::Warning).color(Color::Warning))
                         .child(
-                            Label::new(self.summary.warning_count.to_string())
+                            Typography::new(self.summary.warning_count.to_string())
                                 .color(params.text_color()),
                         ),
                 )

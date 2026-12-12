@@ -178,7 +178,7 @@ impl Render for InputField {
             .w_full()
             .gap_1()
             .when_some(self.label.clone(), |this, label| {
-                this.child(Label::new(label).size(self.label_size))
+                this.child(Typography::new(label).size(self.label_size))
             })
             .child(
                 h_flex()
@@ -234,7 +234,11 @@ impl Render for InputField {
                     }),
             )
             .when_some(self.error.clone(), |this, error| {
-                this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                this.child(
+                    Typography::new(error)
+                        .size(LabelSize::Small)
+                        .color(Color::Error),
+                )
             })
     }
 }

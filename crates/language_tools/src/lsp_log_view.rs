@@ -1081,7 +1081,7 @@ impl Render for LspLogToolbarItemView {
                                     h_flex()
                                         .w_full()
                                         .justify_between()
-                                        .child(Label::new(i18n::translate(RPC_MESSAGES)))
+                                        .child(Typography::new(i18n::translate(RPC_MESSAGES)))
                                         .child(
                                             div().child(
                                                 Checkbox::new(

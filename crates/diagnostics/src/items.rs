@@ -9,7 +9,7 @@ use i18n::t;
 use language::Diagnostic;
 use project::project_settings::{GoToDiagnosticSeverityFilter, ProjectSettings};
 use settings::Settings;
-use ui::{Button, ButtonLike, Color, Icon, IconName, Label, Tooltip, h_flex, prelude::*};
+use ui::{Button, ButtonLike, Color, Icon, IconName, Tooltip, Typography, h_flex, prelude::*};
 use util::ResultExt;
 use workspace::{HideStatusItem, StatusItemView, ToolbarItemEvent, Workspace, item::ItemHandle};
 
@@ -48,7 +48,7 @@ impl Render for DiagnosticIndicator {
                             .size(IconSize::Small)
                             .color(Color::Error),
                     )
-                    .child(Label::new(error_count.to_string()).size(LabelSize::Small))
+                    .child(Typography::new(error_count.to_string()).size(LabelSize::Small))
                 })
                 .when(warning_count > 0, |this| {
                     this.child(
@@ -56,7 +56,7 @@ impl Render for DiagnosticIndicator {
                             .size(IconSize::Small)
                             .color(Color::Warning),
                     )
-                    .child(Label::new(warning_count.to_string()).size(LabelSize::Small))
+                    .child(Typography::new(warning_count.to_string()).size(LabelSize::Small))
                 }),
         };
 

@@ -201,7 +201,7 @@ impl PickerDelegate for CommitTagPickerDelegate {
                 .inset(true)
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
-                .child(Label::new(self.tag_names.get(ix)?.clone())),
+                .child(Typography::new(self.tag_names.get(ix)?.clone())),
         )
     }
 }
@@ -286,13 +286,13 @@ impl ChangedFileEntry {
             .indent_step_size(px(TREE_INDENT))
             .start_slot(git_status_icon(self.status))
             .child(
-                Label::new(file_name.clone())
+                Typography::new(file_name.clone())
                     .size(LabelSize::Small)
                     .truncate(),
             )
             .when_some(directory_label, |this, directory_label| {
                 this.child(
-                    Label::new(directory_label)
+                    Typography::new(directory_label)
                         .size(LabelSize::Small)
                         .color(Color::Muted)
                         .truncate_start(),
@@ -378,7 +378,7 @@ impl ChangedFileDirectoryEntry {
             .indent_step_size(px(TREE_INDENT))
             .start_slot(folder_icon)
             .child(
-                Label::new(self.name.clone())
+                Typography::new(self.name.clone())
                     .size(LabelSize::Small)
                     .color(Color::Muted)
                     .truncate(),
@@ -2075,7 +2075,7 @@ impl GitGraph {
                 let is_selected = self.selected_entry_idx == Some(idx);
                 let is_matched = self.search_state.matches.contains(&commit.data.sha);
                 let column_label = |label: SharedString| {
-                    Label::new(label)
+                    Typography::new(label)
                         .when(!is_selected, |c| c.color(Color::Muted))
                         .truncate()
                         .into_any_element()
@@ -2882,7 +2882,7 @@ impl GitGraph {
                         h_flex()
                             .gap_1p5()
                             .child(
-                                Label::new(format!(
+                                Typography::new(format!(
                                     "{}/{}",
                                     self.search_state
                                         .selected_index
@@ -3088,9 +3088,9 @@ impl GitGraph {
                             .w_full()
                             .items_center()
                             .child(avatar)
-                            .child(Label::new(author_name).mt_1p5())
+                            .child(Typography::new(author_name).mt_1p5())
                             .child(
-                                Label::new(date_string)
+                                Typography::new(date_string)
                                     .color(Color::Muted)
                                     .size(LabelSize::Small),
                             ),
@@ -3264,7 +3264,7 @@ impl GitGraph {
                                 h_flex()
                                     .gap_1()
                                     .child(
-                                        Label::new(if changed_files_count == 1 {
+                                        Typography::new(if changed_files_count == 1 {
                                             t!("1 Changed File")
                                         } else {
                                             t!("{count} Changed Files", count = changed_files_count)
@@ -3804,7 +3804,7 @@ impl Render for GitGraph {
             } else {
                 t!("No commits found")
             };
-            let label = Label::new(message)
+            let label = Typography::new(message)
                 .color(Color::Muted)
                 .size(LabelSize::Large);
 
@@ -3877,20 +3877,20 @@ impl Render for GitGraph {
                                     if !is_path_history {
                                         TableRow::from_vec(
                                             vec![
-                                                Label::new(t!("Graph"))
+                                                Typography::new(t!("Graph"))
                                                     .color(Color::Muted)
                                                     .truncate()
                                                     .into_any_element(),
-                                                Label::new(t!("Description"))
+                                                Typography::new(t!("Description"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new(t!("Date"))
+                                                Typography::new(t!("Date"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new(t!("Author"))
+                                                Typography::new(t!("Author"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new(t!("Commit"))
+                                                Typography::new(t!("Commit"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
                                             ],
@@ -3899,16 +3899,16 @@ impl Render for GitGraph {
                                     } else {
                                         TableRow::from_vec(
                                             vec![
-                                                Label::new(t!("Description"))
+                                                Typography::new(t!("Description"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new(t!("Date"))
+                                                Typography::new(t!("Date"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new(t!("Author"))
+                                                Typography::new(t!("Author"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new(t!("Commit"))
+                                                Typography::new(t!("Commit"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
                                             ],
@@ -4205,16 +4205,24 @@ impl Item for GitGraph {
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             move |_, _| {
                 v_flex()
-                    .child(Label::new(if path_history_path.is_some() {
+                    .child(Typography::new(if path_history_path.is_some() {
                         t!("Path History")
                     } else {
                         t!("Git Graph")
                     }))
                     .when_some(path_history_path.clone(), |this, path| {
-                        this.child(Label::new(path).color(Color::Muted).size(LabelSize::Small))
+                        this.child(
+                            Typography::new(path)
+                                .color(Color::Muted)
+                                .size(LabelSize::Small),
+                        )
                     })
                     .when_some(repo_name.clone(), |this, name| {
-                        this.child(Label::new(name).color(Color::Muted).size(LabelSize::Small))
+                        this.child(
+                            Typography::new(name)
+                                .color(Color::Muted)
+                                .size(LabelSize::Small),
+                        )
                     })
                     .into_any_element()
             }

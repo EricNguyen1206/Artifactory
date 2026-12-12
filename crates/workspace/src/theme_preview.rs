@@ -5,8 +5,8 @@ use gpui::{
 use strum::IntoEnumIterator;
 use theme::all_theme_colors;
 use ui::{
-    AudioStatus, Avatar, AvatarAudioStatusIndicator, AvatarAvailabilityIndicator, ButtonLike,
-    Checkbox, CollaboratorAvailability, DecoratedIcon, ElevationIndex, Facepile, IconDecoration,
+    AudioStatus, Avatar, AvatarAudioStatusIndicator, AvatarAvailabilityIndicator, AvatarGroup,
+    ButtonLike, Checkbox, CollaboratorAvailability, DecoratedIcon, ElevationIndex, IconDecoration,
     Indicator, KeybindingHint, Switch, TintColor, Tooltip, prelude::*,
     utils::calculate_contrast_ratio,
 };
@@ -152,119 +152,119 @@ impl ThemePreview {
                             .gap_1()
                             .child(Headline::new("Text Colors").size(HeadlineSize::Small).color(Color::Muted))
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Default Text",
                                     Color::Default.color(cx),
                                 ))
                                 .color(Color::Default),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Accent Text",
                                     Color::Accent.color(cx),
                                 ))
                                 .color(Color::Accent),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Conflict Text",
                                     Color::Conflict.color(cx),
                                 ))
                                 .color(Color::Conflict),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Created Text",
                                     Color::Created.color(cx),
                                 ))
                                 .color(Color::Created),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Deleted Text",
                                     Color::Deleted.color(cx),
                                 ))
                                 .color(Color::Deleted),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Disabled Text",
                                     Color::Disabled.color(cx),
                                 ))
                                 .color(Color::Disabled),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Error Text",
                                     Color::Error.color(cx),
                                 ))
                                 .color(Color::Error),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Hidden Text",
                                     Color::Hidden.color(cx),
                                 ))
                                 .color(Color::Hidden),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Hint Text",
                                     Color::Hint.color(cx),
                                 ))
                                 .color(Color::Hint),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Ignored Text",
                                     Color::Ignored.color(cx),
                                 ))
                                 .color(Color::Ignored),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Info Text",
                                     Color::Info.color(cx),
                                 ))
                                 .color(Color::Info),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Modified Text",
                                     Color::Modified.color(cx),
                                 ))
                                 .color(Color::Modified),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Muted Text",
                                     Color::Muted.color(cx),
                                 ))
                                 .color(Color::Muted),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Placeholder Text",
                                     Color::Placeholder.color(cx),
                                 ))
                                 .color(Color::Placeholder),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Selected Text",
                                     Color::Selected.color(cx),
                                 ))
                                 .color(Color::Selected),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Success Text",
                                     Color::Success.color(cx),
                                 ))
                                 .color(Color::Success),
                             )
                             .child(
-                                Label::new(label_with_contrast(
+                                Typography::new(label_with_contrast(
                                     "Warning Text",
                                     Color::Warning.color(cx),
                                 ))
@@ -374,17 +374,17 @@ impl ThemePreview {
             .child(v_flex()
                 .gap_4()
                 .child(Headline::new("Headline 1").size(HeadlineSize::XLarge))
-                .child(Label::new("Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."))
+                .child(Typography::new("Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."))
                 .child(Headline::new("Headline 2").size(HeadlineSize::Large))
-                .child(Label::new("Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat."))
+                .child(Typography::new("Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat."))
                 .child(Headline::new("Headline 3").size(HeadlineSize::Medium))
-                .child(Label::new("Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur."))
+                .child(Typography::new("Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur."))
                 .child(Headline::new("Headline 4").size(HeadlineSize::Small))
-                .child(Label::new("Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum."))
+                .child(Typography::new("Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum."))
                 .child(Headline::new("Headline 5").size(HeadlineSize::XSmall))
-                .child(Label::new("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat."))
+                .child(Typography::new("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat."))
                 .child(Headline::new("Body Text").size(HeadlineSize::Small))
-                .child(Label::new("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum."))
+                .child(Typography::new("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum."))
             )
     }
 

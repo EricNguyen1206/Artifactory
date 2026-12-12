@@ -96,7 +96,7 @@ impl Render for StatusToast {
             .bg(cx.theme().colors().surface_background)
             .shadow_lg()
             .when_some(self.icon.clone(), |this, icon| this.child(icon))
-            .child(Label::new(self.text.clone()).color(Color::Default))
+            .child(Typography::new(self.text.clone()).color(Color::Default))
             .when_some(self.action.as_ref(), |this, action| {
                 this.child(
                     Button::new(action.id.clone(), action.label.clone())

@@ -1431,10 +1431,10 @@ impl Item for TerminalView {
             move |_, _| {
                 v_flex()
                     .gap_1()
-                    .child(Label::new(title.clone()))
+                    .child(Typography::new(title.clone()))
                     .child(h_flex().flex_grow_1().child(Divider::horizontal()))
                     .child(
-                        Label::new(t!("Process ID (PID): {pid}", pid = pid))
+                        Typography::new(t!("Process ID (PID): {pid}", pid = pid))
                             .color(Color::Muted)
                             .size(LabelSize::Small),
                     )
@@ -1512,7 +1512,7 @@ impl Item for TerminalView {
                 div()
                     .relative()
                     .child(
-                        Label::new(title)
+                        Typography::new(title)
                             .single_line()
                             .color(params.text_color())
                             .when(self.is_renaming(), |this| this.alpha(0.)),

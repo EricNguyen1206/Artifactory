@@ -516,19 +516,19 @@ impl PickerDelegate for StashListDelegate {
             .gap_1p5()
             .w_full()
             .child(
-                Label::new(branch_name)
+                Typography::new(branch_name)
                     .truncate()
                     .color(Color::Muted)
                     .size(LabelSize::Small),
             )
             .child(
-                Label::new("•")
+                Typography::new("•")
                     .alpha(0.5)
                     .color(Color::Muted)
                     .size(LabelSize::Small),
             )
             .child(
-                Label::new(entry_match.formatted_timestamp.clone())
+                Typography::new(entry_match.formatted_timestamp.clone())
                     .color(Color::Muted)
                     .size(LabelSize::Small),
             );
@@ -606,9 +606,9 @@ impl PickerDelegate for StashListDelegate {
 
                                     Tooltip::element(move |_, _| {
                                         v_flex()
-                                            .child(Label::new(stash_message.clone()))
+                                            .child(Typography::new(stash_message.clone()))
                                             .child(
-                                                Label::new(absolute_timestamp.clone())
+                                                Typography::new(absolute_timestamp.clone())
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted),
                                             )

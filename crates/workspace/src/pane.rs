@@ -47,7 +47,7 @@ use std::{
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, ContextMenuEntry, ContextMenuItem, DecoratedIcon, IconButtonShape, IconDecoration,
-    IconDecorationKind, Indicator, PopoverMenu, PopoverMenuHandle, Tab, TabBar,
+    IconDecorationKind, Indicator, PopoverMenu, PopoverMenuHandle, Tab, Tabs,
     Tooltip, prelude::*, right_click_menu,
 };
 use util::{
@@ -3637,12 +3637,12 @@ impl Pane {
 
     fn configure_tab_bar_start(
         &mut self,
-        tab_bar: TabBar,
+        tab_bar: Tabs,
         navigate_backward: IconButton,
         navigate_forward: IconButton,
         window: &mut Window,
         cx: &mut Context<Pane>,
-    ) -> TabBar {
+    ) -> Tabs {
         tab_bar
             .when(
                 self.display_nav_history_buttons.unwrap_or_default(),
@@ -3679,7 +3679,7 @@ impl Pane {
         let trailing_button = render_trailing_tab_button(self, window, cx);
         let tab_bar = self
             .configure_tab_bar_start(
-                TabBar::new("tab_bar"),
+                Tabs::new("tab_bar"),
                 navigate_backward,
                 navigate_forward,
                 window,
@@ -3726,7 +3726,7 @@ impl Pane {
         let trailing_button = render_trailing_tab_button(self, window, cx);
         let pinned_tab_bar = self
             .configure_tab_bar_start(
-                TabBar::new("pinned_tab_bar"),
+                Tabs::new("pinned_tab_bar"),
                 navigate_backward,
                 navigate_forward,
                 window,
@@ -3748,7 +3748,7 @@ impl Pane {
             .flex_none()
             .child(pinned_tab_bar)
             .child(
-                TabBar::new("unpinned_tab_bar").child(self.render_unpinned_tabs_container(
+                Tabs::new("unpinned_tab_bar").child(self.render_unpinned_tabs_container(
                     unpinned_tabs,
                     trailing_button,
                     tab_count,
@@ -4421,10 +4421,8 @@ fn default_render_tab_bar_buttons(
         Some(_) => (false, pane.items_len() > 1),
         None => (false, false),
     };
-    // Ideally we would return a vec of elements here to pass directly to the [TabBar]'s
-    // `end_slot`, but due to needing a view here that isn't possible.
+    // This view wraps the trailing controls, so it needs the same spacing as Tabs::end_children.
     let right_children = h_flex()
-        // Instead we need to replicate the spacing from the [TabBar]'s `end_slot` here.
         .gap(DynamicSpacing::Base04.rems(cx))
         .child(
             PopoverMenu::new("pane-tab-bar-split")

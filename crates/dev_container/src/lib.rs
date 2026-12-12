@@ -35,8 +35,9 @@ use gpui::{Action, DismissEvent, EventEmitter, FocusHandle, Focusable, RenderOnc
 use serde::Deserialize;
 use ui::{
     AnyElement, App, Color, CommonAnimationExt, Context, Headline, HeadlineSize, Icon, IconName,
-    InteractiveElement, IntoElement, Label, ListItem, ListSeparator, ModalHeader, Navigable,
-    NavigableEntry, ParentElement, Render, Styled, StyledExt, Toggleable, Window, div, rems,
+    InteractiveElement, IntoElement, ListItem, ListSeparator, ModalHeader, Navigable,
+    NavigableEntry, ParentElement, Render, Styled, StyledExt, Toggleable, Typography, Window, div,
+    rems,
 };
 use util::ResultExt;
 use util::rel_path::RelPath;
@@ -413,7 +414,7 @@ impl PickerDelegate for TemplatePickerDelegate {
                 .spacing(ui::ListItemSpacing::Sparse)
                 .start_slot(Icon::new(IconName::Box))
                 .toggle_state(selected)
-                .child(Label::new(template_entry.template.name.clone()))
+                .child(Typography::new(template_entry.template.name.clone()))
                 .into_any_element(),
         )
     }
@@ -613,7 +614,7 @@ impl PickerDelegate for FeaturePickerDelegate {
                     feature_entry.feature.id.clone(),
                     feature_entry.toggle_state,
                 ))
-                .child(Label::new(feature_entry.feature.name))
+                .child(Typography::new(feature_entry.feature.name))
                 .into_any_element(),
         )
     }
@@ -703,7 +704,7 @@ impl DevContainerModal {
                                     );
                                     cx.notify();
                                 }))
-                                .child(Label::new(t!("Search for Dev Container Templates"))),
+                                .child(Typography::new(t!("Search for Dev Container Templates"))),
                         ),
                 )
                 .into_any_element(),
@@ -727,7 +728,7 @@ impl DevContainerModal {
             .child(ListSeparator)
             .child(
                 v_flex()
-                    .child(Label::new(format!("{}", error)))
+                    .child(Typography::new(format!("{}", error)))
                     .whitespace_normal(),
             )
             .into_any_element()
@@ -827,7 +828,7 @@ impl DevContainerModal {
                                                 cx.notify();
                                             })
                                         })
-                                        .child(Label::new(option)),
+                                        .child(Typography::new(option)),
                                 )
                         }),
                 )
@@ -850,7 +851,7 @@ impl DevContainerModal {
                                     this.accept_message(DevContainerMessage::GoBack, window, cx);
                                     cx.notify();
                                 }))
-                                .child(Label::new(t!("Go Back"))),
+                                .child(Typography::new(t!("Go Back"))),
                         ),
                 )
                 .into_any_element(),
@@ -928,7 +929,7 @@ impl DevContainerModal {
                                     );
                                     cx.notify();
                                 }))
-                                .child(Label::new(t!("Overwrite"))),
+                                .child(Typography::new(t!("Overwrite"))),
                         ),
                 )
                 .child(
@@ -949,7 +950,7 @@ impl DevContainerModal {
                                     this.dismiss(&menu::Cancel, window, cx);
                                     cx.notify();
                                 }))
-                                .child(Label::new(t!("Cancel"))),
+                                .child(Typography::new(t!("Cancel"))),
                         ),
                 )
                 .into_any_element(),
@@ -979,7 +980,7 @@ impl DevContainerModal {
                                     .color(Color::Muted)
                                     .with_rotate_animation(2),
                             )
-                            .child(Label::new(t!("Querying template registry..."))),
+                            .child(Typography::new(t!("Querying template registry..."))),
                     ),
                 )
                 .child(ListSeparator)
@@ -1001,7 +1002,7 @@ impl DevContainerModal {
                                     this.accept_message(DevContainerMessage::GoBack, window, cx);
                                     cx.notify();
                                 }))
-                                .child(Label::new(t!("Go Back"))),
+                                .child(Typography::new(t!("Go Back"))),
                         ),
                 )
                 .into_any_element(),
@@ -1029,7 +1030,7 @@ impl DevContainerModal {
                                     .color(Color::Muted)
                                     .with_rotate_animation(2),
                             )
-                            .child(Label::new(t!("Querying features..."))),
+                            .child(Typography::new(t!("Querying features..."))),
                     ),
                 )
                 .child(ListSeparator)
@@ -1051,7 +1052,7 @@ impl DevContainerModal {
                                     this.accept_message(DevContainerMessage::GoBack, window, cx);
                                     cx.notify();
                                 }))
-                                .child(Label::new(t!("Go Back"))),
+                                .child(Typography::new(t!("Go Back"))),
                         ),
                 )
                 .into_any_element(),

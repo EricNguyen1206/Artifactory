@@ -475,7 +475,7 @@ impl Render for Console {
                             })
                             .layer(ui::ElevationIndex::ModalSurface)
                             .size(ui::ButtonSize::Compact)
-                            .child(Label::new(t!("Evaluate")))
+                            .child(Typography::new(t!("Evaluate")))
                             .tooltip({
                                 let query_focus_handle = query_focus_handle.clone();
 

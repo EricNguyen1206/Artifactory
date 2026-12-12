@@ -1721,7 +1721,7 @@ impl Render for GutterButtonTooltip {
                     .child(key_binding),
             )
             .child(
-                Label::new(meta_text)
+                Typography::new(meta_text)
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )

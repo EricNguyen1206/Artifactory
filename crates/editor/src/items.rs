@@ -251,7 +251,7 @@ impl Item for Editor {
                 this.w_full().min_w_0().overflow_hidden()
             })
             .child(
-                Label::new(if params.truncate_title_middle {
+                Typography::new(if params.truncate_title_middle {
                     self.title(cx).to_string()
                 } else {
                     util::truncate_and_trailoff(
@@ -269,7 +269,7 @@ impl Item for Editor {
             )
             .when_some(description, |this, description| {
                 this.child(
-                    Label::new(description)
+                    Typography::new(description)
                         .single_line()
                         .size(LabelSize::XSmall)
                         .when(params.truncate_title_middle, |this| {

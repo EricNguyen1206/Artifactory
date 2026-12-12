@@ -1261,7 +1261,7 @@ impl KeymapEditor {
             }
         };
 
-        Label::new(hint).color(Color::Muted).into_any_element()
+        Typography::new(hint).color(Color::Muted).into_any_element()
     }
 
     fn select_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -3106,14 +3106,14 @@ impl Render for KeybindingEditorModal {
                                 .border_b_1()
                                 .border_color(theme.border_variant)
                                 .when(!self.creating, |this| {
-                                    this.child(Label::new(
+                                    this.child(Typography::new(
                                         self.editing_keybind.action().display_name(),
                                     ))
                                     .when_some(
                                         self.editing_keybind.action().description(),
                                         |this, docs| {
                                             this.child(
-                                                Label::new(docs)
+                                                Typography::new(docs)
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted),
                                             )
@@ -3121,7 +3121,7 @@ impl Render for KeybindingEditorModal {
                                     )
                                 })
                                 .when(self.creating, |this| {
-                                    this.child(Label::new(t!("Create Keybinding")))
+                                    this.child(Typography::new(t!("Create Keybinding")))
                                 }),
                         ),
                     )
@@ -3138,7 +3138,7 @@ impl Render for KeybindingEditorModal {
                                 .child(
                                     v_flex()
                                         .gap_1()
-                                        .child(Label::new(t!("Edit Keystroke")))
+                                        .child(Typography::new(t!("Edit Keystroke")))
                                         .child(self.keybind_editor.clone())
                                         .child(h_flex().gap_px().when(
                                             matching_bindings_count > 0,
@@ -3153,7 +3153,7 @@ impl Render for KeybindingEditorModal {
                                                 };
 
                                                 this.child(
-                                                    Label::new(label)
+                                                    Typography::new(label)
                                                         .size(LabelSize::Small)
                                                         .color(Color::Muted),
                                                 )
@@ -3180,7 +3180,7 @@ impl Render for KeybindingEditorModal {
                                     this.child(
                                         v_flex()
                                             .gap_1()
-                                            .child(Label::new(t!("Edit Arguments")))
+                                            .child(Typography::new(t!("Edit Arguments")))
                                             .child(editor),
                                     )
                                 })
@@ -3189,7 +3189,7 @@ impl Render for KeybindingEditorModal {
                                     this.child(
                                         Banner::new()
                                             .severity(error.severity)
-                                            .child(Label::new(error.content.clone())),
+                                            .child(Typography::new(error.content.clone())),
                                     )
                                 }),
                         ),

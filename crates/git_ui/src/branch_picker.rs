@@ -1316,7 +1316,7 @@ impl PickerDelegate for BranchListDelegate {
                 div().p_1p5().child(
                     Banner::new()
                         .severity(Severity::Warning)
-                        .child(div().min_w_0().flex_1().child(Label::new(message))),
+                        .child(div().min_w_0().flex_1().child(Typography::new(message))),
                 )
             })
         };
@@ -1729,16 +1729,18 @@ impl PickerDelegate for BranchListDelegate {
         };
 
         let entry_title = match entry {
-            Entry::NewUrl { .. } => Label::new(t!("Create Remote Repository"))
+            Entry::NewUrl { .. } => Typography::new(t!("Create Remote Repository"))
                 .single_line()
                 .truncate()
                 .into_any_element(),
-            Entry::NewBranch { name } => Label::new(t!("Create Branch: \"{name}\"…", name = name))
-                .single_line()
-                .truncate()
-                .into_any_element(),
+            Entry::NewBranch { name } => {
+                Typography::new(t!("Create Branch: \"{name}\"…", name = name))
+                    .single_line()
+                    .truncate()
+                    .into_any_element()
+            }
             Entry::NewRemoteName { name, .. } => {
-                Label::new(t!("Create Remote: \"{name}\"", name = name))
+                Typography::new(t!("Create Remote: \"{name}\"", name = name))
                     .single_line()
                     .truncate()
                     .into_any_element()
@@ -1879,7 +1881,7 @@ impl PickerDelegate for BranchListDelegate {
                                         if show_author_name { author_name } else { None };
 
                                     let dot = || {
-                                        Label::new("•")
+                                        Typography::new("•")
                                             .alpha(0.5)
                                             .color(Color::Muted)
                                             .size(LabelSize::Small)
@@ -1891,21 +1893,21 @@ impl PickerDelegate for BranchListDelegate {
                                         .gap_1p5()
                                         .when_some(author_for_meta, |this, author| {
                                             this.child(
-                                                Label::new(author)
+                                                Typography::new(author)
                                                     .color(Color::Muted)
                                                     .size(LabelSize::Small),
                                             )
                                         })
                                         .when_some(commit_time, |this, time| {
                                             this.when(has_author, |this| this.child(dot())).child(
-                                                Label::new(time)
+                                                Typography::new(time)
                                                     .color(Color::Muted)
                                                     .size(LabelSize::Small),
                                             )
                                         })
                                         .when_some(subject, |this, subj| {
                                             this.when(has_commit, |this| this.child(dot())).child(
-                                                Label::new(subj.to_string())
+                                                Typography::new(subj.to_string())
                                                     .color(Color::Muted)
                                                     .size(LabelSize::Small)
                                                     .truncate()
@@ -1914,14 +1916,14 @@ impl PickerDelegate for BranchListDelegate {
                                         })
                                         .when(!has_commit, |this| {
                                             this.child(
-                                                Label::new(t!("No commits found"))
+                                                Typography::new(t!("No commits found"))
                                                     .color(Color::Muted)
                                                     .size(LabelSize::Small),
                                             )
                                         })
                                         .into_any_element()
                                 } else {
-                                    Label::new(message)
+                                    Typography::new(message)
                                         .size(LabelSize::Small)
                                         .color(Color::Muted)
                                         .truncate()
@@ -1938,24 +1940,24 @@ impl PickerDelegate for BranchListDelegate {
                                         let is_select_only = self.is_select_only();
                                         Tooltip::element(move |_, _| {
                                             v_flex()
-                                                .child(Label::new(branch_name.clone()))
+                                                .child(Typography::new(branch_name.clone()))
                                                 .when(is_select_only && is_checked, |this| {
                                                     this.child(
-                                                        Label::new(t!("Selected Branch"))
+                                                        Typography::new(t!("Selected Branch"))
                                                             .size(LabelSize::Small)
                                                             .color(Color::Muted),
                                                     )
                                                 })
                                                 .when(is_head, |this| {
                                                     this.child(
-                                                        Label::new(t!("Current Branch"))
+                                                        Typography::new(t!("Current Branch"))
                                                             .size(LabelSize::Small)
                                                             .color(Color::Muted),
                                                     )
                                                 })
                                                 .when_some(absolute_time.clone(), |this, time| {
                                                     this.child(
-                                                        Label::new(time)
+                                                        Typography::new(time)
                                                             .size(LabelSize::Small)
                                                             .color(Color::Muted),
                                                     )

@@ -1850,7 +1850,7 @@ impl MarkdownElement {
                         .color(Color::Custom(border_color)),
                 )
                 .child(
-                    Label::new(label)
+                    Typography::new(label)
                         .color(Color::Custom(border_color))
                         .weight(FontWeight::BOLD),
                 )
@@ -3237,7 +3237,7 @@ fn image_fallback_element(
     div()
         .id("image-fallback")
         .min_w_0()
-        .child(Label::new(label).color(Color::Warning).underline())
+        .child(Typography::new(label).color(Color::Warning).underline())
         .tooltip(Tooltip::text(t!(
             "Image failed to load. Open `wu: log` for more details."
         )))

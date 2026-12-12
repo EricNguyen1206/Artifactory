@@ -684,11 +684,11 @@ impl CommitView {
             .justify_center()
             .gap_2()
             .child(
-                Label::new(t!("This commit is at the boundary of a shallow clone."))
+                Typography::new(t!("This commit is at the boundary of a shallow clone."))
                     .color(Color::Muted),
             )
             .child(
-                Label::new(t!(
+                Typography::new(t!(
                     "Its parent history was not fetched, so the changes it introduced cannot be shown."
                 ))
                 .color(Color::Muted),
@@ -927,40 +927,43 @@ impl CommitView {
                             )
                             .child(
                                 v_flex()
-                                    .child(h_flex().gap_1().child(Label::new(author_name)).when(
-                                        has_more,
-                                        |this| {
-                                            this.child(
-                                                Disclosure::new(
-                                                    "commit-message-disclosure",
-                                                    is_expanded,
+                                    .child(
+                                        h_flex().gap_1().child(Typography::new(author_name)).when(
+                                            has_more,
+                                            |this| {
+                                                this.child(
+                                                    Disclosure::new(
+                                                        "commit-message-disclosure",
+                                                        is_expanded,
+                                                    )
+                                                    .closed_icon(IconName::ExpandVertical)
+                                                    .opened_icon(IconName::FoldVertical)
+                                                    .tooltip(Tooltip::text(expand_tooltip))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.message_expanded =
+                                                            !this.message_expanded;
+                                                        cx.notify();
+                                                    })),
                                                 )
-                                                .closed_icon(IconName::ExpandVertical)
-                                                .opened_icon(IconName::FoldVertical)
-                                                .tooltip(Tooltip::text(expand_tooltip))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.message_expanded = !this.message_expanded;
-                                                    cx.notify();
-                                                })),
-                                            )
-                                        },
-                                    ))
+                                            },
+                                        ),
+                                    )
                                     .child(
                                         h_flex()
                                             .gap_1p5()
                                             .child(
-                                                Label::new(date_string)
+                                                Typography::new(date_string)
                                                     .color(Color::Muted)
                                                     .size(LabelSize::Small),
                                             )
                                             .child(
-                                                Label::new("•")
+                                                Typography::new("•")
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted)
                                                     .alpha(0.5),
                                             )
                                             .child(
-                                                Label::new(author_email)
+                                                Typography::new(author_email)
                                                     .color(Color::Muted)
                                                     .size(LabelSize::Small),
                                             ),
@@ -1351,9 +1354,9 @@ impl Item for CommitView {
 
             move |_, _| {
                 v_flex()
-                    .child(Label::new(subject.clone()))
+                    .child(Typography::new(subject.clone()))
                     .child(
-                        Label::new(short_sha.clone())
+                        Typography::new(short_sha.clone())
                             .color(Color::Muted)
                             .size(LabelSize::Small),
                     )

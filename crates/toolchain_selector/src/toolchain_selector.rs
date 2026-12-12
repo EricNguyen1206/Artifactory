@@ -201,7 +201,7 @@ impl AddToolchainState {
                                 .justify_between()
                                 .gap_2()
                                 .child(
-                                    Label::new(t!("Select Toolchain Path"))
+                                    Typography::new(t!("Select Toolchain Path"))
                                         .color(Color::Muted)
                                         .map(|this| {
                                             if is_loading {
@@ -219,7 +219,7 @@ impl AddToolchainState {
                                         }),
                                 )
                                 .when_some(error, |this, error| {
-                                    this.child(Label::new(error).color(Color::Error))
+                                    this.child(Typography::new(error).color(Color::Error))
                                 }),
                         )
                         .into_any(),
@@ -462,7 +462,7 @@ impl Render for AddToolchainState {
                             .child(
                                 v_flex()
                                     .child(
-                                        Label::new(t!("Scope"))
+                                        Typography::new(t!("Scope"))
                                             .size(LabelSize::Small)
                                             .color(Color::Muted)
                                             .mt_1()
@@ -502,9 +502,9 @@ impl Render for AddToolchainState {
                                                     .child(
                                                         h_flex()
                                                             .gap_2()
-                                                            .child(Label::new(label))
+                                                            .child(Typography::new(label))
                                                             .child(
-                                                                Label::new(description)
+                                                                Typography::new(description)
                                                                     .size(LabelSize::Small)
                                                                     .color(Color::Muted),
                                                             ),

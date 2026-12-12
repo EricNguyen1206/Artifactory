@@ -923,12 +923,12 @@ impl LineBreakpoint {
                         .id("label-container")
                         .gap_0p5()
                         .child(
-                            Label::new(format!("{}:{}", self.name, self.line))
+                            Typography::new(format!("{}:{}", self.name, self.line))
                                 .size(LabelSize::Small)
                                 .line_height_style(ui::LineHeightStyle::UiLabel),
                         )
                         .children(self.dir.as_ref().map(|dir| {
-                            Label::new(dir)
+                            Typography::new(dir)
                                 .color(Color::Muted)
                                 .size(LabelSize::Small)
                                 .line_height_style(ui::LineHeightStyle::UiLabel)
@@ -1039,7 +1039,7 @@ impl DataBreakpoint {
                         .justify_center()
                         .id(("data-breakpoint-label", ix))
                         .child(
-                            Label::new(self.0.context.human_readable_label())
+                            Typography::new(self.0.context.human_readable_label())
                                 .size(LabelSize::Small)
                                 .line_height_style(ui::LineHeightStyle::UiLabel),
                         ),
@@ -1142,7 +1142,7 @@ impl ExceptionBreakpoint {
                         .justify_center()
                         .id(("exception-breakpoint-label", ix))
                         .child(
-                            Label::new(self.data.label.clone())
+                            Typography::new(self.data.label.clone())
                                 .size(LabelSize::Small)
                                 .line_height_style(ui::LineHeightStyle::UiLabel),
                         )

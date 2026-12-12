@@ -129,7 +129,7 @@ fn diagram_preview(
             element: div()
                 .pb_2()
                 .child(
-                    Label::new(t!("Couldn't draw this diagram: {error}", error = error))
+                    Typography::new(t!("Couldn't draw this diagram: {error}", error = error))
                         .size(LabelSize::Small)
                         .color(Color::Warning),
                 )
@@ -1808,7 +1808,7 @@ impl Item for MarkdownPreviewView {
                     .ok();
             })
             .child(
-                Label::new(title)
+                Typography::new(title)
                     .single_line()
                     .color(params.text_color())
                     .when(params.truncate_title_middle, |this| {
@@ -1817,7 +1817,7 @@ impl Item for MarkdownPreviewView {
             )
             .when_some(description, |this, description| {
                 this.child(
-                    Label::new(description)
+                    Typography::new(description)
                         .single_line()
                         .size(LabelSize::XSmall)
                         .when(params.truncate_title_middle, |this| {

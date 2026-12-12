@@ -623,13 +623,13 @@ impl RenderOnce for ExtensionCard {
                         .gap_2()
                         .justify_between()
                         .children(description.map(|description| {
-                            Label::new(description)
+                            Typography::new(description)
                                 .size(LabelSize::Small)
                                 .color(Color::Default)
                                 .truncate()
                         }))
                         .children(download_count.map(|download_count| {
-                            Label::new(t!(
+                            Typography::new(t!(
                                 "Downloads: {count}",
                                 count = download_count.to_formatted_string(&Locale::en)
                             ))
@@ -651,7 +651,7 @@ impl RenderOnce for ExtensionCard {
                                         .color(Color::Muted),
                                 )
                                 .child(
-                                    Label::new(authors)
+                                    Typography::new(authors)
                                         .size(LabelSize::Small)
                                         .color(Color::Muted)
                                         .truncate(),
@@ -717,7 +717,7 @@ impl RenderOnce for ExtensionCard {
                             .size_full()
                             .justify_center()
                             .bg(cx.theme().colors().elevated_surface_background.alpha(0.8))
-                            .child(Label::new(t!("Overridden by dev extension."))),
+                            .child(Typography::new(t!("Overridden by dev extension."))),
                     )
                 }),
         )

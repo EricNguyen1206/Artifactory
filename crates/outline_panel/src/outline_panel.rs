@@ -2507,7 +2507,7 @@ impl OutlinePanel {
         };
 
         let label = self.excerpt_label(&excerpt, cx)?;
-        let label_element = Label::new(label)
+        let label_element = Typography::new(label)
             .single_line()
             .color(color)
             .into_any_element();
@@ -2929,7 +2929,7 @@ impl OutlinePanel {
             match_ranges.iter().cloned(),
             cx,
         );
-        let truncated_contents_label = || Label::new(TRUNCATED_CONTEXT_MARK);
+        let truncated_contents_label = || Typography::new(TRUNCATED_CONTEXT_MARK);
         let entire_label = h_flex()
             .justify_center()
             .p_0()
@@ -5344,21 +5344,21 @@ impl OutlinePanel {
                 .flex_1()
                 .justify_center()
                 .size_full()
-                .child(h_flex().justify_center().child(Label::new(header)))
+                .child(h_flex().justify_center().child(Typography::new(header)))
                 .when_some(query, |panel, query| {
                     panel.child(
                         h_flex()
                             .px_0p5()
                             .justify_center()
                             .bg(cx.theme().colors().element_selected.opacity(0.2))
-                            .child(Label::new(query)),
+                            .child(Typography::new(query)),
                     )
                 })
                 .child(
                     h_flex()
                         .gap_1()
                         .justify_center()
-                        .child(Label::new(t!("Toggle Panel With")).color(Color::Muted))
+                        .child(Typography::new(t!("Toggle Panel With")).color(Color::Muted))
                         .child({
                             let key_binding = match self.position(window, cx) {
                                 DockPosition::Left => {
@@ -5851,8 +5851,8 @@ impl Render for OutlinePanel {
                         .gap_0p5()
                         .border_b_1()
                         .border_color(cx.theme().colors().border_variant)
-                        .child(Label::new(t!("Searching:")).color(Color::Muted))
-                        .child(Label::new(query_text)),
+                        .child(Typography::new(t!("Searching:")).color(Color::Muted))
+                        .child(Typography::new(query_text)),
                 )
             })
             .child(self.render_main_contents(query, show_indent_guides, indent_size, window, cx))

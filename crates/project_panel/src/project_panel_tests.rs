@@ -7024,7 +7024,7 @@ mod multibuffer_wrapper {
         }
 
         fn tab_content(&self, params: TabContentParams, _: &Window, cx: &App) -> gpui::AnyElement {
-            ui::Label::new(self.tab_content_text(params.detail.unwrap_or_default(), cx))
+            ui::Typography::new(self.tab_content_text(params.detail.unwrap_or_default(), cx))
                 .into_any_element()
         }
     }

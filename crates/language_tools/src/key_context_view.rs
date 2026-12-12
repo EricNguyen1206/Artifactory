@@ -8,8 +8,8 @@ use itertools::Itertools;
 use serde_json::json;
 use ui::{Button, ButtonStyle};
 use ui::{
-    ButtonCommon, Clickable, Context, FluentBuilder, InteractiveElement, Label, LabelCommon,
-    LabelSize, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    ButtonCommon, Clickable, Context, FluentBuilder, InteractiveElement, LabelCommon, LabelSize,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Typography, Window, div,
     h_flex, px, v_flex,
 };
 use workspace::{Item, SplitDirection, Workspace};
@@ -197,8 +197,8 @@ impl Render for KeyContextView {
                     });
                 }),
             )
-            .child(Label::new(t!("Keyboard Context")).size(LabelSize::Large))
-            .child(Label::new(t!("This view lets you determine the current context stack for creating custom key bindings in Wu. When a keyboard shortcut is triggered, it also shows all the possible contexts it could have triggered in, and which one matched.")))
+            .child(Typography::new(t!("Keyboard Context")).size(LabelSize::Large))
+            .child(Typography::new(t!("This view lets you determine the current context stack for creating custom key bindings in Wu. When a keyboard shortcut is triggered, it also shows all the possible contexts it could have triggered in, and which one matched.")))
             .child(
                 h_flex()
                     .mt_4()
@@ -229,7 +229,7 @@ impl Render for KeyContextView {
                     ),
             )
             .child(
-                Label::new(t!("Current Context Stack"))
+                Typography::new(t!("Current Context Stack"))
                     .size(LabelSize::Large)
                     .mt_8(),
             )
@@ -246,13 +246,13 @@ impl Render for KeyContextView {
                             }
                         })
                         .join(" ");
-                    Label::new(format!("{} {}", primary, secondary)).ml(px(12. * (i + 1) as f32))
+                    Typography::new(format!("{} {}", primary, secondary)).ml(px(12. * (i + 1) as f32))
                 })
             })
-            .child(Label::new(t!("Last Keystroke")).mt_4().size(LabelSize::Large))
+            .child(Typography::new(t!("Last Keystroke")).mt_4().size(LabelSize::Large))
             .when_some(self.pending_keystrokes.as_ref(), |el, keystrokes| {
                 el.child(
-                    Label::new(t!(
+                    Typography::new(t!(
                         "Waiting for more input: {keystrokes}",
                         keystrokes = keystrokes.iter().map(|k| k.unparse()).join(" ")
                     ))
@@ -260,7 +260,7 @@ impl Render for KeyContextView {
                 )
             })
             .when_some(self.last_keystrokes.as_ref(), |el, keystrokes| {
-                el.child(Label::new(t!("Typed: {keystrokes}", keystrokes = keystrokes)).ml_4())
+                el.child(Typography::new(t!("Typed: {keystrokes}", keystrokes = keystrokes)).ml_4())
                     .children(
                         self.last_possibilities
                             .iter()
@@ -273,21 +273,21 @@ impl Render for KeyContextView {
                                 h_flex()
                                     .gap_2()
                                     .ml_8()
-                                    .child(div().min_w(px(200.)).child(Label::new(name.clone())))
-                                    .child(Label::new(predicate.clone()))
-                                    .child(Label::new(text).color(color))
+                                    .child(div().min_w(px(200.)).child(Typography::new(name.clone())))
+                                    .child(Typography::new(predicate.clone()))
+                                    .child(Typography::new(text).color(color))
                             }),
                     )
             })
             .when_some(key_equivalents, |el, key_equivalents| {
-                el.child(Label::new(t!("Key Equivalents")).mt_4().size(LabelSize::Large))
-                    .child(Label::new(t!("Shortcuts defined using some characters have been remapped so that shortcuts can be typed without holding option.")))
+                el.child(Typography::new(t!("Key Equivalents")).mt_4().size(LabelSize::Large))
+                    .child(Typography::new(t!("Shortcuts defined using some characters have been remapped so that shortcuts can be typed without holding option.")))
                     .children(
                         key_equivalents
                             .iter()
                             .sorted()
                             .map(|(key, equivalent)| {
-                                Label::new(format!("cmd-{} => cmd-{}", key, equivalent)).ml_8()
+                                Typography::new(format!("cmd-{} => cmd-{}", key, equivalent)).ml_8()
                             }),
                     )
             })

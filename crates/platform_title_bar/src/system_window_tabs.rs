@@ -8,8 +8,8 @@ use gpui::{
 
 use theme_settings::ThemeSettings;
 use ui::{
-    Color, ContextMenu, DynamicSpacing, IconButton, IconButtonShape, IconName, IconSize, Label,
-    LabelSize, Tab, h_flex, prelude::*, right_click_menu,
+    Color, ContextMenu, DynamicSpacing, IconButton, IconButtonShape, IconName, IconSize, LabelSize,
+    Tab, Typography, h_flex, prelude::*, right_click_menu,
 };
 use workspace::{
     CloseWindow, ItemSettings, Workspace, WorkspaceSettings,
@@ -160,7 +160,7 @@ impl SystemWindowTabs {
         let is_active = window.window_handle().window_id() == item.id;
         let title = item.title.to_string();
 
-        let label = Label::new(&title)
+        let label = Typography::new(&title)
             .size(LabelSize::Small)
             .truncate()
             .color(if is_active {
@@ -503,7 +503,7 @@ impl Render for DraggedWindowTab {
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         let ui_font = ThemeSettings::get_global(cx).ui_font.clone();
-        let label = Label::new(self.title.clone())
+        let label = Typography::new(self.title.clone())
             .size(LabelSize::Small)
             .truncate()
             .color(if self.is_active {

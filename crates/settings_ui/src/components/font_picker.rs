@@ -169,7 +169,7 @@ impl PickerDelegate for FontPickerDelegate {
                 .child(
                     div()
                         .font_family(font_name.clone())
-                        .child(Label::new(font_name)),
+                        .child(Typography::new(font_name)),
                 )
                 .into_any_element(),
         )

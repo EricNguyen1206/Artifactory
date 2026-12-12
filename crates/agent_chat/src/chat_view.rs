@@ -59,7 +59,7 @@ use std::{
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 use ui::{
-    Icon, IconName, IconSize, Label, PopoverMenu, PopoverMenuHandle,
+    Icon, IconName, IconSize, Typography, PopoverMenu, PopoverMenuHandle,
     Tooltip, prelude::*,
 };
 use std::time::Instant;
@@ -4303,7 +4303,7 @@ impl Item for ChatView {
                 div()
                     .relative()
                     .child(
-                        Label::new(self.title(cx))
+                        Typography::new(self.title(cx))
                             .single_line()
                             .color(params.text_color())
                             .when(renaming, |this| this.alpha(0.)),

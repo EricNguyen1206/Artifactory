@@ -29,7 +29,7 @@ use std::{
     sync::Arc,
 };
 use text::{Anchor, BufferSnapshot, OffsetRangeExt};
-use ui::{Button, ButtonStyle, Icon, IconName, Label, Tooltip, h_flex, prelude::*};
+use ui::{Button, ButtonStyle, Icon, IconName, Tooltip, Typography, h_flex, prelude::*};
 use workspace::{
     ItemHandle, ItemNavHistory, Workspace,
     item::{Item, ItemEvent, TabContentParams},
@@ -828,7 +828,7 @@ impl Item for BufferDiagnosticsEditor {
         let path_style = self.project.read(cx).path_style(cx);
         let error_count = self.summary.error_count;
         let warning_count = self.summary.warning_count;
-        let label = Label::new(
+        let label = Typography::new(
             self.project_path
                 .path
                 .file_name()
@@ -851,7 +851,7 @@ impl Item for BufferDiagnosticsEditor {
                     h_flex()
                         .gap_1()
                         .child(Icon::new(IconName::XCircle).color(Color::Error))
-                        .child(Label::new(error_count.to_string()).color(params.text_color())),
+                        .child(Typography::new(error_count.to_string()).color(params.text_color())),
                 )
             })
             .when(warning_count > 0, |parent| {
@@ -859,7 +859,9 @@ impl Item for BufferDiagnosticsEditor {
                     h_flex()
                         .gap_1()
                         .child(Icon::new(IconName::Warning).color(Color::Warning))
-                        .child(Label::new(warning_count.to_string()).color(params.text_color())),
+                        .child(
+                            Typography::new(warning_count.to_string()).color(params.text_color()),
+                        ),
                 )
             })
             .into_any_element()
@@ -909,7 +911,7 @@ impl Render for BufferDiagnosticsEditor {
                 .child(
                     div()
                         .h_flex()
-                        .child(Label::new(label).color(Color::Muted))
+                        .child(Typography::new(label).color(Color::Muted))
                         .child(
                             Button::new("open-file", filename)
                                 .style(ButtonStyle::Transparent)

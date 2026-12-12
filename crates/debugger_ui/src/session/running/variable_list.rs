@@ -1217,14 +1217,14 @@ impl VariableList {
                                 h_flex()
                                     .min_w_0()
                                     .child(
-                                        Label::new("=  ")
+                                        Typography::new("=  ")
                                             .single_line()
                                             .size(LabelSize::Small)
                                             .color(Color::Muted)
                                             .flex_shrink_0(),
                                     )
                                     .child(
-                                        Label::new(value.clone())
+                                        Typography::new(value.clone())
                                             .single_line()
                                             .truncate()
                                             .size(LabelSize::Small)
@@ -1385,7 +1385,7 @@ impl VariableList {
                         .text_ui_sm(cx)
                         .w_full()
                         .child(
-                            Label::new(&Self::center_truncate_string(
+                            Typography::new(&Self::center_truncate_string(
                                 watcher.expression.as_ref(),
                                 watcher_len,
                             ))
@@ -1591,9 +1591,10 @@ impl VariableList {
                         .text_ui_sm(cx)
                         .w_full()
                         .child(
-                            Label::new(&dap.name).when_some(variable_color.name, |this, color| {
-                                this.color(Color::from(color))
-                            }),
+                            Typography::new(&dap.name)
+                                .when_some(variable_color.name, |this, color| {
+                                    this.color(Color::from(color))
+                                }),
                         )
                         .child(self.render_variable_value(
                             variable,

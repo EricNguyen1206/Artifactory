@@ -15,7 +15,7 @@ use theme::ActiveTheme;
 use tree_sitter::{Node, TreeCursor};
 use ui::{
     ButtonCommon, ButtonLike, Clickable, Color, ContextMenu, FluentBuilder as _, IconButton,
-    IconName, Label, LabelCommon, LabelSize, PopoverMenu, StyledExt, Tooltip, WithScrollbar,
+    IconName, LabelCommon, LabelSize, PopoverMenu, StyledExt, Tooltip, Typography, WithScrollbar,
     h_flex, v_flex,
 };
 use workspace::{
@@ -371,18 +371,21 @@ impl SyntaxTreeView {
         let colors = cx.theme().colors();
         let mut row = h_flex();
         if let Some(field_name) = cursor.field_name() {
-            row = row.children([Label::new(field_name).color(Color::Info), Label::new(": ")]);
+            row = row.children([
+                Typography::new(field_name).color(Color::Info),
+                Typography::new(": "),
+            ]);
         }
 
         let node = cursor.node();
         row.child(if node.is_named() {
-            Label::new(node.kind()).color(Color::Default)
+            Typography::new(node.kind()).color(Color::Default)
         } else {
-            Label::new(format_anonymous_node_kind(node.kind())).color(Color::Created)
+            Typography::new(format_anonymous_node_kind(node.kind())).color(Color::Created)
         })
         .child(
             div()
-                .child(Label::new(format_node_range(node)).color(Color::Muted))
+                .child(Typography::new(format_node_range(node)).color(Color::Muted))
                 .pl_1(),
         )
         .text_bg(if selected {
@@ -532,16 +535,16 @@ impl Render for SyntaxTreeView {
                         .max_w_3_5()
                         .map(|this| {
                             if editor_state.is_some_and(|state| !state.has_language()) {
-                                this.child(Label::new(t!("Current editor has no associated language")))
+                                this.child(Typography::new(t!("Current editor has no associated language")))
                                     .child(
-                                        Label::new(t!(
+                                        Typography::new(t!(
                                             "Try assigning a language or switching to a different buffer"
                                         ))
                                         .size(LabelSize::Small),
                                     )
                             } else {
-                                this.child(Label::new(t!("Not attached to an editor"))).child(
-                                    Label::new(t!("Focus an editor to show a new tree view"))
+                                this.child(Typography::new(t!("Not attached to an editor"))).child(
+                                    Typography::new(t!("Focus an editor to show a new tree view"))
                                         .size(LabelSize::Small),
                                 )
                             }
@@ -678,8 +681,8 @@ impl SyntaxTreeToolbarItemView {
 
     fn render_header(active_layer: &OwnedSyntaxLayer) -> ButtonLike {
         ButtonLike::new("syntax tree header")
-            .child(Label::new(active_layer.language.name()))
-            .child(Label::new(format_node_range(active_layer.node())))
+            .child(Typography::new(active_layer.language.name()))
+            .child(Typography::new(format_node_range(active_layer.node())))
     }
 
     fn render_update_button(&mut self, cx: &mut Context<Self>) -> Option<IconButton> {

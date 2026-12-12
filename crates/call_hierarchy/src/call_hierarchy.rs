@@ -784,7 +784,7 @@ impl PickerDelegate for CallHierarchyDelegate {
                                 .children(detail_styled),
                         )
                         .children(call.display.path.clone().map(|path| {
-                            Label::new(path)
+                            Typography::new(path)
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                                 .truncate()
@@ -832,9 +832,11 @@ impl Render for CallSignatureTooltip {
             el.max_w(max_width)
                 .gap_0p5()
                 .child(div().text_size(buffer_font_size).child(signature))
-                .children(
-                    path.map(|path| Label::new(path).size(LabelSize::Small).color(Color::Muted)),
-                )
+                .children(path.map(|path| {
+                    Typography::new(path)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                }))
         })
     }
 }

@@ -184,7 +184,7 @@ impl Render for DisconnectedOverlay {
                             .show_dismiss_button(true)
                             .child(Headline::new(t!("Disconnected")).size(HeadlineSize::Small)),
                     )
-                    .section(Section::new().child(Label::new(message)))
+                    .section(Section::new().child(Typography::new(message)))
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()

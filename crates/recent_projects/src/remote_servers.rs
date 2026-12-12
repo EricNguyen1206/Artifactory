@@ -307,11 +307,13 @@ impl PickerDelegate for DevContainerPickerDelegate {
                 .toggle_state(selected)
                 .start_slot(Icon::new(IconName::FileCode).color(Color::Muted))
                 .child(
-                    v_flex().child(Label::new(candidate.name.clone())).child(
-                        Label::new(config_path)
-                            .size(ui::LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
+                    v_flex()
+                        .child(Typography::new(candidate.name.clone()))
+                        .child(
+                            Typography::new(config_path)
+                                .size(ui::LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -917,11 +919,13 @@ impl PickerDelegate for ContainerPickerDelegate {
                 .toggle_state(selected)
                 .start_slot(Icon::new(IconName::Box).color(Color::Muted))
                 .child(
-                    v_flex().child(Label::new(container.name.clone())).child(
-                        Label::new(format!("{} · {}", container.image, container.status))
-                            .size(ui::LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
+                    v_flex()
+                        .child(Typography::new(container.name.clone()))
+                        .child(
+                            Typography::new(format!("{} · {}", container.image, container.status))
+                                .size(ui::LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -1167,7 +1171,7 @@ impl RemoteServerPickerDelegate {
                         .text_ellipsis()
                         .when(is_wsl, |this| {
                             this.child(
-                                Label::new("WSL:")
+                                Typography::new("WSL:")
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
@@ -1178,10 +1182,11 @@ impl RemoteServerPickerDelegate {
                                 .color(Color::Muted),
                         ),
                 )
-                .children(
-                    aux_label
-                        .map(|label| Label::new(label).size(LabelSize::Small).color(Color::Muted)),
-                )
+                .children(aux_label.map(|label| {
+                    Typography::new(label)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                }))
                 .into_any_element(),
         )
     }
@@ -1198,7 +1203,7 @@ impl RemoteServerPickerDelegate {
             .inset(true)
             .spacing(ui::ListItemSpacing::Sparse)
             .start_slot(Icon::new(icon).color(Color::Muted))
-            .child(Label::new(label))
+            .child(Typography::new(label))
             .into_any_element()
     }
 }
@@ -2620,8 +2625,8 @@ impl RemoteServerProjects {
                                         .start_slot(
                                             Icon::new(IconName::XCircle).color(Color::Error),
                                         )
-                                        .child(Label::new(t!("Error Creating Dev Container:")))
-                                        .child(Label::new(message).buffer_font(cx)),
+                                        .child(Typography::new(t!("Error Creating Dev Container:")))
+                                        .child(Typography::new(message).buffer_font(cx)),
                                 ),
                             ),
                         )
@@ -2650,7 +2655,7 @@ impl RemoteServerProjects {
                                                 .color(Color::Muted)
                                                 .size(IconSize::Small),
                                         )
-                                        .child(Label::new(t!("Open Log")))
+                                        .child(Typography::new(t!("Open Log")))
                                         .on_click(cx.listener(|_, _, window, cx| {
                                             window.dispatch_action(Box::new(OpenLog), cx);
                                             cx.emit(DismissEvent);
@@ -2681,7 +2686,7 @@ impl RemoteServerProjects {
                                                 .color(Color::Muted)
                                                 .size(IconSize::Small),
                                         )
-                                        .child(Label::new(t!("Exit")))
+                                        .child(Typography::new(t!("Exit")))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.cancel(&menu::Cancel, window, cx);
                                             cx.notify();
@@ -2723,7 +2728,7 @@ impl RemoteServerProjects {
                                         h_flex()
                                             .opacity(0.6)
                                             .gap_1()
-                                            .child(Label::new(t!("Creating Dev Container")))
+                                            .child(Typography::new(t!("Creating Dev Container")))
                                             .child(LoadingLabel::new("")),
                                     ),
                             ),
@@ -2789,7 +2794,7 @@ impl RemoteServerProjects {
                         } else if let Some(address_error) = &state.address_error {
                             this.child(
                                 h_flex().p_2().w_full().gap_2().child(
-                                    Label::new(address_error.clone())
+                                    Typography::new(address_error.clone())
                                         .size(LabelSize::Small)
                                         .color(Color::Error),
                                 ),
@@ -2801,7 +2806,7 @@ impl RemoteServerProjects {
                                     .w_full()
                                     .gap_1()
                                     .child(
-                                        Label::new(t!(
+                                        Typography::new(t!(
                                             "Enter the command you use to SSH into this server."
                                         ))
                                         .color(Color::Muted)
@@ -2933,7 +2938,7 @@ impl RemoteServerProjects {
                                         .start_slot(
                                             Icon::new(IconName::ArrowLeft).color(Color::Muted),
                                         )
-                                        .child(Label::new(tc!("remote", "Go Back")))
+                                        .child(Typography::new(tc!("remote", "Go Back")))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.mode =
                                                 Mode::default_mode(&this.ssh_config_servers, cx);
@@ -3013,7 +3018,7 @@ impl RemoteServerProjects {
                         .inset(true)
                         .spacing(ui::ListItemSpacing::Sparse)
                         .start_slot(Icon::new(IconName::Trash).color(Color::Error))
-                        .child(Label::new(t!("Remove Distro")).color(Color::Error))
+                        .child(Typography::new(t!("Remove Distro")).color(Color::Error))
                         .on_click(cx.listener(move |_, _, window, cx| {
                             remove_wsl_distro(cx.entity(), index, distro_name.clone(), window, cx);
                         })),
@@ -3051,7 +3056,7 @@ impl RemoteServerProjects {
                             .inset(true)
                             .spacing(ui::ListItemSpacing::Sparse)
                             .start_slot(Icon::new(IconName::Pencil).color(Color::Muted))
-                            .child(Label::new(label))
+                            .child(Typography::new(label))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.mode =
                                     Mode::EditNickname(EditNicknameState::new(index, window, cx));
@@ -3104,8 +3109,10 @@ impl RemoteServerProjects {
                             .inset(true)
                             .spacing(ui::ListItemSpacing::Sparse)
                             .start_slot(Icon::new(IconName::Copy).color(Color::Muted))
-                            .child(Label::new(t!("Copy Server Address")))
-                            .end_slot(Label::new(connection_string.clone()).color(Color::Muted))
+                            .child(Typography::new(t!("Copy Server Address")))
+                            .end_slot(
+                                Typography::new(connection_string.clone()).color(Color::Muted),
+                            )
                             .show_end_slot_on_hover()
                             .on_click({
                                 let connection_string = connection_string.clone();
@@ -3172,7 +3179,7 @@ impl RemoteServerProjects {
                             .inset(true)
                             .spacing(ui::ListItemSpacing::Sparse)
                             .start_slot(Icon::new(IconName::Trash).color(Color::Error))
-                            .child(Label::new(t!("Remove Server")).color(Color::Error))
+                            .child(Typography::new(t!("Remove Server")).color(Color::Error))
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 remove_ssh_server(
                                     cx.entity(),

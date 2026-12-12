@@ -351,7 +351,7 @@ impl PickerDelegate for LspCommandSelectorDelegate {
                     mat.positions.clone(),
                 ))
                 .end_slot(
-                    Label::new(command.server_name.0.clone())
+                    Typography::new(command.server_name.0.clone())
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 ),
@@ -374,7 +374,7 @@ impl PickerDelegate for LspCommandSelectorDelegate {
                         .gap_2()
                         .justify_between()
                         .child(
-                            Label::new(t!("Arguments"))
+                            Typography::new(t!("Arguments"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
@@ -387,7 +387,7 @@ impl PickerDelegate for LspCommandSelectorDelegate {
                                     cx,
                                 ))
                                 .child(
-                                    Label::new(t!("to switch focus"))
+                                    Typography::new(t!("to switch focus"))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 ),
@@ -397,12 +397,12 @@ impl PickerDelegate for LspCommandSelectorDelegate {
                 .map(|footer| match &self.execution {
                     Execution::Idle => footer,
                     Execution::Running { .. } => footer.child(
-                        Label::new(t!("Executing command…"))
+                        Typography::new(t!("Executing command…"))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
                     Execution::Failed(error) => footer.child(
-                        Label::new(error.clone())
+                        Typography::new(error.clone())
                             .size(LabelSize::Small)
                             .color(Color::Error),
                     ),

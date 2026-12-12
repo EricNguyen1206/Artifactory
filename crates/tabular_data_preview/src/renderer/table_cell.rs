@@ -2,7 +2,7 @@
 
 use gpui::{AnyElement, ClipboardItem, ElementId, MouseButton, StatefulInteractiveElement};
 use i18n::n;
-use ui::{Color, Divider, Label, LabelSize, SharedString, Tooltip, div, prelude::*};
+use ui::{Color, Divider, LabelSize, SharedString, Tooltip, Typography, div, prelude::*};
 
 use crate::{TabularDataPreviewPane, settings::VerticalAlignment, types::DisplayCellId};
 
@@ -27,7 +27,7 @@ pub(crate) fn with_copy_on_right_click<E: StatefulInteractiveElement>(
                 .child(div().font_buffer(cx).child(text.clone()))
                 .child(Divider::horizontal())
                 .child(
-                    Label::new(i18n::translate(hint))
+                    Typography::new(i18n::translate(hint))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )

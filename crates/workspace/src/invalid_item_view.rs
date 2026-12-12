@@ -4,8 +4,8 @@ use gpui::{AnyElement, EventEmitter, FocusHandle, Focusable};
 use i18n::t;
 use ui::{
     App, Button, ButtonCommon, ButtonStyle, Clickable, Context, FluentBuilder, InteractiveElement,
-    KeyBinding, Label, LabelCommon, LabelSize, ParentElement, Render, SharedString, Styled as _,
-    Window, h_flex, v_flex,
+    KeyBinding, LabelCommon, LabelSize, ParentElement, Render, SharedString, Styled as _,
+    Typography, Window, h_flex, v_flex,
 };
 use util::paths::PathExt as _;
 use wu_actions::workspace::OpenWithSystem;
@@ -112,7 +112,7 @@ impl Render for InvalidItemView {
                         .child(
                             h_flex()
                                 .justify_center()
-                                .child(Label::new(self.error.clone()).size(LabelSize::Small)),
+                                .child(Typography::new(self.error.clone()).size(LabelSize::Small)),
                         )
                         .when(self.is_local, |contents| {
                             contents.child(

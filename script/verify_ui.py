@@ -174,8 +174,18 @@ def preview(page, url):
     page.fill("#query", "Button")
     matches = page.locator("#gallery summary b").all_text_contents()
     require("Button" in matches and len(matches) < total, "component search")
-    page.fill("#query", "ChatView")
     sources = page.eval_on_selector("#inventory", "node => JSON.parse(node.textContent)")
+    for alias, symbol in (("Label", "Typography"), ("CountBadge", "Badge"),
+                          ("Facepile", "AvatarGroup"), ("TabBar", "Tabs")):
+        expected = [f"../{path}#L{line}" for name, path, line, kind in sources
+                    if name == symbol and kind == "RenderOnce"]
+        require(len(expected) == 1, f"Missing or duplicate {symbol} source")
+        for query in (alias, symbol):
+            page.fill("#query", query)
+            links = page.locator("#gallery details a").filter(has_text=f"{symbol} · {symbol} · ui · ")
+            require(links.count() == 1 and links.first.get_attribute("href") == expected[0],
+                    f"Wrong {query} source")
+    page.fill("#query", "ChatView")
     for scope in ("native", "web"):
         page.select_option("#scope", scope)
         links = page.locator("#gallery details a")

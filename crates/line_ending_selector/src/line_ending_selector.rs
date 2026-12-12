@@ -185,7 +185,7 @@ impl PickerDelegate for LineEndingSelectorDelegate {
             .inset(true)
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(selected)
-            .child(Label::new(label));
+            .child(Typography::new(label));
 
         if &self.line_ending == line_ending {
             list_item = list_item.end_slot(Icon::new(IconName::Check).color(Color::Muted));

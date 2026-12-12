@@ -940,7 +940,7 @@ impl ConfigureMode {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(Label::new(t!("Debugger:")).color(Color::Muted))
+                    .child(Typography::new(t!("Debugger:")).color(Color::Muted))
                     .child(adapter_menu),
             )
             .child(self.program.clone())
@@ -1615,7 +1615,7 @@ impl PickerDelegate for DebugDelegate {
                         .child(highlighted_location.render(window, cx))
                         .when_some(subtitle, |this, subtitle_text| {
                             this.child(
-                                Label::new(subtitle_text)
+                                Typography::new(subtitle_text)
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )

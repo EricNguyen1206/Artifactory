@@ -8,8 +8,8 @@ use i18n::t;
 use settings::{ActivityBarPosition, Settings as _, SettingsStore};
 use std::sync::Arc;
 use ui::{
-    ButtonSize, ContextMenu, CountBadge, Icon, IconButton, IconName, IconSize, PopoverMenu,
-    Tooltip, prelude::*, right_click_menu,
+    Badge, ButtonSize, ContextMenu, Icon, IconButton, IconName, IconSize, PopoverMenu, Tooltip,
+    prelude::*, right_click_menu,
 };
 use util::ResultExt as _;
 
@@ -348,9 +348,7 @@ impl ActivityBar {
                             })
                             .on_drop(on_drop)
                             .child(button(is_menu_open))
-                            .when_some(badge_count, |this, count| {
-                                this.child(CountBadge::new(count))
-                            })
+                            .when_some(badge_count, |this, count| this.child(Badge::new(count)))
                     })
                     .into_any_element()
             }

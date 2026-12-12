@@ -159,7 +159,7 @@ fn suggest_for_worktree(
                 MessageNotification::new_from_builder(cx, move |_window, _cx| {
                     div()
                         .id("dev-container-suggest-message")
-                        .child(Label::new(message.clone()))
+                        .child(Typography::new(message.clone()))
                         .tooltip(Tooltip::text(tooltip_text.clone()))
                         .into_any_element()
                 })

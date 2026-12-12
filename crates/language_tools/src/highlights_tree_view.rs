@@ -590,9 +590,9 @@ impl HighlightsTreeView {
         h_flex()
             .gap_1()
             .child(style_preview)
-            .child(Label::new(entry.range_display.clone()).color(Color::Default))
+            .child(Typography::new(entry.range_display.clone()).color(Color::Default))
             .child(
-                Label::new(entry.category.label())
+                Typography::new(entry.category.label())
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -614,7 +614,7 @@ impl HighlightsTreeView {
             .border_b_1()
             .border_color(colors.border_variant)
             .child(
-                Label::new(label.clone())
+                Typography::new(label.clone())
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -847,24 +847,24 @@ impl Render for HighlightsTreeView {
                             if self.editor.is_some() {
                                 let has_any = !self.cached_entries.is_empty();
                                 if has_any {
-                                    this.child(Label::new(t!("All highlights are filtered out")))
+                                    this.child(Typography::new(t!("All highlights are filtered out")))
                                         .child(
-                                            Label::new(t!(
+                                            Typography::new(t!(
                                                 "Enable text, syntax, or semantic highlights in the toolbar"
                                             ))
                                             .size(LabelSize::Small),
                                         )
                                 } else {
-                                    this.child(Label::new(t!("No highlights found"))).child(
-                                        Label::new(t!(
+                                    this.child(Typography::new(t!("No highlights found"))).child(
+                                        Typography::new(t!(
                                             "The editor has no text, syntax, or semantic token highlights"
                                         ))
                                         .size(LabelSize::Small),
                                     )
                                 }
                             } else {
-                                this.child(Label::new(t!("Not attached to an editor"))).child(
-                                    Label::new(t!("Focus an editor to show highlights"))
+                                this.child(Typography::new(t!("Not attached to an editor"))).child(
+                                    Typography::new(t!("Focus an editor to show highlights"))
                                         .size(LabelSize::Small),
                                 )
                             }
@@ -962,7 +962,7 @@ impl HighlightsTreeToolbarItemView {
             )
         };
 
-        Some(ButtonLike::new("highlights header").child(Label::new(label)))
+        Some(ButtonLike::new("highlights header").child(Typography::new(label)))
     }
 
     fn render_settings_button(&self, cx: &Context<Self>) -> PopoverMenu<ContextMenu> {
@@ -1319,10 +1319,14 @@ fn render_style_preview(style: HighlightStyle, selected: bool, cx: &App) -> Div 
         parts.join(" ")
     };
 
-    preview.child(Label::new(label_text).size(LabelSize::Small).when_some(
-        display_color.filter(|_| selected),
-        |label, display_color| label.color(Color::Custom(display_color)),
-    ))
+    preview.child(
+        Typography::new(label_text)
+            .size(LabelSize::Small)
+            .when_some(
+                display_color.filter(|_| selected),
+                |label, display_color| label.color(Color::Custom(display_color)),
+            ),
+    )
 }
 
 fn format_hsla_as_hex(color: Hsla) -> String {

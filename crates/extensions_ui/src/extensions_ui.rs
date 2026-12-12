@@ -942,7 +942,7 @@ impl ExtensionsPage {
                         .color(Color::Warning),
                 )
             })
-            .child(Label::new(message))
+            .child(Typography::new(message))
     }
 
     fn refresh_feature_upsells(&mut self, cx: &mut Context<Self>) {
@@ -1001,7 +1001,7 @@ impl ExtensionsPage {
             .child(
                 Banner::new()
                     .severity(Severity::Success)
-                    .child(Label::new(label).mt_0p5())
+                    .child(Typography::new(label).mt_0p5())
                     .action_slot(docs_url_button),
             )
             .into_any_element()
@@ -1225,9 +1225,9 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
                     .py_px()
                     .justify_between()
                     .gap_2()
-                    .child(Label::new(entry.name.clone()))
+                    .child(Typography::new(entry.name.clone()))
                     .child(
-                        Label::new(format!("{} • v{}", entry.id, entry.version))
+                        Typography::new(format!("{} • v{}", entry.id, entry.version))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),

@@ -337,15 +337,15 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 | ui | * | Chip | RenderOnce | Atoms | Chip | - | shared.chip |
 | ui | * | UpdateButton | RenderOnce | Organisms | Button | - | shared.collab |
 | ui | * | ContextMenu | Render | Organisms | Menu | - | shared.context_menu |
-| ui | * | CountBadge | RenderOnce | Atoms | Badge | - | shared.badge |
+| ui | * | Badge | RenderOnce | Atoms | Badge | CountBadge | shared.badge |
 | ui | * | Table | RenderOnce | Organisms | Table | - | shared.data_table |
 | ui | * | DiffStat | RenderOnce | Organisms | Wu-specific | - | shared.diff_stat |
 | ui | * | Disclosure | RenderOnce | Molecules | Wu-specific | - | shared.disclosure |
 | ui | * | Divider | RenderOnce | Atoms | Divider | - | shared.divider |
 | ui | * | DropdownMenu | RenderOnce | Molecules | Menu | - | shared.dropdown_menu |
-| ui | * | Facepile | RenderOnce | Molecules | AvatarGroup | - | shared.avatar_group |
+| ui | * | AvatarGroup | RenderOnce | Molecules | AvatarGroup | Facepile | shared.avatar_group |
 | ui | * | GradientFade | RenderOnce | Atoms | Wu-specific | - | shared.gradient_fade |
-| ui | components/group.rs | * | Layout | Molecules | Stack | - | shared.group |
+| ui | molecules/group.rs | * | Layout | Molecules | Stack | - | shared.group |
 | ui | * | AnyIcon | RenderOnce | Atoms | Icon | - | shared.icon |
 | ui | * | Icon | RenderOnce | Atoms | Icon | - | shared.icon |
 | ui | * | IconWithIndicator | RenderOnce | Atoms | Badge | - | shared.icon |
@@ -359,7 +359,7 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 | ui | * | KeyIcon | RenderOnce | Molecules | Icon | - | shared.key |
 | ui | * | KeybindingHint | RenderOnce | Molecules | Tooltip | - | shared.keybinding_hint |
 | ui | * | HighlightedLabel | RenderOnce | Atoms | Typography | - | shared.typography |
-| ui | * | Label | RenderOnce | Atoms | Typography | - | shared.typography |
+| ui | * | Typography | RenderOnce | Atoms | Typography | Label | shared.typography |
 | ui | * | LabelLike | RenderOnce | Atoms | Typography | - | shared.typography |
 | ui | * | LoadingLabel | RenderOnce | Atoms | Wu-specific | - | shared.loading |
 | ui | * | SpinnerLabel | RenderOnce | Atoms | Wu-specific | - | shared.loading |
@@ -384,11 +384,11 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 | ui | * | ProgressBar | RenderOnce | Atoms | LinearProgress | - | shared.progress |
 | ui | * | ProjectEmptyState | RenderOnce | Organisms | Wu-specific | - | shared.project_empty_state |
 | ui | * | RightClickMenu | Element | Organisms | Menu | - | shared.right_click_menu |
-| ui | components/scrollbar.rs | * | * | Organisms | Wu-specific | - | shared.scrollbar |
-| ui | components/stack.rs | * | Layout | Molecules | Stack | - | shared.stack |
+| ui | organisms/scrollbar.rs | * | * | Organisms | Wu-specific | - | shared.scrollbar |
+| ui | molecules/stack.rs | * | Layout | Molecules | Stack | - | shared.stack |
 | ui | * | StickyItemsElement | Element | Organisms | Wu-specific | - | shared.sticky_items_element |
 | ui | * | Tab | RenderOnce | Atoms | Tab | - | shared.tab |
-| ui | * | TabBar | RenderOnce | Molecules | Tabs | - | shared.tabs |
+| ui | * | Tabs | RenderOnce | Molecules | Tabs | TabBar | shared.tabs |
 | ui | * | Checkbox | RenderOnce | Atoms | Checkbox | - | shared.checkbox |
 | ui | * | Switch | RenderOnce | Atoms | Switch | - | shared.switch |
 | ui | * | SwitchField | RenderOnce | Molecules | FormControlLabel | - | shared.switch_field |
@@ -496,6 +496,8 @@ Use [StyledTypography](../components/styles/typography.rs) with `font_ui(cx)` fo
 
 ## Component patterns
 
-Start with the [component exports](../components/components.rs). Compose existing controls and preserve their focus, keyboard and disabled behavior. Use stable element IDs for interactive rows. Follow the [icon guidelines](../crates/icons/README.md) for new glyphs.
+Import controls from [ui](../components/ui.rs) or its [prelude](../components/prelude.rs). Use `Typography::new(title)` for a text label and `Badge::new(count)` for a count. Compose overlapping elements with `AvatarGroup::new(faces)` and navigation with `Tabs::new(id)`. Search Storybook by current or former name.
+
+Browse the [atoms](../components/atoms.rs), [molecules](../components/molecules.rs) and [organisms](../components/organisms.rs). Compose existing controls and preserve their focus, keyboard and disabled behavior. Use stable element IDs for interactive rows. Follow the [icon guidelines](../crates/icons/README.md) for new glyphs.
 
 See the [action row example](design.mdx) for a concrete composition and interaction checks.

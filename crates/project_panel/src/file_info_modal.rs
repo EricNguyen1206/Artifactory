@@ -206,10 +206,10 @@ impl Render for FileInfoModal {
         let mut section = Section::new();
         match &self.state {
             State::Loading => {
-                section = section.child(Label::new(t!("Loading…")).color(Color::Muted));
+                section = section.child(Typography::new(t!("Loading…")).color(Color::Muted));
             }
             State::Failed(error) => {
-                section = section.child(Label::new(error.clone()).color(Color::Error));
+                section = section.child(Typography::new(error.clone()).color(Color::Error));
             }
             State::Loaded { .. } => {}
         }
@@ -224,9 +224,9 @@ impl Render for FileInfoModal {
                         div()
                             .w_20()
                             .flex_none()
-                            .child(Label::new(label).color(Color::Muted)),
+                            .child(Typography::new(label).color(Color::Muted)),
                     )
-                    .child(div().flex_1().min_w_0().child(Label::new(value))),
+                    .child(div().flex_1().min_w_0().child(Typography::new(value))),
             );
         }
 

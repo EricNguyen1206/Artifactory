@@ -7,7 +7,7 @@ use gpui::{
     Window, div, px,
 };
 use ui::{
-    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Label, LabelSize, ListItem,
+    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Typography, LabelSize, ListItem,
     ListItemSpacing, prelude::*,
 };
 use uuid::Uuid;
@@ -258,12 +258,12 @@ impl Render for WorkflowPanel {
                             .items_center()
                             .overflow_hidden()
                             .child(
-                                Label::new(badge)
+                                Typography::new(badge)
                                     .size(LabelSize::XSmall)
                                     .color(badge_color),
                             )
                             .child(
-                                Label::new(workflow.name.clone())
+                                Typography::new(workflow.name.clone())
                                     .size(LabelSize::Small)
                                     .single_line()
                                     .truncate(),
@@ -300,7 +300,7 @@ impl Render for WorkflowPanel {
                     .items_center()
                     .border_b_1()
                     .border_color(border_color)
-                    .child(Label::new("AI Workflows").size(LabelSize::Small))
+                    .child(Typography::new("AI Workflows").size(LabelSize::Small))
                     .child(
                         h_flex()
                             .gap_1()
@@ -361,7 +361,7 @@ impl Render for WorkflowPanel {
                         .border_b_1()
                         .border_color(border_color)
                         .child(
-                            Label::new(message)
+                            Typography::new(message)
                                 .size(LabelSize::XSmall)
                                 .color(if is_error { Color::Error } else { Color::Muted }),
                         ),
@@ -375,7 +375,7 @@ impl Render for WorkflowPanel {
                     .overflow_y_scroll()
                     .when(workflow_items.is_empty(), |element| {
                         element.p_3().child(
-                            Label::new("Create a workflow from a template above to visualize AGENTS.md, Skills, Harness steps, and Loops.")
+                            Typography::new("Create a workflow from a template above to visualize AGENTS.md, Skills, Harness steps, and Loops.")
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
@@ -390,7 +390,7 @@ impl Render for WorkflowPanel {
                         .border_t_1()
                         .border_color(border_color)
                         .child(
-                            Label::new("Detected Context / Skills")
+                            Typography::new("Detected Context / Skills")
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         )
@@ -399,7 +399,7 @@ impl Render for WorkflowPanel {
                                 .iter()
                                 .take(6)
                                 .map(|path| {
-                                    Label::new(path.clone())
+                                    Typography::new(path.clone())
                                         .size(LabelSize::XSmall)
                                         .color(Color::Accent)
                                         .single_line()

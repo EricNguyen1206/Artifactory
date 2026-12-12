@@ -1,11 +1,11 @@
 # Workflow action row
 
-Show the workflow name, a short status and a single primary action. Use the existing [button](../components/components/button/button.rs) and [label](../components/components/label.rs) implementations.
+Show the workflow name, a short status and a single primary action. Use the existing [button](../components/atoms/button/button.rs) and [typography](../components/atoms/typography/typography.rs) implementations.
 
 ```rust
 h_flex()
     .justify_between()
-    .child(Label::new("Review changes"))
+    .child(Typography::new("Review changes"))
     .child(Button::new("run-workflow", "Run"))
 ```
 

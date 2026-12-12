@@ -20,8 +20,7 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
-    right_click_menu,
+    Badge, ContextMenu, Divider, DividerColor, IconButton, Tooltip, prelude::*, right_click_menu,
 };
 use util::ResultExt as _;
 
@@ -1557,7 +1556,7 @@ impl Render for PanelButtons {
                                     .clone()
                                     .filter(|_| !is_active_button)
                                     .and_then(|label| label.parse::<usize>().ok()),
-                                |this, count| this.child(CountBadge::new(count)),
+                                |this, count| this.child(Badge::new(count)),
                             )
                         }),
                 )

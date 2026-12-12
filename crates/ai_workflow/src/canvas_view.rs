@@ -11,7 +11,7 @@ use gpui::{
 use gpui_tokio::Tokio;
 use tokio::sync::watch;
 use ui::{
-    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Label, LabelSize, prelude::*,
+    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Typography, LabelSize, prelude::*,
 };
 use workspace::item::{Item, ItemEvent};
 
@@ -566,7 +566,7 @@ impl WorkflowView {
                     .items_center()
                     .min_w_0()
                     .child(
-                        Label::new(self.workflow.name.clone())
+                        Typography::new(self.workflow.name.clone())
                             .size(LabelSize::Small)
                             .single_line()
                             .truncate(),
@@ -584,7 +584,7 @@ impl WorkflowView {
                                 cx.theme().colors().border_focused
                             })
                             .child(
-                                Label::new(topology_badge)
+                                Typography::new(topology_badge)
                                     .size(LabelSize::XSmall)
                                     .color(topology_color),
                             ),
@@ -874,7 +874,7 @@ impl WorkflowView {
                             border_color
                         })
                         .child(
-                            Label::new(label_text)
+                            Typography::new(label_text)
                                 .size(LabelSize::XSmall)
                                 .color(if is_back_edge {
                                     Color::Warning
@@ -945,26 +945,26 @@ impl WorkflowView {
                                             .rounded_sm()
                                             .bg(element_bg)
                                             .child(
-                                                Label::new(node.kind.short_badge())
+                                                Typography::new(node.kind.short_badge())
                                                     .size(LabelSize::XSmall)
                                                     .color(kind_badge_color(&node.kind)),
                                             ),
                                     )
                                     .child(
-                                        Label::new(node.label.clone())
+                                        Typography::new(node.label.clone())
                                             .size(LabelSize::Small)
                                             .single_line()
                                             .truncate(),
                                     ),
                             )
                             .child(
-                                Label::new(status_label)
+                                Typography::new(status_label)
                                     .size(LabelSize::XSmall)
                                     .color(status_color),
                             ),
                     )
                     .child(
-                        Label::new(preview)
+                        Typography::new(preview)
                             .size(LabelSize::XSmall)
                             .color(Color::Muted)
                             .single_line()
@@ -1109,9 +1109,9 @@ impl WorkflowView {
                     .child(
                         v_flex()
                             .gap_0p5()
-                            .child(Label::new("Node Inspector").size(LabelSize::Small))
+                            .child(Typography::new("Node Inspector").size(LabelSize::Small))
                             .child(
-                                Label::new(format!(
+                                Typography::new(format!(
                                     "{} • id: {}",
                                     node.kind.display_type(),
                                     node.id
@@ -1142,7 +1142,7 @@ impl WorkflowView {
                         v_flex()
                             .gap_1()
                             .child(
-                                Label::new("Label")
+                                Typography::new("Label")
                                     .size(LabelSize::XSmall)
                                     .color(Color::Muted),
                             )
@@ -1162,7 +1162,7 @@ impl WorkflowView {
                             v_flex()
                                 .gap_1()
                                 .child(
-                                    Label::new(field_label)
+                                    Typography::new(field_label)
                                         .size(LabelSize::XSmall)
                                         .color(Color::Muted),
                                 )
@@ -1182,7 +1182,7 @@ impl WorkflowView {
                         v_flex()
                             .gap_1()
                             .child(
-                                Label::new(primary_label)
+                                Typography::new(primary_label)
                                     .size(LabelSize::XSmall)
                                     .color(Color::Muted),
                             )
@@ -1203,7 +1203,7 @@ impl WorkflowView {
                             v_flex()
                                 .gap_1()
                                 .child(
-                                    Label::new("Harness")
+                                    Typography::new("Harness")
                                         .size(LabelSize::XSmall)
                                         .color(Color::Muted),
                                 )
@@ -1244,7 +1244,7 @@ impl WorkflowView {
                                     v_flex()
                                         .gap_1()
                                         .child(
-                                            Label::new("Condition Operator")
+                                            Typography::new("Condition Operator")
                                                 .size(LabelSize::XSmall)
                                                 .color(Color::Muted),
                                         )
@@ -1286,7 +1286,7 @@ impl WorkflowView {
                                         .justify_between()
                                         .items_center()
                                         .child(
-                                            Label::new(format!(
+                                            Typography::new(format!(
                                                 "Max Iterations: {max_iterations}"
                                             ))
                                             .size(LabelSize::XSmall)
@@ -1324,7 +1324,7 @@ impl WorkflowView {
                         .w_full()
                         .gap_1()
                         .child(
-                            Label::new("Outgoing Edges")
+                            Typography::new("Outgoing Edges")
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         )
@@ -1342,7 +1342,7 @@ impl WorkflowView {
                                 .border_1()
                                 .border_color(border_color)
                                 .child(
-                                    Label::new(format!("-> {}", edge.to))
+                                    Typography::new(format!("-> {}", edge.to))
                                         .size(LabelSize::XSmall),
                                 )
                                 .child(
@@ -1384,12 +1384,12 @@ impl WorkflowView {
                     .w_full()
                     .gap_2()
                     .child(
-                        Label::new("Live Context & Output Trace")
+                        Typography::new("Live Context & Output Trace")
                             .size(LabelSize::Small),
                     )
                     .when(iterations.is_empty(), |element| {
                         element.child(
-                            Label::new("No runs recorded for this node yet. Press Run to execute.")
+                            Typography::new("No runs recorded for this node yet. Press Run to execute.")
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         )
@@ -1426,7 +1426,7 @@ impl WorkflowView {
             .border_1()
             .border_color(border_color)
             .child(
-                Label::new(header)
+                Typography::new(header)
                     .size(LabelSize::XSmall)
                     .color(status_color),
             )
@@ -1435,7 +1435,7 @@ impl WorkflowView {
                     .w_full()
                     .gap_1()
                     .child(
-                        Label::new("Input Context (AGENTS.md + Upstream)")
+                        Typography::new("Input Context (AGENTS.md + Upstream)")
                             .size(LabelSize::XSmall)
                             .color(Color::Accent),
                     )
@@ -1451,7 +1451,7 @@ impl WorkflowView {
                             .border_1()
                             .border_color(border_color)
                             .child(
-                                Label::new(if record.effective_context.is_empty() {
+                                Typography::new(if record.effective_context.is_empty() {
                                     "(empty)".to_string()
                                 } else {
                                     record.effective_context.clone()
@@ -1466,12 +1466,12 @@ impl WorkflowView {
                         .w_full()
                         .gap_1()
                         .child(
-                            Label::new("Tool Calls")
+                            Typography::new("Tool Calls")
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         )
                         .children(record.tool_calls.iter().map(|tool_call| {
-                            Label::new(format!("• {tool_call}"))
+                            Typography::new(format!("• {tool_call}"))
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted)
                         })),
@@ -1482,7 +1482,7 @@ impl WorkflowView {
                     .w_full()
                     .gap_1()
                     .child(
-                        Label::new("Output")
+                        Typography::new("Output")
                             .size(LabelSize::XSmall)
                             .color(Color::Success),
                     )
@@ -1496,7 +1496,7 @@ impl WorkflowView {
                                 .border_1()
                                 .border_color(cx.theme().status().error_border)
                                 .child(
-                                    Label::new(error_text)
+                                    Typography::new(error_text)
                                         .size(LabelSize::XSmall)
                                         .color(Color::Error),
                                 ),
@@ -1514,7 +1514,7 @@ impl WorkflowView {
                             .border_1()
                             .border_color(border_color)
                             .child(
-                                Label::new(if record.output.is_empty() {
+                                Typography::new(if record.output.is_empty() {
                                     "(no output yet)".to_string()
                                 } else {
                                     record.output.clone()
@@ -1537,9 +1537,9 @@ impl WorkflowView {
         v_flex()
             .w_full()
             .gap_2()
-            .child(Label::new("Workflow Summary").size(LabelSize::Small))
+            .child(Typography::new("Workflow Summary").size(LabelSize::Small))
             .child(
-                Label::new(format!(
+                Typography::new(format!(
                     "Topology: {} • {} node(s), {} edge(s)",
                     analysis.kind.badge(),
                     self.workflow.nodes.len(),
@@ -1585,16 +1585,16 @@ impl WorkflowView {
                         h_flex()
                             .w_full()
                             .justify_between()
-                            .child(Label::new(node.label.clone()).size(LabelSize::Small))
+                            .child(Typography::new(node.label.clone()).size(LabelSize::Small))
                             .child(
-                                Label::new(status_text)
+                                Typography::new(status_text)
                                     .size(LabelSize::XSmall)
                                     .color(status_color),
                             ),
                     )
                     .when(!latest_output.is_empty(), |element| {
                         element.child(
-                            Label::new(latest_output)
+                            Typography::new(latest_output)
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted)
                                 .single_line()
@@ -1661,7 +1661,7 @@ impl Render for WorkflowView {
                             .border_b_1()
                             .border_color(border_color)
                             .child(
-                                Label::new(message)
+                                Typography::new(message)
                                     .size(LabelSize::XSmall)
                                     .color(if is_error {
                                         Color::Error

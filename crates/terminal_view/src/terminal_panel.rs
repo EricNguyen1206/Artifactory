@@ -1423,16 +1423,16 @@ impl Render for FailedToSpawnTerminal {
                     .items_center()
                     .justify_center()
                     .text_center()
-                    .child(Label::new(t!("Failed to spawn terminal")))
+                    .child(Typography::new(t!("Failed to spawn terminal")))
                     .child(
-                        Label::new(self.error.to_string())
+                        Typography::new(self.error.to_string())
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .mb_4(),
                     )
                     .child(SplitButton::new(
                         ButtonLike::new("open-settings-ui")
-                            .child(Label::new(t!("Edit Settings")).size(LabelSize::Small))
+                            .child(Typography::new(t!("Edit Settings")).size(LabelSize::Small))
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(wu_actions::OpenSettings.boxed_clone(), cx);
                             }),
@@ -1485,7 +1485,7 @@ impl Render for TerminalPanel {
                         .size(IconSize::Small)
                         .with_rotate_animation(2),
                 )
-                .child(Label::new(label).color(Color::Muted))
+                .child(Typography::new(label).color(Color::Muted))
         });
         self.workspace
             .update(cx, |workspace, cx| {

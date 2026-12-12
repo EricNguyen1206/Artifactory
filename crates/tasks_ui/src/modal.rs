@@ -530,7 +530,7 @@ impl PickerDelegate for TasksModalDelegate {
                 .end_slot::<AnyElement>(
                     h_flex()
                         .gap_1()
-                        .child(Label::new(truncate_and_trailoff(
+                        .child(Typography::new(truncate_and_trailoff(
                             &template
                                 .tags
                                 .iter()

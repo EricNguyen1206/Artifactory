@@ -325,9 +325,13 @@ impl PickerDelegate for ProjectSymbolsDelegate {
                         )
                         .child(
                             h_flex()
-                                .child(Label::new(path).size(LabelSize::Small).color(Color::Muted))
                                 .child(
-                                    Label::new(format!(":{}", line_number))
+                                    Typography::new(path)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                )
+                                .child(
+                                    Typography::new(format!(":{}", line_number))
                                         .size(LabelSize::Small)
                                         .color(Color::Placeholder),
                                 ),

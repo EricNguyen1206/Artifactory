@@ -49,8 +49,8 @@ impl Render for BasedPyrightBanner {
                         .child(
                             v_flex()
                                 .gap_0p5()
-                                .child(Label::new(t!("Basedpyright is now the only default language server for Python")).mt_0p5())
-                                .child(Label::new(t!("We have disabled PyRight and pylsp by default. They can be re-enabled in your settings.")).size(LabelSize::Small).color(Color::Muted))
+                                .child(Typography::new(t!("Basedpyright is now the only default language server for Python")).mt_0p5())
+                                .child(Typography::new(t!("We have disabled PyRight and pylsp by default. They can be re-enabled in your settings.")).size(LabelSize::Small).color(Color::Muted))
                         )
                         .action_slot(
                             h_flex()

@@ -847,7 +847,7 @@ impl Render for ActivityIndicator {
                                                         .color(Color::Muted)
                                                         .size(IconSize::Small),
                                                 )
-                                                .child(Label::new(title.clone()))
+                                                .child(Typography::new(title.clone()))
                                                 .into_any_element()
                                         },
                                         move |_, cx| {

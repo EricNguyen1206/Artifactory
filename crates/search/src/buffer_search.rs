@@ -333,7 +333,7 @@ impl Render for BufferSearchBar {
                     ))
                     .when(!narrow_mode, |this| {
                         this.child(div().ml_2().min_w(rems_from_px(40_f32)).child(
-                            Label::new(match_text).size(LabelSize::Small).color(
+                            Typography::new(match_text).size(LabelSize::Small).color(
                                 if self.active_match_index.is_some() {
                                     Color::Default
                                 } else {
@@ -422,7 +422,7 @@ impl Render for BufferSearchBar {
         }
 
         let query_error_line = self.query_error.as_ref().map(|error| {
-            Label::new(error)
+            Typography::new(error)
                 .size(LabelSize::Small)
                 .color(Color::Error)
                 .mt_neg_1()

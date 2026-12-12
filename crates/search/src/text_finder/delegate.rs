@@ -1203,10 +1203,10 @@ impl Delegate {
                                 .child(
                                     h_flex()
                                         .gap_1()
-                                        .child(Label::new(file_name).size(LabelSize::Small))
+                                        .child(Typography::new(file_name).size(LabelSize::Small))
                                         .when(!directory.is_empty(), |this| {
                                             this.child(
-                                                Label::new(directory)
+                                                Typography::new(directory)
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted)
                                                     .truncate_start(),
@@ -1239,11 +1239,10 @@ impl Delegate {
                                         ))
                                         .justify_end()
                                         .child(
-                                            Label::new(search_match.line_number.to_string()).color(
-                                                Color::Custom(
+                                            Typography::new(search_match.line_number.to_string())
+                                                .color(Color::Custom(
                                                     cx.theme().colors().text_muted.opacity(0.5),
-                                                ),
-                                            ),
+                                                )),
                                         ),
                                 )
                                 .child(

@@ -300,7 +300,7 @@ impl Item for SubView {
         _: &Window,
         cx: &App,
     ) -> AnyElement {
-        let label = Label::new(self.kind.to_shared_string())
+        let label = Typography::new(self.kind.to_shared_string())
             .size(ui::LabelSize::Small)
             .color(params.text_color())
             .line_height_style(ui::LineHeightStyle::UiLabel);
@@ -432,7 +432,7 @@ impl Render for DraggedTabPreview {
             .border_1()
             .border_color(colors.border)
             .bg(colors.elevated_surface_background)
-            .child(Label::new(self.label.clone()).size(LabelSize::Small))
+            .child(Typography::new(self.label.clone()).size(LabelSize::Small))
     }
 }
 

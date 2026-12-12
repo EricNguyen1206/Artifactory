@@ -62,7 +62,7 @@ pub(crate) fn commit_tag_chips(tag_names: &[SharedString]) -> Option<impl IntoEl
                                 .gap_1()
                                 .children(itertools::Itertools::intersperse_with(
                                     hidden_tags.iter().map(|tag_name| {
-                                        Label::new(tag_name.clone())
+                                        Typography::new(tag_name.clone())
                                             .size(LabelSize::Small)
                                             .buffer_font(cx)
                                             .into_any_element()
@@ -521,7 +521,7 @@ pub(crate) fn shallow_boundary_notice(
                     )
                     .child(
                         div().flex_1().min_w_0().child(
-                            Label::new(t!(
+                            Typography::new(t!(
                                 "Shallow clone boundary: earlier history is missing, so these lines may come from an older commit."
                             ))
                             .size(LabelSize::Small)

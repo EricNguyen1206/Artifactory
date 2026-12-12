@@ -358,7 +358,7 @@ impl PickerDelegate for ScopeSelectorDelegate {
                         .child(HighlightedLabel::new(name_label, mat.positions.clone()))
                         .when_some(file_label, |item, path_label| {
                             item.child(
-                                Label::new(path_label)
+                                Typography::new(path_label)
                                     .color(Color::Muted)
                                     .size(LabelSize::Small),
                             )

@@ -2,8 +2,8 @@ use editor::Editor;
 use gpui::{AppContext as _, DismissEvent, Entity, EventEmitter, Focusable, ReadGlobal, Styled};
 use i18n::t;
 use ui::{
-    ActiveTheme, App, Color, Context, FluentBuilder, InteractiveElement, IntoElement, Label,
-    LabelCommon, LabelSize, ParentElement, Render, SharedString, StyledExt, Window, div, h_flex,
+    ActiveTheme, App, Color, Context, FluentBuilder, InteractiveElement, IntoElement, LabelCommon,
+    LabelSize, ParentElement, Render, SharedString, StyledExt, Typography, Window, div, h_flex,
     v_flex,
 };
 use workspace::ModalView;
@@ -103,11 +103,15 @@ impl Render for OpenUrlModal {
                     .p_2()
                     .gap_1()
                     .when_some(self.last_error.clone(), |this, error| {
-                        this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                        this.child(
+                            Typography::new(error)
+                                .size(LabelSize::Small)
+                                .color(Color::Error),
+                        )
                     })
                     .when(self.last_error.is_none(), |this| {
                         this.child(
-                            Label::new(t!("Paste a URL to open."))
+                            Typography::new(t!("Paste a URL to open."))
                                 .color(Color::Muted)
                                 .size(LabelSize::Small),
                         )

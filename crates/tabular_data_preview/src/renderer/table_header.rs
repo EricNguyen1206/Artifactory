@@ -15,8 +15,9 @@ use gpui::{
 use i18n::{n, t};
 use picker::{Picker, PickerDelegate};
 use ui::{
-    Color, GradientFade, HighlightedLabel, Icon, IconButton, IconName, IconSize, Label, LabelSize,
-    ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*, utils::replace_control_characters,
+    Color, GradientFade, HighlightedLabel, Icon, IconButton, IconName, IconSize, LabelSize,
+    ListItem, ListItemSpacing, PopoverMenu, Tooltip, Typography, prelude::*,
+    utils::replace_control_characters,
 };
 
 use crate::{
@@ -424,7 +425,7 @@ impl PickerDelegate for ColumnFilterDelegate {
                     .border_t_1()
                     .border_color(cx.theme().colors().border_variant)
                     .child(
-                        Label::new(label.clone())
+                        Typography::new(label.clone())
                             .size(LabelSize::XSmall)
                             .color(Color::Muted),
                     )
@@ -475,7 +476,11 @@ impl PickerDelegate for ColumnFilterDelegate {
                                 )),
                         )
                         .child(label.color(color))
-                        .end_slot(Label::new(count_text).size(LabelSize::Small).color(color))
+                        .end_slot(
+                            Typography::new(count_text)
+                                .size(LabelSize::Small)
+                                .color(color),
+                        )
                         .tooltip(Tooltip::text(value_text))
                         .into_any_element(),
                 )
@@ -515,7 +520,7 @@ impl PickerDelegate for ColumnFilterDelegate {
                 .justify_between()
                 .items_center()
                 .child(
-                    Label::new(t!(
+                    Typography::new(t!(
                         "{selected_rows} / {total_rows} rows selected",
                         selected_rows = selected_rows,
                         total_rows = total_rows
@@ -528,7 +533,7 @@ impl PickerDelegate for ColumnFilterDelegate {
                         .id("table-filter-clear-all")
                         .cursor_pointer()
                         .child(
-                            Label::new(t!("Clear all"))
+                            Typography::new(t!("Clear all"))
                                 .size(LabelSize::Small)
                                 .color(Color::Accent),
                         )

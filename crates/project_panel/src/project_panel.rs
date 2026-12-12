@@ -6435,7 +6435,7 @@ impl ProjectPanel {
                     .selectable(false)
                     .child(
                         h_flex().h_6().child(
-                            Label::new(t!("Empty"))
+                            Typography::new(t!("Empty"))
                                 .single_line()
                                 .italic()
                                 .color(Color::Placeholder),
@@ -7026,7 +7026,7 @@ impl ProjectPanel {
                                     .when_some(diagnostic_count, |this, count| {
                                         this.when(count.error_count > 0, |this| {
                                             this.child(
-                                                Label::new(count.capped_error_count())
+                                                Typography::new(count.capped_error_count())
                                                     .size(LabelSize::Small)
                                                     .color(Color::Error),
                                             )
@@ -7035,7 +7035,7 @@ impl ProjectPanel {
                                             count.warning_count > 0,
                                             |this| {
                                                 this.child(
-                                                    Label::new(count.capped_warning_count())
+                                                    Typography::new(count.capped_warning_count())
                                                         .size(LabelSize::Small)
                                                         .color(Color::Warning),
                                                 )
@@ -7048,7 +7048,7 @@ impl ProjectPanel {
                                                 .color(Color::Custom(color.color(cx).opacity(0.5)))
                                                 .into_any_element()
                                         } else {
-                                            Label::new(label)
+                                            Typography::new(label)
                                                 .size(LabelSize::Small)
                                                 .color(color)
                                                 .into_any_element()
@@ -7169,7 +7169,7 @@ impl ProjectPanel {
                                 }
 
                                 None => this.child(
-                                    Label::new(file_name)
+                                    Typography::new(file_name)
                                         .single_line()
                                         .color(filename_text_color)
                                         .when(
@@ -7216,7 +7216,7 @@ impl ProjectPanel {
                         .border_color(color)
                         .bg(cx.theme().colors().background)
                         .child(
-                            Label::new(message)
+                            Typography::new(message)
                                 .color(Color::from(color))
                                 .size(LabelSize::Small),
                         ),
@@ -7351,7 +7351,7 @@ impl ProjectPanel {
                         )
                         .debug_selector(|| format!("project_panel_path_component_{component}"))
                         .child(
-                            Label::new(component)
+                            Typography::new(component)
                                 .single_line()
                                 .color(filename_text_color)
                                 .when(bold_folder_labels && !is_file, |this| {
@@ -7449,7 +7449,7 @@ impl ProjectPanel {
                 })
             })
             .child(
-                Label::new(delimiter.clone())
+                Typography::new(delimiter.clone())
                     .single_line()
                     .color(filename_text_color),
             )
@@ -8592,7 +8592,7 @@ impl Render for DraggedProjectEntryView {
                     .bg(cx.theme().colors().background)
                     .map(|this| {
                         if self.selections.len() > 1 && self.selections.contains(&self.selection) {
-                            this.child(Label::new(t!(
+                            this.child(Typography::new(t!(
                                 "{count} entries",
                                 count = self.selections.len()
                             )))
@@ -8607,7 +8607,7 @@ impl Render for DraggedProjectEntryView {
                                         this.child(Icon::from_path(icon))
                                     }),
                             )
-                            .child(Label::new(self.filename.clone()))
+                            .child(Typography::new(self.filename.clone()))
                         }
                     }),
             )

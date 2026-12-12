@@ -262,22 +262,21 @@ impl PickerDelegate for RepositorySelectorDelegate {
             .as_ref()
             .is_some_and(|active| active == repo_info);
 
-        let mut item = ListItem::new(ix)
-            .inset(true)
-            .spacing(ListItemSpacing::Sparse)
-            .toggle_state(selected)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(Label::new(display_name))
-                    .when(is_active, |this| {
+        let mut item =
+            ListItem::new(ix)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .child(h_flex().gap_1().child(Typography::new(display_name)).when(
+                    is_active,
+                    |this| {
                         this.child(
                             Icon::new(IconName::Check)
                                 .size(IconSize::Small)
                                 .color(Color::Accent),
                         )
-                    }),
-            );
+                    },
+                ));
 
         if summary.count > 0 {
             let status = if summary.conflict > 0 {

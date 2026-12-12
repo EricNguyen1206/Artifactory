@@ -253,7 +253,7 @@ impl Render for WorktreeFetchFailedToast {
                     .size(IconSize::Small)
                     .color(Color::Error),
             )
-            .child(Label::new(t!(
+            .child(Typography::new(t!(
                 "git fetch failed for {branch}",
                 branch = self.remote_branch_name
             )))

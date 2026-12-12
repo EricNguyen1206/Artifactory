@@ -937,14 +937,14 @@ impl Render for RefPickerModal {
                 .overflow_x_hidden()
                 .child(
                     div().max_w_96().child(
-                        Label::new(author_and_subject)
+                        Typography::new(author_and_subject)
                             .size(LabelSize::Small)
                             .truncate()
                             .color(Color::Muted),
                     ),
                 )
                 .child(
-                    Label::new(formatted_time)
+                    Typography::new(formatted_time)
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -1390,7 +1390,7 @@ mod remote_button {
                 .overflow_hidden()
                 .px_0p5()
                 .child(
-                    Label::new(count.to_string())
+                    Typography::new(count.to_string())
                         .size(LabelSize::XSmall)
                         .line_height_style(LineHeightStyle::UiLabel),
                 )
@@ -1432,7 +1432,7 @@ mod remote_button {
                 })
             })
             .child(
-                Label::new(left_label)
+                Typography::new(left_label)
                     .size(LabelSize::Small)
                     .when(is_in_progress, |this| this.color(Color::Disabled))
                     .mr_0p5(),
@@ -1615,7 +1615,7 @@ impl Render for GitCloneModal {
                     .rounded_b_sm()
                     .bg(cx.theme().colors().editor_background)
                     .child(
-                        Label::new(t!("Clone a repository from GitHub or other sources."))
+                        Typography::new(t!("Clone a repository from GitHub or other sources."))
                             .color(Color::Muted)
                             .size(LabelSize::Small),
                     )

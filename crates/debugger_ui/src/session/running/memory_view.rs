@@ -710,7 +710,7 @@ fn render_single_memory_view_line(
         .child(
             div()
                 .child(
-                    Label::new(format!("{:016X}", base_address))
+                    Typography::new(format!("{:016X}", base_address))
                         .buffer_font(cx)
                         .size(ui::LabelSize::Small)
                         .color(Color::Muted),
@@ -758,7 +758,7 @@ fn render_single_memory_view_line(
                             })
                         })
                         .child(
-                            Label::new(
+                            Typography::new(
                                 cell.0
                                     .map(|val| HEX_BYTES_MEMOIZED[val as usize].clone())
                                     .unwrap_or_else(|| UNKNOWN_BYTE.clone()),
@@ -836,7 +836,7 @@ fn render_single_memory_view_line(
                             })
                         })
                         .child(
-                            Label::new(format!("{as_visible}"))
+                            Typography::new(format!("{as_visible}"))
                                 .buffer_font(cx)
                                 .when(cell.0.is_none(), |this| this.color(Color::Muted))
                                 .size(ui::LabelSize::Small),

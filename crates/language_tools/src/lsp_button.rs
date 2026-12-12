@@ -250,12 +250,12 @@ impl LanguageServerState {
                                         .size(IconSize::XSmall),
                                 )
                                 .child(
-                                    Label::new(t!("Project is in Restricted Mode"))
+                                    Typography::new(t!("Project is in Restricted Mode"))
                                         .size(LabelSize::Small),
                                 ),
                         )
                         .child(
-                            Label::new(t!(
+                            Typography::new(t!(
                                 "Language Servers can't run until you trust this project."
                             ))
                             .size(LabelSize::Small)
@@ -646,7 +646,7 @@ impl LanguageServerState {
                                                     .size(IconSize::Small),
                                             )
                                             .child(
-                                                Label::new(i18n::translate(status_label))
+                                                Typography::new(i18n::translate(status_label))
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted),
                                             )
@@ -657,7 +657,7 @@ impl LanguageServerState {
                                                         .size(IconSize::XSmall),
                                                 )
                                                 .child(
-                                                    Label::new(version)
+                                                    Typography::new(version)
                                                         .size(LabelSize::Small)
                                                         .color(Color::Muted),
                                                 )
@@ -669,7 +669,7 @@ impl LanguageServerState {
                                                         .size(IconSize::XSmall),
                                                 )
                                                 .child(
-                                                    Label::new(memory)
+                                                    Typography::new(memory)
                                                         .size(LabelSize::Small)
                                                         .color(Color::Muted),
                                                 )
@@ -677,7 +677,7 @@ impl LanguageServerState {
                                     )
                                     .when_some(server_message.clone(), |container, message| {
                                         container.child(
-                                            Label::new(message)
+                                            Typography::new(message)
                                                 .color(Color::Muted)
                                                 .size(LabelSize::Small),
                                         )

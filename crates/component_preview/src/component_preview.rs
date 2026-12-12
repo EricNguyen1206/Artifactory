@@ -392,12 +392,12 @@ impl ComponentPreview {
                             Vec::new()
                         };
                         if valid_positions.is_empty() {
-                            Label::new(name).into_any_element()
+                            Typography::new(name).into_any_element()
                         } else {
                             HighlightedLabel::new(name, valid_positions).into_any_element()
                         }
                     } else {
-                        Label::new(name).into_any_element()
+                        Typography::new(name).into_any_element()
                     })
                     .selectable(true)
                     .toggle_state(selected)
@@ -415,7 +415,7 @@ impl ComponentPreview {
                 let selected = self.active_page == PreviewPage::AllComponents;
 
                 ListItem::new(ix)
-                    .child(Label::new("All Components"))
+                    .child(Typography::new("All Components"))
                     .selectable(true)
                     .toggle_state(selected)
                     .inset(true)
@@ -919,7 +919,7 @@ impl ComponentPreviewPage {
                             .rounded_sm()
                             .bg(color.color(cx).alpha(0.12))
                             .child(
-                                Label::new(status.to_string())
+                                Typography::new(status.to_string())
                                     .size(LabelSize::Small)
                                     .color(color),
                             ),
@@ -945,7 +945,7 @@ impl ComponentPreviewPage {
                 v_flex()
                     .gap_1()
                     .child(
-                        Label::new(self.component.scope().to_string())
+                        Typography::new(self.component.scope().to_string())
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
@@ -959,7 +959,7 @@ impl ComponentPreviewPage {
                             .children(self.render_component_status(cx)),
                     ),
             )
-            .child(Label::new(self.component.description()).size(LabelSize::Small))
+            .child(Typography::new(self.component.description()).size(LabelSize::Small))
     }
 
     fn render_preview(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {

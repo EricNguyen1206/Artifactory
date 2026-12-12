@@ -178,7 +178,7 @@ impl PickerDelegate for IconThemePickerDelegate {
                 .inset(true)
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
-                .child(Label::new(theme_match.string.clone()))
+                .child(Typography::new(theme_match.string.clone()))
                 .into_any_element(),
         )
     }

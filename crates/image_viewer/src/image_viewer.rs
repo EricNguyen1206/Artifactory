@@ -996,7 +996,7 @@ impl Render for ImageViewToolbarControls {
                 h_flex()
                     .px_1()
                     .cursor_pointer()
-                    .child(Label::new(zoom_percentage).size(LabelSize::Small))
+                    .child(Typography::new(zoom_percentage).size(LabelSize::Small))
                     .id("zoom-label")
                     .tooltip(|_window, cx| {
                         Tooltip::with_meta(

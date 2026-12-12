@@ -9,7 +9,7 @@ use gpui::{
 use i18n::t;
 use std::time::Duration;
 use theme::ActiveTheme as _;
-use ui::{Icon, IconButton, IconName, IconSize, Label, LabelSize, Tooltip, prelude::*};
+use ui::{Icon, IconButton, IconName, IconSize, LabelSize, Tooltip, Typography, prelude::*};
 use util::ResultExt as _;
 use workspace::DraggedSelection;
 
@@ -277,13 +277,13 @@ impl ChatView {
                     .flex_1()
                     .gap(px(6.))
                     .child(
-                        Label::new(title)
+                        Typography::new(title)
                             .size(LabelSize::Small)
                             .single_line()
                             .truncate(),
                     )
                     .children(folder.map(|folder| {
-                        Label::new(folder)
+                        Typography::new(folder)
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .single_line()

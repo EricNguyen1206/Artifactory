@@ -288,7 +288,7 @@ impl Render for Onboarding {
                                                             .size(HeadlineSize::Small),
                                                     )
                                                     .child(
-                                                        Label::new(t!("The editor that doesn't get in your way"))
+                                                        Typography::new(t!("The editor that doesn't get in your way"))
                                                             .color(Color::Muted)
                                                             .size(LabelSize::Small)
                                                             .italic(),

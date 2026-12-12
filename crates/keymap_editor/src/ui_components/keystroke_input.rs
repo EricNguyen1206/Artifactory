@@ -4,8 +4,8 @@ use gpui::{
 };
 use i18n::t;
 use ui::{
-    ActiveTheme as _, Color, IconButton, IconButtonShape, IconName, IconSize, Label, LabelSize,
-    ParentElement as _, Render, Styled as _, Tooltip, Window, prelude::*,
+    ActiveTheme as _, Color, IconButton, IconButtonShape, IconName, IconSize, LabelSize,
+    ParentElement as _, Render, Styled as _, Tooltip, Typography, Window, prelude::*,
 };
 
 actions!(
@@ -502,7 +502,7 @@ impl Render for KeystrokeInput {
             .rounded_sm()
             .child(recording_pulse(Color::Error))
             .child(
-                Label::new(t!("REC"))
+                Typography::new(t!("REC"))
                     .size(LabelSize::XSmall)
                     .weight(FontWeight::SEMIBOLD)
                     .color(Color::Error),
@@ -520,7 +520,7 @@ impl Render for KeystrokeInput {
             .rounded_sm()
             .child(recording_pulse(Color::Accent))
             .child(
-                Label::new(t!("SEARCH"))
+                Typography::new(t!("SEARCH"))
                     .size(LabelSize::XSmall)
                     .weight(FontWeight::SEMIBOLD)
                     .color(Color::Accent),

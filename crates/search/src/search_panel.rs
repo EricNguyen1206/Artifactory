@@ -29,7 +29,7 @@ use project::{Project, ProjectPath, search::SearchQuery};
 use settings::{DockSide, IntoGpui, RegisterSetting, Settings, SettingsStore};
 use std::{ops::Range, sync::Arc, time::Duration};
 use text::{Bias, ToPoint as _};
-use ui::{Icon, IconButton, IconButtonShape, IconName, Label, ListItem, Tooltip, prelude::*};
+use ui::{Icon, IconButton, IconButtonShape, IconName, ListItem, Tooltip, Typography, prelude::*};
 use util::paths::{PathMatcher, PathStyle};
 use workspace::{
     DeploySearch, HideStatusItem, Workspace,
@@ -1083,7 +1083,7 @@ impl SearchPanel {
             )
             .into_any_element();
         let filter_label = |text: SharedString| {
-            Label::new(text)
+            Typography::new(text)
                 .size(LabelSize::XSmall)
                 .color(Color::Muted)
                 .mt_1()
@@ -1137,7 +1137,7 @@ impl SearchPanel {
             })
             .when_some(self.error.clone(), |this, error| {
                 this.child(
-                    Label::new(error)
+                    Typography::new(error)
                         .size(LabelSize::Small)
                         .color(Color::Error)
                         .ml_5(),
@@ -1208,7 +1208,7 @@ impl SearchPanel {
             .border_color(cx.theme().colors().border_variant)
             .child(
                 div().min_w_0().overflow_hidden().child(
-                    Label::new(summary.unwrap_or_default())
+                    Typography::new(summary.unwrap_or_default())
                         .size(LabelSize::Small)
                         .color(Color::Muted)
                         .single_line()
@@ -1331,11 +1331,11 @@ impl SearchPanel {
                     .min_w_0()
                     .gap_1p5()
                     .items_baseline()
-                    .child(Label::new(file.file_name.clone()).single_line())
+                    .child(Typography::new(file.file_name.clone()).single_line())
                     .when(!file.directory.is_empty(), |this| {
                         this.child(
                             div().min_w_0().overflow_hidden().child(
-                                Label::new(file.directory.clone())
+                                Typography::new(file.directory.clone())
                                     .size(LabelSize::Small)
                                     .color(Color::Muted)
                                     .single_line()
@@ -1351,7 +1351,7 @@ impl SearchPanel {
                         .rounded_full()
                         .bg(colors.element_background)
                         .child(
-                            Label::new(count.to_string())
+                            Typography::new(count.to_string())
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         ),

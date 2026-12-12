@@ -155,7 +155,7 @@ impl Render for MultibufferHint {
                                     .size(IconSize::XSmall)
                                     .color(Color::Muted),
                             )
-                            .child(Label::new(t!(
+                            .child(Typography::new(t!(
                                 "Edit and save files directly in the results multibuffer!"
                             ))),
                     )

@@ -22,7 +22,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::LazyLock;
-use ui::{Label, LabelSize, Tooltip, prelude::*, styled_ext_reflection, v_flex};
+use ui::{LabelSize, Tooltip, Typography, prelude::*, styled_ext_reflection, v_flex};
 use util::rel_path::RelPath;
 use util::split_str_with_ranges;
 
@@ -516,20 +516,20 @@ impl Render for DivInspector {
             .when_some(self.inspector_state.as_ref(), |this, inspector_state| {
                 this.child(
                     v_flex()
-                        .child(Label::new("Layout").size(LabelSize::Large))
+                        .child(Typography::new("Layout").size(LabelSize::Large))
                         .child(render_layout_state(inspector_state, cx)),
                 )
             })
             .map(|this| match &self.state {
                 State::Loading | State::BuffersLoaded { .. } => {
-                    this.child(Label::new("Loading..."))
+                    this.child(Typography::new("Loading..."))
                 }
                 State::LoadError { message } => this.child(
                     div()
                         .w_full()
                         .border_1()
                         .border_color(Color::Error.color(cx))
-                        .child(Label::new(message)),
+                        .child(Typography::new(message)),
                 ),
                 State::Ready {
                     rust_style_editor,
@@ -542,7 +542,7 @@ impl Render for DivInspector {
                             .child(
                                 h_flex()
                                     .justify_between()
-                                    .child(Label::new("Rust Style").size(LabelSize::Large))
+                                    .child(Typography::new("Rust Style").size(LabelSize::Large))
                                     .child(
                                         IconButton::new("reset-style", IconName::Eraser)
                                             .tooltip(Tooltip::text("Reset style"))
@@ -556,7 +556,7 @@ impl Render for DivInspector {
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(Label::new("JSON Style").size(LabelSize::Large))
+                            .child(Typography::new("JSON Style").size(LabelSize::Large))
                             .child(div().h_128().child(json_style_editor.clone()))
                             .when_some(self.json_style_error.as_ref(), |this, last_error| {
                                 this.child(
@@ -564,7 +564,7 @@ impl Render for DivInspector {
                                         .w_full()
                                         .border_1()
                                         .border_color(Color::Error.color(cx))
-                                        .child(Label::new(last_error)),
+                                        .child(Typography::new(last_error)),
                                 )
                             }),
                     ),

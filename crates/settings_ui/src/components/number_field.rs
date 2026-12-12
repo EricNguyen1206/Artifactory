@@ -669,7 +669,8 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                     .flex_1()
                                     .justify_center()
                                     .child(
-                                        Label::new((self.format)(&self.value)).color(Color::Muted),
+                                        Typography::new((self.format)(&self.value))
+                                            .color(Color::Muted),
                                     )
                                     .into_any_element(),
                                 NumberFieldMode::Edit => {

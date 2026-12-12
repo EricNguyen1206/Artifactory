@@ -356,7 +356,7 @@ impl Render for LanguageServerPrompt {
                                 h_flex()
                                     .gap_2()
                                     .child(Icon::new(icon).color(color).size(IconSize::Small))
-                                    .child(Label::new(request.lsp_name.clone())),
+                                    .child(Typography::new(request.lsp_name.clone())),
                             )
                             .child(
                                 h_flex()
@@ -703,7 +703,7 @@ pub mod simple_message_notification {
         {
             let message = message.into();
             Self::new_from_builder(cx, move |_, _| {
-                Label::new(message.clone()).into_any_element()
+                Typography::new(message.clone()).into_any_element()
             })
         }
 
@@ -1201,7 +1201,7 @@ pub mod simple_message_notification {
                                 )
                                 .when_some(self.secondary_content.clone(), |el, secondary| {
                                     el.child(
-                                        Label::new(secondary)
+                                        Typography::new(secondary)
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
                                     )
@@ -1239,7 +1239,7 @@ pub mod simple_message_notification {
                                         .min_w_0()
                                         .gap_0p5()
                                         .when_some(self.title.clone(), |div, title| {
-                                            div.child(Label::new(title))
+                                            div.child(Typography::new(title))
                                         })
                                         .child(div().max_w_96().child(body)),
                                 )

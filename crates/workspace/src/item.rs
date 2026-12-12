@@ -28,8 +28,8 @@ use std::{
     time::Duration,
 };
 use ui::{
-    Color, FluentBuilder as _, Icon, IntoElement, Label, LabelCommon, ParentElement as _,
-    Styled as _, h_flex,
+    Color, FluentBuilder as _, Icon, IntoElement, LabelCommon, ParentElement as _, Styled as _,
+    Typography, h_flex,
 };
 use util::ResultExt;
 
@@ -127,9 +127,11 @@ pub const MAX_TAB_TITLE_LEN: usize = 24;
 
 pub fn file_tab_title(title: &str, color: Color, params: &TabContentParams) -> AnyElement {
     let label = if params.truncate_title_middle {
-        Label::new(title.to_string()).truncate_middle().flex_1()
+        Typography::new(title.to_string())
+            .truncate_middle()
+            .flex_1()
     } else {
-        Label::new(util::truncate_and_trailoff(
+        Typography::new(util::truncate_and_trailoff(
             title,
             params.max_title_len.unwrap_or(MAX_TAB_TITLE_LEN),
         ))
@@ -202,12 +204,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
 
     /// Returns the tab contents.
     ///
-    /// By default this returns a [`Label`] that displays that text from
+    /// By default this returns a [`Typography`] that displays that text from
     /// `tab_content_text`.
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
         let text = self.tab_content_text(params.detail.unwrap_or_default(), cx);
 
-        Label::new(text)
+        Typography::new(text)
             .single_line()
             .color(params.text_color())
             .into_any_element()

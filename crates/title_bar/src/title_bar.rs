@@ -182,7 +182,7 @@ fn render_project_tab(
             h_flex()
                 .gap_1()
                 .child(
-                    Label::new(project_group_name(&key))
+                    Typography::new(project_group_name(&key))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -216,7 +216,7 @@ impl Render for DraggedProjectTab {
             .border_1()
             .border_color(colors.border)
             .bg(colors.elevated_surface_background)
-            .child(Label::new(project_group_name(&self.key)).size(LabelSize::Small))
+            .child(Typography::new(project_group_name(&self.key)).size(LabelSize::Small))
     }
 }
 
@@ -720,7 +720,7 @@ impl TitleBar {
                                     ))
                                     .into_any_element(),
                                 )
-                                .child(Label::new(nickname).size(LabelSize::Small).truncate()),
+                                .child(Typography::new(nickname).size(LabelSize::Small).truncate()),
                         ),
                     move |_window, cx| {
                         Tooltip::with_meta(
@@ -1112,7 +1112,7 @@ impl TitleBar {
                 .children(worktree_button)
                 .when(show_separator, |this| {
                     this.child(
-                        Label::new("/")
+                        Typography::new("/")
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .alpha(0.25),

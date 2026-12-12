@@ -1402,14 +1402,14 @@ impl<D: PickerDelegate> Picker<D> {
                                     &focus_handle,
                                     cx,
                                 ))
-                                .child(Label::new(t!("Select"))),
+                                .child(Typography::new(t!("Select"))),
                         )
                         .child(Divider::vertical())
                         .child(
                             h_flex()
                                 .gap_1()
                                 .child(KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx))
-                                .child(Label::new(t!("Open"))),
+                                .child(Typography::new(t!("Open"))),
                         )
                         .into_any_element()
                 }))
@@ -1779,7 +1779,7 @@ mod tests {
                 ui::ListItem::new(ix)
                     .inset(true)
                     .toggle_state(selected)
-                    .child(ui::Label::new(format!("Item {ix}"))),
+                    .child(ui::Typography::new(format!("Item {ix}"))),
             )
         }
     }

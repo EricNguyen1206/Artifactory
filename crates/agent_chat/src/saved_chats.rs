@@ -291,17 +291,17 @@ impl PickerDelegate for SavedChatDelegate {
                         .gap_2()
                         .min_w_0()
                         .child(
-                            Label::new(crate::session::display_title(&chat.session.title))
+                            Typography::new(crate::session::display_title(&chat.session.title))
                                 .truncate(),
                         )
                         .children(folder.map(|folder| {
-                            Label::new(folder)
+                            Typography::new(folder)
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                         })),
                 )
                 .end_slot(
-                    Label::new(format_time_ago(chat.session.updated_at, self.now))
+                    Typography::new(format_time_ago(chat.session.updated_at, self.now))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 ),

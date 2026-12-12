@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use ui::{
-    ActiveTheme, Color, CommonAnimationExt, Icon, IconName, IconSize, IntoElement, Label,
-    LabelCommon, LabelSize, ParentElement, Styled, StyledExt, div, h_flex, v_flex,
+    ActiveTheme, Color, CommonAnimationExt, Icon, IconName, IconSize, IntoElement, LabelCommon,
+    LabelSize, ParentElement, Styled, StyledExt, Typography, div, h_flex, v_flex,
 };
 use util::ResultExt;
 use util::command::new_command;
@@ -183,7 +183,7 @@ impl Render for InstallingZedModal {
                     .py_3()
                     .border_b_1()
                     .border_color(theme.colors().border_variant)
-                    .child(Label::new(t!("Installing Wu…"))),
+                    .child(Typography::new(t!("Installing Wu…"))),
             )
             .child(
                 h_flex()
@@ -201,11 +201,13 @@ impl Render for InstallingZedModal {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child(Label::new(t!("Moving Wu to Applications")))
+                            .child(Typography::new(t!("Moving Wu to Applications")))
                             .child(
-                                Label::new(t!("Wu will reopen when installation is complete."))
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                                Typography::new(t!(
+                                    "Wu will reopen when installation is complete."
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
                             ),
                     ),
             )

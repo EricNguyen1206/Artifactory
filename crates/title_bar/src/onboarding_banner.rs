@@ -140,7 +140,7 @@ impl Render for OnboardingBanner {
                                 h_flex()
                                     .gap_0p5()
                                     .child(
-                                        Label::new(
+                                        Typography::new(
                                             self.details
                                                 .subtitle
                                                 .clone()
@@ -149,7 +149,9 @@ impl Render for OnboardingBanner {
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                     )
-                                    .child(Label::new(&self.details.label).size(LabelSize::Small)),
+                                    .child(
+                                        Typography::new(&self.details.label).size(LabelSize::Small),
+                                    ),
                             ),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {

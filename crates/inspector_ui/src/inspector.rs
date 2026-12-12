@@ -1,7 +1,7 @@
 use anyhow::{Context as _, anyhow};
 use gpui::{App, DivInspectorState, Inspector, InspectorElementId, IntoElement, TaskExt, Window};
 use std::{cell::OnceCell, path::Path, sync::Arc};
-use ui::{Label, Tooltip, prelude::*, utils::platform_title_bar_height};
+use ui::{Tooltip, Typography, prelude::*, utils::platform_title_bar_height};
 use util::{ResultExt as _, command::new_command};
 use workspace::AppState;
 
@@ -88,7 +88,11 @@ fn render_inspector(
                             window.refresh();
                         })),
                 )
-                .child(h_flex().justify_end().child(Label::new("GPUI Inspector"))),
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .child(Typography::new("GPUI Inspector")),
+                ),
         )
         .child(
             v_flex()
@@ -120,7 +124,7 @@ fn render_inspector_id(inspector_id: &InspectorElementId, cx: &App) -> Div {
         .child(
             h_flex()
                 .justify_between()
-                .child(Label::new("Element ID").size(LabelSize::Large))
+                .child(Typography::new("Element ID").size(LabelSize::Large))
                 .child(
                     div()
                         .id("instance-id")

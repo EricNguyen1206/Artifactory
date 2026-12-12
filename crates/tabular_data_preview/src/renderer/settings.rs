@@ -2,7 +2,7 @@ use gpui::{Anchor, Entity};
 use i18n::{n, t};
 use ui::{
     ContextMenu, ContextMenuEntry, DocumentationSide, IconButton, IconName, IconPosition, IconSize,
-    Label, PopoverMenu, Tooltip, prelude::*,
+    PopoverMenu, Tooltip, Typography, prelude::*,
 };
 
 use crate::{
@@ -33,7 +33,7 @@ fn toggle_entry(
         });
     let entry = if let Some(description) = description {
         entry.documentation_aside(DocumentationSide::Right, move |_| {
-            Label::new(i18n::translate(description)).into_any_element()
+            Typography::new(i18n::translate(description)).into_any_element()
         })
     } else {
         entry

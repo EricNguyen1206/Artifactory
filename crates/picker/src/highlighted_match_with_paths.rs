@@ -84,7 +84,7 @@ impl RenderOnce for HighlightedMatchWithPaths {
                     .gap_1()
                     .child(self.match_label.clone())
                     .when_some(self.prefix.as_ref(), |this, prefix| {
-                        this.child(Label::new(format!("({})", prefix)).color(Color::Muted))
+                        this.child(Typography::new(format!("({})", prefix)).color(Color::Muted))
                     })
                     .when(self.active, |this| {
                         this.child(

@@ -857,7 +857,7 @@ pub(crate) fn render_buffer_header(
                                                 )
                                             })
                                             .child(
-                                                Label::new(filename)
+                                                Typography::new(filename)
                                                     .single_line()
                                                     .color(file_status_label_color(file_status))
                                                     .buffer_font(cx)
@@ -888,7 +888,7 @@ pub(crate) fn render_buffer_header(
                                     )
                                     .when_some(parent_path, |then, path| {
                                         then.child(
-                                            Label::new(path)
+                                            Typography::new(path)
                                                 .buffer_font(cx)
                                                 .truncate_start()
                                                 .color(

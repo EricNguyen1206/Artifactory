@@ -1297,12 +1297,12 @@ impl SettingsPageItem {
                                 .relative()
                                 .w_full()
                                 .max_w_1_2()
-                                .child(Label::new(sub_page_link.title.clone()))
+                                .child(Typography::new(sub_page_link.title.clone()))
                                 .when_some(
                                     sub_page_link.description.as_ref(),
                                     |this, description| {
                                         this.child(
-                                            Label::new(description.clone())
+                                            Typography::new(description.clone())
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         )
@@ -1433,10 +1433,10 @@ impl SettingsPageItem {
                                 .relative()
                                 .w_full()
                                 .max_w_1_2()
-                                .child(Label::new(i18n::translate(action_link.title)))
+                                .child(Typography::new(i18n::translate(action_link.title)))
                                 .when_some(action_link.description, |this, description| {
                                     this.child(
-                                        Label::new(i18n::translate(description))
+                                        Typography::new(i18n::translate(description))
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
                                     )
@@ -1505,7 +1505,7 @@ fn render_settings_item_layout(
                     h_flex()
                         .w_full()
                         .gap_1()
-                        .child(Label::new(i18n::translate(title)))
+                        .child(Typography::new(i18n::translate(title)))
                         .when_some(reset_fn, |this, reset_to_default| {
                             this.child(
                                 IconButton::new("reset-to-default-btn", IconName::Undo)
@@ -1520,7 +1520,7 @@ fn render_settings_item_layout(
                         })
                         .when_some(modified_in, |this, modified_in| {
                             this.child(
-                                Label::new(format!(
+                                Typography::new(format!(
                                     "\u{2014}  {}",
                                     t!("Modified in {file}", file = modified_in)
                                 ))
@@ -1530,7 +1530,7 @@ fn render_settings_item_layout(
                         }),
                 )
                 .child(
-                    Label::new(i18n::translate(description))
+                    Typography::new(i18n::translate(description))
                         .size(LabelSize::Small)
                         .color(Color::Muted)
                         .render_code_spans(),
@@ -3400,7 +3400,7 @@ impl SettingsWindow {
             .tab_index(0)
             .into_any_element()
         } else {
-            Label::new(scope_name)
+            Typography::new(scope_name)
                 .color(Color::Muted)
                 .into_any_element()
         };
@@ -3410,7 +3410,7 @@ impl SettingsWindow {
             .gap_1()
             .overflow_x_hidden()
             .child(scope_element)
-            .child(Label::new("/").color(Color::Muted))
+            .child(Typography::new("/").color(Color::Muted))
             .children(
                 itertools::intersperse(
                     std::iter::once(i18n::translate(self.current_page().title)).chain(
@@ -3426,7 +3426,7 @@ impl SettingsWindow {
                     ),
                     "/".into(),
                 )
-                .map(|item| Label::new(item).color(Color::Muted)),
+                .map(|item| Typography::new(item).color(Color::Muted)),
             )
     }
 
@@ -3438,9 +3438,9 @@ impl SettingsWindow {
             .items_center()
             .justify_center()
             .gap_1()
-            .child(Label::new(t!("No Results")))
+            .child(Typography::new(t!("No Results")))
             .child(
-                Label::new(t!("No settings match \"{query}\"", query = search_query))
+                Typography::new(t!("No settings match \"{query}\"", query = search_query))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -3490,8 +3490,9 @@ impl SettingsWindow {
                         .px_8()
                         .when(settings_window.sub_page_stack.is_empty(), |element| {
                             element.when_some(root_nav_label.clone(), |element, title| {
-                                element
-                                    .child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
+                                element.child(
+                                    Typography::new(title).size(LabelSize::Large).mt_2().mb_3(),
+                                )
                             })
                         })
                         .into_any_element();
@@ -3632,7 +3633,7 @@ impl SettingsWindow {
             page_content
                 .when(self.sub_page_stack.is_empty(), |this| {
                     this.when_some(root_nav_label, |this, title| {
-                        this.child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
+                        this.child(Typography::new(title).size(LabelSize::Large).mt_2().mb_3())
                     })
                 })
                 .children(items.clone().into_iter().enumerate().map(
@@ -3739,8 +3740,12 @@ impl SettingsWindow {
                         v_flex()
                             .my_0p5()
                             .gap_0p5()
-                            .child(Label::new(label))
-                            .child(Label::new(error).size(LabelSize::Small).color(Color::Muted)),
+                            .child(Typography::new(label))
+                            .child(
+                                Typography::new(error)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
                     )
                     .action_slot(
                         div().pr_1().pb_1().child(
@@ -3790,9 +3795,9 @@ impl SettingsWindow {
                         v_flex()
                             .my_0p5()
                             .gap_0p5()
-                            .child(Label::new(t!("Restricted Mode")))
+                            .child(Typography::new(t!("Restricted Mode")))
                             .child(
-                                Label::new(t!(
+                                Typography::new(t!(
                                     "This project is in restricted mode. Some project settings may not apply."
                                 ))
                                 .size(LabelSize::Small)

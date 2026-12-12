@@ -329,7 +329,7 @@ impl CommitModal {
                                         window.dispatch_action(Box::new(SkipHooks), cx)
                                     })
                                     .documentation_aside(DocumentationSide::Left, |_| {
-                                        Label::new("git commit --no-verify").into_any_element()
+                                        Typography::new("git commit --no-verify").into_any_element()
                                     }),
                             )
                     }))
@@ -437,7 +437,7 @@ impl CommitModal {
                             .size(ButtonSize::Compact)
                             .disabled(!can_commit)
                             .child(
-                                Label::new(commit_label.clone())
+                                Typography::new(commit_label.clone())
                                     .size(LabelSize::Small)
                                     .mr_0p5(),
                             )
@@ -658,7 +658,7 @@ impl Render for CommitModal {
                                         .color(Color::Warning),
                                 )
                                 .child(
-                                    Label::new(t!(
+                                    Typography::new(t!(
                                         "Commit message title exceeds {max_title_length}-character limit.",
                                         max_title_length = max_title_length
                                     ))

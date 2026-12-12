@@ -237,10 +237,10 @@ impl PickerDelegate for ExtensionVersionSelectorDelegate {
                     h_flex()
                         .gap_2()
                         .when(!is_version_compatible, |this| {
-                            this.child(Label::new(t!("Incompatible")).color(Color::Muted))
+                            this.child(Typography::new(t!("Incompatible")).color(Color::Muted))
                         })
                         .child(
-                            Label::new(
+                            Typography::new(
                                 extension_version
                                     .published_at
                                     .format("%Y-%m-%d")

@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use ui::{
-    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Label, LabelSize, ListItem,
+    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Typography, LabelSize, ListItem,
     ListItemSpacing, prelude::*,
 };
 use uuid::Uuid;
@@ -664,21 +664,21 @@ impl DbPanel {
                         .items_center()
                         .overflow_hidden()
                         .child(
-                            Label::new(node.label.clone())
+                            Typography::new(node.label.clone())
                                 .size(LabelSize::Small)
                                 .single_line()
                                 .truncate(),
                         )
                         .when_some(node.metadata.clone(), |element, meta| {
                             element.child(
-                                Label::new(meta)
+                                Typography::new(meta)
                                     .size(LabelSize::XSmall)
                                     .color(Color::Muted),
                             )
                         })
                         .when(is_loading, |element| {
                             element.child(
-                                Label::new("...")
+                                Typography::new("...")
                                     .size(LabelSize::XSmall)
                                     .color(Color::Muted),
                             )
@@ -836,19 +836,19 @@ impl Render for DbPanel {
                         .items_center()
                         .overflow_hidden()
                         .child(
-                            Label::new(connection.kind.short_badge())
+                            Typography::new(connection.kind.short_badge())
                                 .size(LabelSize::XSmall)
                                 .color(Color::Accent),
                         )
                         .child(
-                            Label::new(connection.name)
+                            Typography::new(connection.name)
                                 .size(LabelSize::Small)
                                 .single_line()
                                 .truncate(),
                         )
                         .when(is_connecting, |element| {
                             element.child(
-                                Label::new("connecting...")
+                                Typography::new("connecting...")
                                     .size(LabelSize::XSmall)
                                     .color(Color::Muted),
                             )
@@ -934,7 +934,7 @@ impl Render for DbPanel {
                     .items_center()
                     .border_b_1()
                     .border_color(border_color)
-                    .child(Label::new("Databases").size(LabelSize::Small))
+                    .child(Typography::new("Databases").size(LabelSize::Small))
                     .child(
                         IconButton::new("db-add-connection", IconName::Plus)
                             .icon_size(IconSize::Small)
@@ -957,7 +957,7 @@ impl Render for DbPanel {
                         .border_b_1()
                         .border_color(border_color)
                         .child(
-                            Label::new(message)
+                            Typography::new(message)
                                 .size(LabelSize::XSmall)
                                 .color(if is_error { Color::Error } else { Color::Muted }),
                         ),
@@ -971,7 +971,7 @@ impl Render for DbPanel {
                     .overflow_y_scroll()
                     .when(list_elements.is_empty(), |element| {
                         element.p_3().child(
-                            Label::new("Click + to add a Postgres, MySQL, S3, Redis, MongoDB, or Oracle connection.")
+                            Typography::new("Click + to add a Postgres, MySQL, S3, Redis, MongoDB, or Oracle connection.")
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )

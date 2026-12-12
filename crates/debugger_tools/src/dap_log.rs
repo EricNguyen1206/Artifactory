@@ -31,7 +31,7 @@ use workspace::{
     ToolbarItemEvent, ToolbarItemView, Workspace,
     item::Item,
     searchable::{Direction, SearchEvent, SearchToken, SearchableItem, SearchableItemHandle},
-    ui::{Button, Clickable, ContextMenu, Label, LabelCommon, PopoverMenu, h_flex},
+    ui::{Button, Clickable, ContextMenu, LabelCommon, PopoverMenu, Typography, h_flex},
 };
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -550,7 +550,7 @@ impl Render for DapLogToolbarItemView {
                                 .w_full()
                                 .pl_2()
                                 .child(
-                                    Label::new(format!(
+                                    Typography::new(format!(
                                         "{} - {}",
                                         row.adapter_name, row.session_label
                                     ))
@@ -565,7 +565,7 @@ impl Render for DapLogToolbarItemView {
                                     div()
                                         .w_full()
                                         .pl_4()
-                                        .child(Label::new(i18n::translate(ADAPTER_LOGS)))
+                                        .child(Typography::new(i18n::translate(ADAPTER_LOGS)))
                                         .into_any_element()
                                 },
                                 window.handler_for(&log_view, {
@@ -587,7 +587,7 @@ impl Render for DapLogToolbarItemView {
                                     div()
                                         .w_full()
                                         .pl_4()
-                                        .child(Label::new(i18n::translate(RPC_MESSAGES)))
+                                        .child(Typography::new(i18n::translate(RPC_MESSAGES)))
                                         .into_any_element()
                                 },
                                 window.handler_for(&log_view, {
@@ -606,7 +606,9 @@ impl Render for DapLogToolbarItemView {
                                     div()
                                         .w_full()
                                         .pl_4()
-                                        .child(Label::new(i18n::translate(INITIALIZATION_SEQUENCE)))
+                                        .child(Typography::new(i18n::translate(
+                                            INITIALIZATION_SEQUENCE,
+                                        )))
                                         .into_any_element()
                                 },
                                 window.handler_for(&log_view, {

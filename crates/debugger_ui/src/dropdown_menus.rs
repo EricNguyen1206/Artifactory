@@ -68,7 +68,7 @@ impl SessionListEntry {
             .when_some(icon, |this, indicator| this.child(indicator))
             .justify_between()
             .child(
-                Label::new(label)
+                Typography::new(label)
                     .size(LabelSize::Small)
                     .when(is_terminated, |this| this.strikethrough()),
             )
@@ -77,10 +77,10 @@ impl SessionListEntry {
 }
 
 impl DebugPanel {
-    fn dropdown_label(label: impl Into<SharedString>) -> Label {
+    fn dropdown_label(label: impl Into<SharedString>) -> Typography {
         const MAX_LABEL_CHARS: usize = 50;
         let label = truncate_and_trailoff(&label.into(), MAX_LABEL_CHARS);
-        Label::new(label).size(LabelSize::Small)
+        Typography::new(label).size(LabelSize::Small)
     }
 
     pub fn render_session_menu(

@@ -1320,18 +1320,20 @@ fn open_about_window(cx: &mut App) {
                             .child(Headline::new(self.message.clone()))
                             .when_some(self.commit.clone(), |this, commit| {
                                 this.child(
-                                    Label::new(t!("Commit"))
+                                    Typography::new(t!("Commit"))
                                         .color(Color::Muted)
                                         .size(LabelSize::XSmall),
                                 )
-                                .child(Label::new(commit).size(LabelSize::Small))
+                                .child(Typography::new(commit).size(LabelSize::Small))
                             })
                             .child(
-                                Label::new(t!("Version"))
+                                Typography::new(t!("Version"))
                                     .color(Color::Muted)
                                     .size(LabelSize::XSmall),
                             )
-                            .child(Label::new(self.full_version.clone()).size(LabelSize::Small)),
+                            .child(
+                                Typography::new(self.full_version.clone()).size(LabelSize::Small),
+                            ),
                     )
                     .child(
                         h_flex()

@@ -1073,12 +1073,12 @@ impl Render for ProjectSearchView {
 
             let heading_text = div()
                 .justify_center()
-                .child(Label::new(heading_text).size(LabelSize::Large));
+                .child(Typography::new(heading_text).size(LabelSize::Large));
 
             let page_content: Option<AnyElement> = match model.search_state {
                 SearchState::Idle => Some(self.landing_text_minor(cx).into_any_element()),
                 _ if model.search_state.no_results_so_far() => Some(
-                    Label::new(t!(
+                    Typography::new(t!(
                         "No results found in this project for the provided query"
                     ))
                     .size(LabelSize::Small)
@@ -2503,7 +2503,7 @@ impl ProjectSearchView {
         v_flex()
             .gap_1()
             .child(
-                Label::new(if EditorSettings::get_global(cx).search.search_on_type {
+                Typography::new(if EditorSettings::get_global(cx).search.search_on_type {
                     t!("Start typing to search. For more options:")
                 } else {
                     t!("Hit enter to search. For more options:")
@@ -3172,7 +3172,7 @@ impl Render for ProjectSearchBar {
                         h_flex()
                             .gap_1p5()
                             .child(
-                                Label::new(match_text)
+                                Typography::new(match_text)
                                     .size(LabelSize::Small)
                                     .when(search.active_match_index.is_some(), |this| {
                                         this.color(Color::Disabled)
@@ -3373,7 +3373,7 @@ impl Render for ProjectSearchBar {
             .panels_with_errors
             .get(&InputPanel::Query)
             .map(|error| {
-                Label::new(error)
+                Typography::new(error)
                     .size(LabelSize::Small)
                     .color(Color::Error)
                     .mt_neg_1()
@@ -3385,7 +3385,7 @@ impl Render for ProjectSearchBar {
             .get(&InputPanel::Include)
             .or_else(|| search.panels_with_errors.get(&InputPanel::Exclude))
             .map(|error| {
-                Label::new(error)
+                Typography::new(error)
                     .size(LabelSize::Small)
                     .color(Color::Error)
                     .mt_neg_1()

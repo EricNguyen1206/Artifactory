@@ -917,13 +917,17 @@ impl Render for DiffMultibuffer {
                 el.child(
                     v_flex()
                         .gap_1()
-                        .child(h_flex().justify_around().child(Label::new(empty_label)))
+                        .child(
+                            h_flex()
+                                .justify_around()
+                                .child(Typography::new(empty_label)),
+                        )
                         .map(|el| match remote_button {
                             Some(button) => el.child(h_flex().justify_around().child(button)),
                             None => el.child(
                                 h_flex()
                                     .justify_around()
-                                    .child(Label::new(t!("Remote up to date"))),
+                                    .child(Typography::new(t!("Remote up to date"))),
                             ),
                         })
                         .child(

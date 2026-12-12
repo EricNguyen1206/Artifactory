@@ -16,8 +16,8 @@ use std::time::Duration;
 use theme_settings::ThemeSettings;
 use ui::{
     ActiveTheme, AnyElement, ButtonCommon, ButtonStyle, Clickable, FluentBuilder, IconButton,
-    IconButtonShape, IconName, IconSize, InteractiveElement, IntoElement, Label, LabelCommon,
-    LabelSize, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, StyledExt,
+    IconButtonShape, IconName, IconSize, InteractiveElement, IntoElement, LabelCommon, LabelSize,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, StyledExt, Typography,
     WithScrollbar, div, relative,
 };
 
@@ -485,7 +485,7 @@ impl SignatureHelpPopover {
                     editor.signature_help_next(&crate::SignatureHelpNext, window, cx);
                 }));
 
-            let page = Label::new(format!(
+            let page = Typography::new(format!(
                 "{}/{}",
                 self.current_signature + 1,
                 self.signatures.len()

@@ -1195,12 +1195,12 @@ impl PickerDelegate for WorktreePickerDelegate {
                                                     worktree.branch_name().map(|b| b.to_string()),
                                                     |this, branch| {
                                                         this.child(
-                                                            Label::new(branch)
+                                                            Typography::new(branch)
                                                                 .size(LabelSize::Small)
                                                                 .color(Color::Muted),
                                                         )
                                                         .child(
-                                                            Label::new("\u{2022}")
+                                                            Typography::new("\u{2022}")
                                                                 .alpha(0.5)
                                                                 .color(Color::Muted)
                                                                 .size(LabelSize::Small),
@@ -1209,19 +1209,19 @@ impl PickerDelegate for WorktreePickerDelegate {
                                                 )
                                                 .when(!sha.is_empty(), |this| {
                                                     this.child(
-                                                        Label::new(sha)
+                                                        Typography::new(sha)
                                                             .size(LabelSize::Small)
                                                             .color(Color::Muted),
                                                     )
                                                     .child(
-                                                        Label::new("\u{2022}")
+                                                        Typography::new("\u{2022}")
                                                             .alpha(0.5)
                                                             .color(Color::Muted)
                                                             .size(LabelSize::Small),
                                                     )
                                                 })
                                                 .child(
-                                                    Label::new(path)
+                                                    Typography::new(path)
                                                         .truncate_start()
                                                         .color(Color::Muted)
                                                         .size(LabelSize::Small)
@@ -1241,7 +1241,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                                             .with_rotate_animation(2),
                                     )
                                     .child(
-                                        Label::new(t!("Deleting…"))
+                                        Typography::new(t!("Deleting…"))
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
                                     ),
@@ -1571,7 +1571,9 @@ fn create_new_list_item(
                         })
                         .size(IconSize::Small),
                 )
-                .child(Label::new(label).when(is_disabled, |this| this.color(Color::Disabled))),
+                .child(
+                    Typography::new(label).when(is_disabled, |this| this.color(Color::Disabled)),
+                ),
         )
         .when_some(disabled_tooltip, |this, reason| {
             this.tooltip(Tooltip::text(reason))

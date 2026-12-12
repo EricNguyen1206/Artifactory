@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use ui::{
-    Button, ButtonStyle, Color, Icon, IconName, IconSize, Label, LabelSize, ListItem,
+    Button, ButtonStyle, Color, Icon, IconName, IconSize, Typography, LabelSize, ListItem,
     ListItemSpacing, prelude::*,
 };
 use uuid::Uuid;
@@ -224,7 +224,7 @@ impl QueryView {
                     .overflow_y_scroll()
                     .when(self.history_entries.is_empty(), |element| {
                         element.p_2().child(
-                            Label::new("No query history for this connection yet.")
+                            Typography::new("No query history for this connection yet.")
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         )
@@ -254,13 +254,13 @@ impl QueryView {
                                     .gap_2()
                                     .overflow_hidden()
                                     .child(
-                                        Label::new(preview)
+                                        Typography::new(preview)
                                             .size(LabelSize::XSmall)
                                             .single_line()
                                             .truncate(),
                                     )
                                     .child(
-                                        Label::new(meta)
+                                        Typography::new(meta)
                                             .size(LabelSize::XSmall)
                                             .color(status_color),
                                     ),
@@ -312,7 +312,7 @@ impl QueryView {
                                     .border_r_1()
                                     .border_color(border_color)
                                     .child(
-                                        Label::new(cell.clone())
+                                        Typography::new(cell.clone())
                                             .size(LabelSize::Small)
                                             .single_line()
                                             .truncate(),
@@ -337,14 +337,14 @@ impl QueryView {
                             .when(is_odd, |element| element.bg(striped_bg))
                             .child(
                                 div().w(px(56.0)).flex_shrink_0().px_2().child(
-                                    Label::new(kind_label)
+                                    Typography::new(kind_label)
                                         .size(LabelSize::XSmall)
                                         .color(Color::Muted),
                                 ),
                             )
                             .child(
                                 div().flex_1().min_w(px(240.0)).px_2().overflow_hidden().child(
-                                    Label::new(entry.key.clone())
+                                    Typography::new(entry.key.clone())
                                         .size(LabelSize::Small)
                                         .single_line()
                                         .truncate(),
@@ -352,14 +352,14 @@ impl QueryView {
                             )
                             .child(
                                 div().w(px(110.0)).flex_shrink_0().px_2().child(
-                                    Label::new(format_byte_size(entry.size))
+                                    Typography::new(format_byte_size(entry.size))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 ),
                             )
                             .child(
                                 div().w(px(200.0)).flex_shrink_0().px_2().overflow_hidden().child(
-                                    Label::new(entry.last_modified.clone())
+                                    Typography::new(entry.last_modified.clone())
                                         .size(LabelSize::Small)
                                         .color(Color::Muted)
                                         .single_line()
@@ -380,7 +380,7 @@ impl QueryView {
                 .p_3()
                 .gap_1()
                 .child(
-                    Label::new("Query Error")
+                    Typography::new("Query Error")
                         .size(LabelSize::Small)
                         .color(Color::Error),
                 )
@@ -391,7 +391,7 @@ impl QueryView {
                         .bg(cx.theme().status().error_background)
                         .border_1()
                         .border_color(cx.theme().status().error_border)
-                        .child(Label::new(error_message).size(LabelSize::Small)),
+                        .child(Typography::new(error_message).size(LabelSize::Small)),
                 )
                 .into_any_element();
         }
@@ -402,7 +402,7 @@ impl QueryView {
                 .items_center()
                 .justify_center()
                 .child(
-                    Label::new("Press Run (or Cmd/Ctrl+Enter) to execute query")
+                    Typography::new("Press Run (or Cmd/Ctrl+Enter) to execute query")
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -444,7 +444,7 @@ impl QueryView {
                                     .border_r_1()
                                     .border_color(border_color)
                                     .child(
-                                        Label::new(column_name.clone())
+                                        Typography::new(column_name.clone())
                                             .size(LabelSize::Small)
                                             .color(Color::Accent)
                                             .single_line()
@@ -472,7 +472,7 @@ impl QueryView {
                                 .border_t_1()
                                 .border_color(border_color)
                                 .child(
-                                    Label::new(format!(
+                                    Typography::new(format!(
                                         "Result truncated at {} rows for performance.",
                                         self.max_rows
                                     ))
@@ -499,28 +499,28 @@ impl QueryView {
                             .border_color(border_color)
                             .child(
                                 div().w(px(56.0)).flex_shrink_0().px_2().child(
-                                    Label::new("Type")
+                                    Typography::new("Type")
                                         .size(LabelSize::Small)
                                         .color(Color::Accent),
                                 ),
                             )
                             .child(
                                 div().flex_1().min_w(px(240.0)).px_2().child(
-                                    Label::new("Key")
+                                    Typography::new("Key")
                                         .size(LabelSize::Small)
                                         .color(Color::Accent),
                                 ),
                             )
                             .child(
                                 div().w(px(110.0)).flex_shrink_0().px_2().child(
-                                    Label::new("Size")
+                                    Typography::new("Size")
                                         .size(LabelSize::Small)
                                         .color(Color::Accent),
                                 ),
                             )
                             .child(
                                 div().w(px(200.0)).flex_shrink_0().px_2().child(
-                                    Label::new("Last Modified")
+                                    Typography::new("Last Modified")
                                         .size(LabelSize::Small)
                                         .color(Color::Accent),
                                 ),
@@ -548,7 +548,7 @@ impl QueryView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_3()
-                    .child(Label::new(pretty).size(LabelSize::Small))
+                    .child(Typography::new(pretty).size(LabelSize::Small))
                     .into_any_element()
             }
             QueryResult::Text(text) => div()
@@ -557,12 +557,12 @@ impl QueryView {
                 .min_h_0()
                 .overflow_y_scroll()
                 .p_3()
-                .child(Label::new(text.clone()).size(LabelSize::Small))
+                .child(Typography::new(text.clone()).size(LabelSize::Small))
                 .into_any_element(),
             QueryResult::AffectedRows(affected) => v_flex()
                 .p_3()
                 .child(
-                    Label::new(format!("Query OK — {affected} row(s) affected."))
+                    Typography::new(format!("Query OK — {affected} row(s) affected."))
                         .size(LabelSize::Small)
                         .color(Color::Success),
                 )
@@ -648,15 +648,15 @@ impl Render for QueryView {
                                     .rounded_sm()
                                     .bg(cx.theme().colors().element_background)
                                     .child(
-                                        Label::new(self.connection_badge.clone())
+                                        Typography::new(self.connection_badge.clone())
                                             .size(LabelSize::XSmall)
                                             .color(Color::Accent),
                                     ),
                             )
-                            .child(Label::new(self.connection_name.clone()).size(LabelSize::Small))
+                            .child(Typography::new(self.connection_name.clone()).size(LabelSize::Small))
                             .when_some(stats_text, |element, stats| {
                                 element.child(
-                                    Label::new(stats)
+                                    Typography::new(stats)
                                         .size(LabelSize::XSmall)
                                         .color(Color::Muted),
                                 )
@@ -734,7 +734,7 @@ impl Render for QueryView {
                         .border_b_1()
                         .border_color(border_color)
                         .child(
-                            Label::new(notice)
+                            Typography::new(notice)
                                 .size(LabelSize::XSmall)
                                 .color(Color::Success),
                         ),

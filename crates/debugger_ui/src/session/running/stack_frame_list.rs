@@ -557,7 +557,7 @@ impl StackFrameList {
             })
             .child(
                 v_flex().justify_center().gap_0p5().child(
-                    Label::new(stack_frame.name.clone())
+                    Typography::new(stack_frame.name.clone())
                         .size(LabelSize::Small)
                         .weight(FontWeight::BOLD)
                         .truncate()
@@ -579,7 +579,7 @@ impl StackFrameList {
         let path = source.and_then(|s| s.path.or(s.name));
         let formatted_path = path.map(|path| format!("{}:{}", path, stack_frame.line,));
         let formatted_path = formatted_path.map(|path| {
-            Label::new(path)
+            Typography::new(path)
                 .size(LabelSize::XSmall)
                 .line_height_style(LineHeightStyle::UiLabel)
                 .truncate()
@@ -623,7 +623,7 @@ impl StackFrameList {
                 v_flex()
                     .gap_0p5()
                     .child(
-                        Label::new(stack_frame.name.clone())
+                        Typography::new(stack_frame.name.clone())
                             .size(LabelSize::Small)
                             .truncate()
                             .when(should_deemphasize, |this| this.color(Color::Muted)),
@@ -958,7 +958,7 @@ impl Render for StackFrameList {
                         .child(Icon::new(IconName::Warning).color(Color::Warning))
                         .gap_2()
                         .child(
-                            Label::new(error)
+                            Typography::new(error)
                                 .size(LabelSize::Small)
                                 .color(Color::Warning),
                         ),

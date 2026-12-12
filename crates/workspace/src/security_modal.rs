@@ -121,7 +121,7 @@ impl Render for SecurityModal {
                         h_flex()
                             .gap_2()
                             .child(Icon::new(IconName::Warning).color(Color::Warning))
-                            .child(Label::new(header_label)),
+                            .child(Typography::new(header_label)),
                     )
                     .child(
                         div()
@@ -170,7 +170,7 @@ impl Render for SecurityModal {
                                                             IconSize::default().rems() + rems(0.5),
                                                         )
                                                         .child(
-                                                            Label::new(label).color(Color::Muted),
+                                                            Typography::new(label).color(Color::Muted),
                                                         ),
                                                 )
                                             },
@@ -185,13 +185,13 @@ impl Render for SecurityModal {
                     .child(
                         v_flex()
                             .child(
-                                Label::new(t!(
+                                Typography::new(t!(
                                     "Untrusted projects are opened in Restricted Mode to protect your system."
                                 ))
                                 .color(Color::Muted),
                             )
                             .child(
-                                Label::new(t!(
+                                Typography::new(t!(
                                     "Review .wu/settings.json for any extensions or commands configured by this project."
                                 ))
                                 .color(Color::Muted),
@@ -200,7 +200,7 @@ impl Render for SecurityModal {
                     .child(
                         v_flex()
                             .child(
-                                Label::new(t!("Restricted Mode prevents:")).color(Color::Muted),
+                                Typography::new(t!("Restricted Mode prevents:")).color(Color::Muted),
                             )
                             .child(ListBulletItem::new(t!("Project settings from being applied")))
                             .child(ListBulletItem::new(t!("Language servers from running")))

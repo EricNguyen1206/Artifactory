@@ -204,7 +204,7 @@ impl Render for RemoteConnectionPrompt {
                                     .color(Color::Muted),
                             )
                             .child(
-                                Label::new(t!("Caps lock is on."))
+                                Typography::new(t!("Caps lock is on."))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             ),
@@ -225,7 +225,7 @@ impl Render for RemoteConnectionPrompt {
                                 .with_rotate_animation(2),
                         )
                         .child(
-                            Label::new(format!("{}…", status_message))
+                            Typography::new(format!("{}…", status_message))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                                 .truncate()
@@ -345,14 +345,14 @@ impl RenderOnce for SshConnectionHeader {
                             .text_ellipsis()
                             .child(Headline::new(main_label).size(HeadlineSize::XSmall)),
                     )
-                    .children(
-                        meta_label.map(|label| {
-                            Label::new(label).color(Color::Muted).size(LabelSize::Small)
-                        }),
-                    )
+                    .children(meta_label.map(|label| {
+                        Typography::new(label)
+                            .color(Color::Muted)
+                            .size(LabelSize::Small)
+                    }))
                     .child(div().overflow_x_hidden().text_ellipsis().children(
                         self.paths.into_iter().map(|path| {
-                            Label::new(path.to_string_lossy().into_owned())
+                            Typography::new(path.to_string_lossy().into_owned())
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                         }),
@@ -404,7 +404,7 @@ impl Render for RemoteConnectionModal {
                         .inset(true)
                         .spacing(ui::ListItemSpacing::Sparse)
                         .start_slot(Icon::new(IconName::Close).color(Color::Muted))
-                        .child(Label::new(t!("Cancel")))
+                        .child(Typography::new(t!("Cancel")))
                         .end_slot(
                             KeyBinding::for_action_in(&menu::Cancel, &self.focus_handle(cx), cx)
                                 .size(rems_from_px(12_f32)),
