@@ -1,0 +1,111 @@
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+VERIFY = Path(__file__).resolve().parents[1] / "script/verify"
+
+
+class ScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.verify = runpy.run_path(str(VERIFY))
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(temporary.name)
+        self.git("init", "-q")
+        self.git("config", "user.email", "fixture@example.org")
+        self.git("config", "user.name", "Fixture")
+        for path in ["crates/a/source", "removed", "staged", "dirty", ".gitignore"]:
+            self.write(path, "ignored\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "seed")
+
+    def write(self, path, content="edited"):
+        file = Path(path)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content)
+
+    def git(self, *args):
+        subprocess.run(["git", *args], check=True)
+
+    def cli(self, *args):
+        return subprocess.run([VERIFY, "--dry-run", *args], text=True, capture_output=True)
+
+    def test_rename_and_untracked(self):
+        Path("crates/b").mkdir()
+        self.git("mv", "crates/a/source", "crates/b/source")
+        Path("removed").unlink()
+        self.write("staged")
+        self.git("add", "staged")
+        self.write("dirty")
+        self.write("ignored")
+        self.write("crates/new/a b\nc")
+        self.assertEqual(self.verify["changed_paths"](None), {
+            "crates/a/source", "crates/b/source", "removed", "staged", "dirty",
+            "crates/new/a b\nc",
+        })
+
+    def test_base(self):
+        self.assertIn("no pending edits", self.cli().stdout.lower())
+        self.assertNotEqual(self.cli("--base", "nonexistent").returncode, 0)
+        self.git("branch", "original")
+        self.write("docs/change.md")
+        self.git("add", ".")
+        self.git("commit", "-qm", "change")
+        self.git("checkout", "-qb", "other", "original")
+        self.write("unrelated")
+        self.git("add", ".")
+        self.git("commit", "-qm", "unrelated")
+        self.assertEqual(self.verify["changed_paths"]("HEAD~1"), {"unrelated"})
+        self.git("checkout", "-q", "-")
+        result = self.cli("--base", "other")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("docs/change.md", result.stdout)
+        self.assertNotIn("unrelated", result.stdout)
+
+    def test_graph(self):
+        graph = {"workspace_root": "/project", "packages": [
+            {"name": name, "manifest_path": f"/project/crates/{directory}/Cargo.toml",
+             "dependencies": [{"path": f"/project/crates/{dependency}", "rename": "alias",
+                               "name": dependency}] if dependency else []}
+            for name, directory, dependency in [
+                ("a", "a", None), ("b", "b", "a"), ("c", "c", "b"), ("new", "a/new", None)
+            ]
+        ]}
+        affected = self.verify["affected"]
+        self.assertEqual(affected({"crates/a/src/a.rs"}, graph), ({"a"}, {"b"}))
+        self.assertEqual(affected({"crates/a/new/file"}, graph), ({"new"}, set()))
+        self.assertEqual(affected({"docs/change.md"}, graph), (set(), set()))
+        for path in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+                     ".cargo/config.toml", "crates/deleted/Cargo.toml"]:
+            with self.subTest(path=path):
+                self.assertEqual(affected({path}, graph), ({"a", "b", "c", "new"}, set()))
+
+    def test_untracked_workspace_member(self):
+        self.write("Cargo.toml", '[workspace]\nmembers = ["crates/*"]')
+        self.git("add", "Cargo.toml")
+        self.git("commit", "-qm", "workspace")
+        self.write("crates/new/Cargo.toml", '[package]\nname = "added"')
+        self.write("crates/new/src/lib.rs")
+        self.write("cargo", """#!/bin/sh
+test "$*" = "metadata --locked --no-deps --format-version 1" || exit 1
+echo '{"packages":[{"name":"added","manifest_path":"crates/new/Cargo.toml"}]}'
+""")
+        Path("cargo").chmod(0o755)
+        self.git("add", "cargo")
+        self.git("commit", "-qm", "stub")
+        with patch.dict(os.environ, PATH=f"{Path.cwd()}:{os.environ['PATH']}"):
+            result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Owners ['added']", result.stdout)
+        self.assertNotIn("Workspace required", result.stdout)
+
+    def test_unclassified(self):
+        self.write("unclassified")
+        result = self.cli()
+        self.assertIn("scope decision", result.stdout.lower())

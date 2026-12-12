@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Select checks for changes in the Wu workspace."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import NamedTuple
+
+
+ACTIVE_PATHS = (".", ":(exclude)docs/plans/archived", ":(exclude)docs/specs/archived")
+WORKSPACE_FILES = {
+    "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
+    ".cargo/config", ".cargo/config.toml",
+}
+
+
+class Scope(NamedTuple):
+    revision: str
+    paths: set[str]
+    owners: set[str]
+    consumers: set[str]
+    harness: set[str]
+    workspace: set[str]
+    unknown: set[str]
+
+
+def merge_base(base: str | None) -> str:
+    reference = "HEAD" if base is None else base
+    commit = subprocess.check_output([
+        "git", "rev-parse", "--verify", "--end-of-options", reference + "^{commit}"
+    ]).strip()
+    return subprocess.check_output(["git", "merge-base", commit, "HEAD"], text=True).strip()
+
+
+def changes_since(revision: str) -> set[str]:
+    paths = set()
+    for args in (
+        ["diff", "--name-only", "--no-renames", "-z", revision],
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+    ):
+        output = subprocess.check_output(["git", *args, "--", *ACTIVE_PATHS])
+        paths.update(os.fsdecode(name) for name in output.split(b"\0") if name)
+    return paths
+
+
+def changed_paths(base: str | None) -> set[str]:
+    return changes_since(merge_base(base))
+
+
+def harness_path(path: str) -> bool:
+    return (path.startswith(("docs/", ".agents/")) or path.endswith(".md")
+            or path in {"script/verify", ".github/workflows/build-linux.yml"})
+
+
+def classify(revision: str, paths: set[str], metadata: dict) -> Scope:
+    root = Path(metadata.get("workspace_root", ".")).resolve()
+    members = metadata.get("workspace_members")
+    packages = {
+        (root / package["manifest_path"]).parent.resolve(): package
+        for package in metadata["packages"]
+        if members is None or package["id"] in members
+    }
+    owned = set()
+    workspace = paths & WORKSPACE_FILES
+    harness = {path for path in paths if harness_path(path)}
+    unknown = set()
+    for path in paths - workspace:
+        file = root / path
+        if file.name == "Cargo.toml" and file.parent not in packages:
+            workspace.add(path)
+            continue
+        owner = next((parent for parent in file.parents if parent in packages), None)
+        if owner is not None:
+            owned.add(owner)
+        elif path not in harness:
+            unknown.add(path)
+
+    if workspace:
+        owned = set(packages)
+    owners = {packages[directory]["name"] for directory in owned}
+    consumers = {
+        package["name"] for directory, package in packages.items()
+        if directory not in owned and any(
+            dependency.get("path") and (root / dependency["path"]).resolve() in owned
+            for dependency in package.get("dependencies", [])
+        )
+    }
+    return Scope(revision, paths, owners, consumers, harness, workspace, unknown)
+
+
+def affected(paths: set[str], metadata: dict) -> tuple[set[str], set[str]]:
+    selection = classify("", paths, metadata)
+    return selection.owners, selection.consumers
+
+
+def scope(base: str | None) -> Scope:
+    revision = merge_base(base)
+    paths = changes_since(revision)
+    print("Changes since", revision)
+    if not paths:
+        print("No pending edits. Specify --base REF to include committed changes.")
+    for path in sorted(paths):
+        print(" ", repr(path))
+    metadata = {"packages": []}
+    if any(not harness_path(path) or path.startswith("crates/") for path in paths):
+        if Path("Cargo.toml").exists():
+            metadata = json.loads(subprocess.check_output([
+                "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"
+            ]))
+    selection = classify(revision, paths, metadata)
+    for label, items in [
+        ("Workspace required by", selection.workspace),
+        ("Owners", selection.owners),
+        ("Direct consumers", selection.consumers),
+        ("Harness", selection.harness),
+        ("Scope decision required", selection.unknown),
+    ]:
+        if items:
+            print(label, sorted(items))
+    return selection
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", default="targeted",
+                        choices=["quick", "targeted", "harness", "full"])
+    parser.add_argument("--base")
+    parser.add_argument("--dry-run", action="store_true", required=True)
+    args = parser.parse_args()
+    print("Planned only", args.mode)
+    try:
+        selection = scope(args.base)
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
+        print("BLOCKED", error, file=sys.stderr)
+        return 2
+    return 2 if selection.unknown else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
