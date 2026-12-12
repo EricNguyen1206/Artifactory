@@ -1,6 +1,6 @@
 use super::register_wu_scheme;
 use anyhow::Result;
-use gpui::{AppContext as _, AsyncApp, AsyncWindowContext, Context, SharedString, Window, actions};
+use gpui::{AsyncApp, AsyncWindowContext, Context, SharedString, Window, actions};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use util::ResultExt;
