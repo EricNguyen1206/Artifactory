@@ -1,3 +1,4 @@
+import datetime
 import importlib.util
 import os
 import re
@@ -8,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+
+from docs import finish
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ".agents/skills/wu-dev/SKILL.md"
@@ -47,7 +50,7 @@ class DocumentTests(unittest.TestCase):
             if path.name == "ARCHITECTURE.md":
                 self.assertLess(len(source.splitlines()), 200, owner)
 
-            body = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*$", "", source)
+            body = "".join(line for _, line in finish.prose(source))
             if path.parent in (docs / "plans", docs / "specs"):
                 is_plan = path.parent == docs / "plans"
                 header = "Spec" if is_plan else "Supersedes"
@@ -55,10 +58,12 @@ class DocumentTests(unittest.TestCase):
                 suffix = "" if is_plan else "-design"
                 name = re.fullmatch(date + r"-([a-z0-9]+(?:-[a-z0-9]+)*)" + suffix, path.stem)
                 self.assertIsNotNone(name, owner)
-                references = re.findall(rf"^\*\*{header}:\*\* (.+)$", body, re.M)
-                if is_plan or f"**{header}:" in body:
-                    self.assertEqual(len(references), 1, owner)
-                    reference = references[0]
+                try:
+                    datetime.date.fromisoformat(path.name[:10])
+                    reference = finish.field(source, header, optional=not is_plan)
+                except ValueError as error:
+                    self.fail(f"{owner}: {error}")
+                if reference:
                     self.assertRegex(reference, rf"^docs/specs/{date}-{name[1]}-design\.md$", owner)
                     target = root / reference
                     self.assertFalse(target.is_symlink(), owner)
@@ -101,6 +106,21 @@ class DocumentTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, re.escape(owner)):
                     self.check_documents(self.root)
                 path.write_text(original)
+
+    def test_empty_duplicate_spec(self):
+        plan = self.root / "docs/plans/2026-01-01-demo.md"
+        plan.write_text(plan.read_text() + "**Spec:**\n")
+        with self.assertRaisesRegex(AssertionError, re.escape(plan.name)):
+            self.check_documents(self.root)
+
+    def test_invalid_dates(self):
+        for owner in ("docs/plans/2026-02-29-demo.md", "docs/specs/2026-13-01-demo-design.md"):
+            with self.subTest(owner=owner):
+                path = self.root / owner
+                path.write_text("**Spec:** docs/specs/2026-01-01-demo-design.md\n" if "plans" in owner else "")
+                with self.assertRaisesRegex(AssertionError, re.escape(owner)):
+                    self.check_documents(self.root)
+                path.unlink()
 
     def test_architecture_limit(self):
         path = self.root / "docs/ARCHITECTURE.md"
