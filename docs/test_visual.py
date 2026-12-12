@@ -27,6 +27,16 @@ class VisualTests(unittest.TestCase):
         host.start()
         self.addCleanup(host.stop)
 
+    def test_component_token_paths(self):
+        root = Path(__file__).resolve().parents[1]
+        gallery = (root / verify_ui.GALLERY).read_text()
+        for name in ("spacing.rs", "typography.rs"):
+            source = f"components/styles/{name}"
+            with self.subTest(source=source):
+                self.assertIn(source, verify_ui.ASSETS)
+                self.assertIn(f"read('{source}')", gallery)
+                self.assertTrue((root / source).is_file())
+
     def test_missing_baseline(self):
         with patch("subprocess.run") as runner:
             self.assertEqual(verify_ui.native(self.root), "BLOCKED")

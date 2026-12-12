@@ -140,7 +140,7 @@ def token_fixture(root):
     theme = Path("assets/themes/wu/wu.json")
     (root / theme).parent.mkdir(parents=True)
     shutil.copy(ROOT / theme, root / theme)
-    styles = Path("crates/ui/src/styles")
+    styles = Path("components/styles")
     (root / styles).mkdir(parents=True)
     shutil.copy(ROOT / styles / "spacing.rs", root / styles)
     typography = (ROOT / styles / "typography.rs").read_text()
@@ -311,7 +311,7 @@ class CatalogTests(unittest.TestCase):
         self.require_parser()
         from docs.scan_ui import token_snapshot
         theme = json.loads((ROOT / "assets/themes/wu/wu.json").read_text())
-        styles = ROOT / "crates/ui/src/styles"
+        styles = ROOT / "components/styles"
         tokens = token_snapshot(theme, (styles / "spacing.rs").read_text(),
                                 (styles / "typography.rs").read_text())
         self.assertEqual(tokens["spacing"][2], [4, 8, 10])
@@ -330,7 +330,7 @@ class CatalogTests(unittest.TestCase):
         subprocess.run(command, check=True, capture_output=True)
         for path, old, new, code, message in (
             (self.root / "assets/themes/wu/wu.json", "#181a21", "#abcdef", 1, "wu.json"),
-            (self.root / "crates/ui/src/styles/typography.rs", "Self::Large", "Self::Other", 2, "typography.rs"),
+            (self.root / "components/styles/typography.rs", "Self::Large", "Self::Other", 2, "typography.rs"),
             (self.page, "#181a21", "#ffffff", 1, "ui-tokens"),
             (self.design, "4, 8 and 10", "5, 8 and 10", 2, "DESIGN.md"),
         ):

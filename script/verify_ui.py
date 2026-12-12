@@ -19,8 +19,8 @@ BASELINE_NAMES = (
 RUNNER = ["cargo", "run", "--locked", "-p", "wu", "--bin", "wu_visual_test_runner",
           "--features", "visual-tests"]
 GALLERY = "docs/storybook.html"
-ASSETS = (GALLERY, "website/public/app-icon.svg", "assets/themes/wu/wu.json", "crates/ui/src/styles/spacing.rs",
-          "crates/ui/src/styles/typography.rs")
+ASSETS = (GALLERY, "website/public/app-icon.svg", "assets/themes/wu/wu.json", "components/styles/spacing.rs",
+          "components/styles/typography.rs")
 
 
 def native(root):

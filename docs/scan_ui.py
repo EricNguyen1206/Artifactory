@@ -332,7 +332,7 @@ def read_tokens(design):
         theme = json.loads(checked_path("assets/themes/wu/wu.json").read_text())
     except json.JSONDecodeError as error:
         raise ValueError(f"wu.json: {error}") from error
-    styles = Path("crates/ui/src/styles")
+    styles = Path("components/styles")
     tokens = token_snapshot(theme, checked_path(styles / "spacing.rs").read_text(),
                             checked_path(styles / "typography.rs").read_text())
     compact, default, comfortable = tokens["spacing"][2]

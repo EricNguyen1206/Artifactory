@@ -10,7 +10,7 @@ workspace = true
 
 [lib]
 name = "ui"
-path = "src/ui.rs"
+path = "ui.rs"
 
 [dependencies]
 chrono.workspace = true

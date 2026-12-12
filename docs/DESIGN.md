@@ -345,7 +345,7 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 | ui | * | DropdownMenu | RenderOnce | Molecules | Menu | - | shared.dropdown_menu |
 | ui | * | Facepile | RenderOnce | Molecules | AvatarGroup | - | shared.avatar_group |
 | ui | * | GradientFade | RenderOnce | Atoms | Wu-specific | - | shared.gradient_fade |
-| ui | src/components/group.rs | * | Layout | Molecules | Stack | - | shared.group |
+| ui | components/group.rs | * | Layout | Molecules | Stack | - | shared.group |
 | ui | * | AnyIcon | RenderOnce | Atoms | Icon | - | shared.icon |
 | ui | * | Icon | RenderOnce | Atoms | Icon | - | shared.icon |
 | ui | * | IconWithIndicator | RenderOnce | Atoms | Badge | - | shared.icon |
@@ -384,8 +384,8 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 | ui | * | ProgressBar | RenderOnce | Atoms | LinearProgress | - | shared.progress |
 | ui | * | ProjectEmptyState | RenderOnce | Organisms | Wu-specific | - | shared.project_empty_state |
 | ui | * | RightClickMenu | Element | Organisms | Menu | - | shared.right_click_menu |
-| ui | src/components/scrollbar.rs | * | * | Organisms | Wu-specific | - | shared.scrollbar |
-| ui | src/components/stack.rs | * | Layout | Molecules | Stack | - | shared.stack |
+| ui | components/scrollbar.rs | * | * | Organisms | Wu-specific | - | shared.scrollbar |
+| ui | components/stack.rs | * | Layout | Molecules | Stack | - | shared.stack |
 | ui | * | StickyItemsElement | Element | Organisms | Wu-specific | - | shared.sticky_items_element |
 | ui | * | Tab | RenderOnce | Atoms | Tab | - | shared.tab |
 | ui | * | TabBar | RenderOnce | Molecules | Tabs | - | shared.tabs |
@@ -485,17 +485,17 @@ Storybook embeds the displayed colors from [Wu themes](../assets/themes/wu/wu.js
 
 | Need | Use |
 | --- | --- |
-| Foreground | [Color](../crates/ui/src/styles/color.rs) provides Default for content, Muted for supporting text and Accent for emphasis. Use semantic status colors for feedback. |
-| Surface | Resolve backgrounds and borders through the active [theme](../crates/theme). Check contrast in light and dark themes. |
-| Spacing | [DynamicSpacing](../crates/ui/src/styles/spacing.rs) follows density. Base8 maps to 4, 8 and 10 px for compact, default and comfortable density respectively at 100% scale. |
-| Depth | Match surrounding [elevation](../crates/ui/src/styles/elevation.rs) for panels and overlays. |
+| Foreground | [Color](../components/styles/color.rs) provides Default for content, Muted for supporting text and Accent for emphasis. Use semantic status colors for feedback. |
+| Surface | Resolve backgrounds and borders through the active [theme](../components/theme). Check contrast in light and dark themes. |
+| Spacing | [DynamicSpacing](../components/styles/spacing.rs) follows density. Base8 maps to 4, 8 and 10 px for compact, default and comfortable density respectively at 100% scale. |
+| Depth | Match surrounding [elevation](../components/styles/elevation.rs) for panels and overlays. |
 
 ## Typography
 
-Use [StyledTypography](../crates/ui/src/styles/typography.rs) with `font_ui(cx)` for controls and `font_buffer(cx)` for code. Prefer `text_ui(cx)` for body text, `text_ui_sm(cx)` for metadata and `text_ui_lg(cx)` for emphasis. Check truncation with enlarged UI text.
+Use [StyledTypography](../components/styles/typography.rs) with `font_ui(cx)` for controls and `font_buffer(cx)` for code. Prefer `text_ui(cx)` for body text, `text_ui_sm(cx)` for metadata and `text_ui_lg(cx)` for emphasis. Check truncation with enlarged UI text.
 
 ## Component patterns
 
-Start with the [component exports](../crates/ui/src/components.rs). Compose existing controls and preserve their focus, keyboard and disabled behavior. Use stable element IDs for interactive rows. Follow the [icon guidelines](../crates/icons/README.md) for new glyphs.
+Start with the [component exports](../components/components.rs). Compose existing controls and preserve their focus, keyboard and disabled behavior. Use stable element IDs for interactive rows. Follow the [icon guidelines](../crates/icons/README.md) for new glyphs.
 
 See the [action row example](design.mdx) for a concrete composition and interaction checks.
