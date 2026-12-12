@@ -1,0 +1,193 @@
+# Atomic Components Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Make every native Wu screen and shared control discoverable under components/ while preserving behavior and saved state.
+
+**Architecture:** Move existing packages intact where possible. Organize shared code by composition and private views by feature. Keep the existing dependency direction and flat Rust imports.
+
+**Tech Stack:** Pinned Rust, Cargo workspace, GPUI, Python 3.10+, tree-sitter, Storybook and Wu verification scripts.
+
+**Spec:** docs/specs/2026-12-12-atomic-components-design.md
+
+## Global Constraints
+
+- Use snake_case files and PascalCase types. Preserve Wu styling, constructor semantics, keyboard behavior, accessibility and visual output.
+- No React dependency, redesign, new screens or placeholder layouts. Website UI is out of scope.
+- No new page-to-page dependencies. Keep runtime identifiers, action namespaces, settings keys, persistence formats and registration order stable.
+- Keep ui and ui::prelude flat. No permanent Rust aliases. Add a service package only for a demonstrated cycle or independent consumer.
+- Follow docs/README.md and docs/DESIGN.md. Exclude both archive directories from discovery. Use ./script/clippy. Never accept visual baselines automatically.
+
+## Review Focus
+
+1. A saved preview must reopen after a type rename or a module-only move (T3–5).
+2. A change under a nested page manifest must select the page and its consumers (T2).
+3. Two windows sharing a session must emit one notification per eligible event (T6).
+4. The badge must show 99 at 99 and 99+ at 100 (T5).
+5. Cancelling or failing an operation must leave the originating view usable (T6–8).
+
+---
+
+## File map and repeatable checks
+
+Use the spec table for all 41 shared modules. Move crates/ui/src/* to components/*, then replace components/components.rs and its module directory with atoms.rs, molecules.rs, organisms.rs and their sibling directories. Keep utilities and traits in their existing modules. Preserve the internal src/ layout of every other moved package.
+
+The embedded gallery currently identifies 62 crates/ owners. Confirm the list in T1. For each package P below, the source is crates/P/ and the destination is the listed directory plus /P/. Each row defines destinations, not build order.
+
+| Task | Destination | Packages |
+| --- | --- | --- |
+| 4 | components | theme |
+| 6 | components/pages | agent_chat |
+
+### T7 package checklist
+
+Each entry owns one move cycle in direct, non-optional dependency order. Verify enabled features in T1.
+
+- [ ] markdown → components/organisms/markdown/
+- [ ] ui_input → components/molecules/ui_input/
+- [ ] workspace → components/pages/workspace/
+- [ ] breadcrumbs → components/molecules/breadcrumbs/
+- [ ] notifications → components/organisms/notifications/
+- [ ] panel → components/templates/panel/
+- [ ] picker → components/organisms/picker/
+- [ ] platform_title_bar → components/templates/platform_title_bar/
+- [ ] remote_connection → components/pages/remote_connection/
+- [ ] svg_preview → components/pages/svg_preview/
+- [ ] ui_prompt → components/organisms/ui_prompt/
+- [ ] command_palette → components/pages/command_palette/
+- [ ] component_preview → components/pages/component_preview/
+- [ ] dev_container → components/pages/dev_container/
+- [ ] editor → components/pages/editor/
+- [ ] onboarding → components/pages/onboarding/
+- [ ] open_path_prompt → components/pages/open_path_prompt/
+- [ ] settings_profile_selector → components/pages/settings_profile_selector/
+- [ ] theme_selector → components/pages/theme_selector/
+- [ ] activity_indicator → components/molecules/activity_indicator/
+- [ ] call_hierarchy → components/pages/call_hierarchy/
+- [ ] db_client → components/pages/db_client/
+- [ ] debugger_tools → components/pages/debugger_tools/
+- [ ] diagnostics → components/pages/diagnostics/
+- [ ] encoding_selector → components/pages/encoding_selector/
+- [ ] extensions_ui → components/pages/extensions_ui/
+- [ ] git_ui_core → components/organisms/git_ui_core/
+- [ ] go_to_line → components/pages/go_to_line/
+- [ ] image_viewer → components/pages/image_viewer/
+- [ ] inspector_ui → components/pages/inspector_ui/
+- [ ] language_onboarding → components/pages/language_onboarding/
+- [ ] language_selector → components/pages/language_selector/
+- [ ] language_tools → components/pages/language_tools/
+- [ ] line_ending_selector → components/pages/line_ending_selector/
+- [ ] lsp_command_selector → components/pages/lsp_command_selector/
+- [ ] markdown_preview → components/pages/markdown_preview/
+- [ ] picker_preview → components/pages/picker_preview/
+- [ ] recent_projects → components/pages/recent_projects/
+- [ ] snippets_ui → components/pages/snippets_ui/
+- [ ] tab_switcher → components/pages/tab_switcher/
+- [ ] tabular_data_preview → components/pages/tabular_data_preview/
+- [ ] tasks_ui → components/pages/tasks_ui/
+- [ ] terminal_view → components/pages/terminal_view/
+- [ ] toolchain_selector → components/pages/toolchain_selector/
+- [ ] ai_workflow → components/pages/ai_workflow/
+- [ ] auto_update_ui → components/pages/auto_update_ui/
+- [ ] file_finder → components/pages/file_finder/
+- [ ] git_ui → components/pages/git_ui/
+- [ ] lsp_locations → components/pages/lsp_locations/
+- [ ] outline → components/pages/outline/
+- [ ] project_panel → components/pages/project_panel/
+- [ ] search → components/pages/search/
+- [ ] title_bar → components/templates/title_bar/
+- [ ] debugger_ui → components/pages/debugger_ui/
+- [ ] keymap_editor → components/pages/keymap_editor/
+- [ ] outline_panel → components/pages/outline_panel/
+- [ ] settings_ui → components/pages/settings_ui/
+
+T8 handles wu. Keep gpui and component runtime/registry code under crates/. Classify ComponentExample and ComponentExampleGroup as preview infrastructure. Inspect any application-specific views in those owners in T1. Do not move platform backends with title bar views.
+
+**Move cycle** — repeat for each package, using the package checkboxes below. Use the package name from Cargo metadata as P. Start each cycle from the preceding green commit.
+
+1. Assert the target path with `test -f "$DEST/Cargo.toml"` (fails before move). Capture `cargo tree --locked -i "$P"` and existing package tests.
+2. Use git mv. Update root Cargo.toml members, workspace dependencies, relative paths in consumers, includes, assets, build scripts, CI and current guide links in the same change. Check package-relative paths against the new depth. Preserve package names, features and entry points.
+3. Run `cargo metadata --locked --offline --no-deps --format-version 1`. Require the expected manifest, unchanged consumer names and no unexplained package delta. Recheck the target path. Refresh with `python3 docs/scan_ui.py` then require `python3 docs/scan_ui.py --check` exit 0.
+4. Run `cargo fmt -p "$P" -- --check`, `cargo check --locked -p "$P"`, `cargo test --locked -p "$P"`, `./script/clippy -p "$P"` and check each direct consumer with cargo check --locked -p. Require exit 0 and compare test counts.
+5. Review the staged diff with rename detection. Record test counts, change in production Rust lines across both roots and package count, explaining any growth. Commit only reviewed paths with `git commit -m "Move $P to $DEST" -- "${paths[@]}"` after staging that explicit path list. Stop on regression and repair the current batch before continuing.
+
+### Task 1 — Establish a migration baseline
+
+**Files and interfaces** — docs/scan_ui.py inventory() returns [symbol, path, line, kind] rows. Use docs/storybook.html, Cargo.toml and this plan. Keep raw evidence outside Git.
+
+- [ ] Record BASE as the actual integration fork commit. Run `python3 docs/scan_ui.py --check` with docs/DESIGN.md dependencies. Resolve stale rows before counting.
+- [ ] Check the order below against enabled dependencies and adjust the checklist for newly discovered owners. Compare `cargo metadata --locked --format-version 1` with the catalog. For each source symbol record owner, target file/name, consumers and any exception in the migration evidence. Expand macros, inline layouts, helper-only owners and non-gallery files manually. Review scripts and active workflows for old paths.
+- [ ] Capture current component IDs and preview names via component::components().components() after registration. Save baseline screenshots, keyboard, failure and cancellation results and production line counts using the same set of tracked non-test Rust paths before and after each batch.
+- [ ] Unless explicitly waived, create docs/specs/2026-12-12-atomic-components.html for interactive review of Preview restoration, badges, tabs and chat states. Record explicit approval or waiver before native edits.
+- [ ] Commit the checklist and any prototype by path with message “Record UI migration baseline”.
+
+### Task 2 — Teach tooling about both roots
+
+**Files and interfaces** — script/verify affected(paths: set[str], metadata: dict) returns (owners, consumers). Keep docs/scan_ui.py entries(path), inventory() and review_exports(catalog) row format unchanged. Test in docs/test_scope.py, docs/test_catalog.py and docs/test_report.py.
+
+- [ ] Add test_nested_page_owner with metadata for components/Cargo.toml (ui), components/pages/agent_chat/Cargo.toml and crates/wu/Cargo.toml pointing to agent_chat. Assert `affected({"components/pages/agent_chat/src/chat_view.rs"}, metadata) == ({"agent_chat"}, {"wu"})`. In test_components_scan assert a components-only Rust diff schedules docs/scan_ui.py --check.
+- [ ] Add test_atomic_inventory with the existing demo fixture plus components/atoms/demo.rs defining Render for NewDemo. Assert both names occur once, an omitted export warns and a symlink is rejected.
+- [ ] Run `python3 -m unittest docs.test_scope docs.test_catalog docs.test_report`. Expect scanner and scheduling failures. Existing nearest-manifest selection should pass.
+- [ ] Add components to the scanner Git pathspec and verify scan trigger. Cover both transitional and final export files, shared layout functions and checked paths. Reuse nearest-manifest selection.
+- [ ] Repeat the tests with parser dependencies installed. Require green with no skipped new tests. Commit “Scan and verify nested component packages”.
+
+### Task 3 — Protect saved Preview identity
+
+**Files and interfaces** — crates/component/src/component.rs supplies Component::id() -> ComponentId. In crates/component_preview/src/component_preview.rs extract the existing restore lookup as `fn restored_page(saved: &str, registry: &component::ComponentRegistry) -> PreviewPage`.
+
+- [ ] Add test_saved_preview_identity. For each T1 saved ID linked into the component_preview test binary assert `matches!(restored_page(saved, &registry), PreviewPage::Component(id) if id.0 == saved)`. Assert AllComponents and an unknown string both return PreviewPage::AllComponents. Cover the literal TabBar and a default module-qualified ID.
+- [ ] Run `cargo test --locked -p component_preview test_saved_preview_identity`. Expect missing helper.
+- [ ] Reuse the existing lookup and fallback in the helper and deserializer. Initialize the test registry via component::init(). For each moved registered type whose default would change, override `fn id() -> ComponentId` in its existing Component impl with the original literal captured in T1. Leave already stable IDs alone.
+- [ ] Repeat the test and compare registry keys with the baseline, including count and uniqueness. Compare the full application registry separately in Wu to cover registrations absent from the test binary. Require all saved selections to resolve. Commit “Keep component preview identities stable”.
+
+### Task 4 — Move shared UI and theme
+
+**Files and interfaces** — crates/ui/Cargo.toml becomes components/Cargo.toml with [lib] path = "ui.rs". Preserve theme and ui dependencies. Update script/verify_ui.py, docs/storybook.html, docs/test_visual.py, docs/ARCHITECTURE.md and docs/DESIGN.md.
+
+- [ ] Add test_component_token_paths asserting both live spacing and typography sources resolve under components/styles/ and exist. Run `python3 -m unittest docs.test_visual` and confirm the old paths fail.
+- [ ] Run the move cycle for theme.
+- [ ] Run the move cycle for ui. Flatten only ui/src, updating the temporary shared export path and Storybook live token fetches in the same batch. Keep ui_macros separate.
+- [ ] Repeat visual tests and T3. Open offline and live galleries and verify the data-source label and links before committing the ui batch.
+
+### Task 5 — Apply Atomic Design and Material UI names
+
+**Files and interfaces** — components/ui.rs, prelude.rs, component_prelude.rs, each mapped module and its callers. Preserve constructors returning Self for Typography::new(label: impl Into<SharedString>), Badge::new(count: usize), AvatarGroup::new(faces: SmallVec<[AnyElement; 2]>) and Tabs::new(id: impl Into<ElementId>).
+
+- [ ] Add test_atomic_exports in components/ui.rs importing all four names from ui's root and checking prelude visibility for previously exported names. Construct AvatarGroup with a non-avatar element. In the current count_badge.rs test a private `fn badge_text(count: usize) -> String` used by render. Assert `[0, 99, 100, usize::MAX].map(badge_text) == ["0", "99", "99+", "99+"]`.
+- [ ] Run `cargo test --locked -p ui` before adding exports. Expect unresolved renamed symbols.
+- [ ] Apply the spec table. Split toggle.rs into atoms/checkbox.rs, atoms/switch.rs and molecules/switch_field.rs. Preserve specialized labels, menu variants and list item behavior. Re-export through ui.rs and update internal sibling imports. Replace only resolved UI symbols across callers, doctests, preview display names and examples. Retain T3 IDs.
+- [ ] Refresh the catalog. Run the ui cycle checks, T3 and `cargo check --locked --workspace`. Check pinned and unpinned tabs in workspace and confirm no old Rust imports remain. Commit “Organize shared controls and migrate their public names”.
+
+### Task 6 — Pilot the page move with Agent Chat
+
+**Files and interfaces** — crates/agent_chat/src/{agent_chat,session,notifications,agent_panel,commit_message}.rs and chat_view/persistence.rs move together. Preserve AgentStore::global(languages: Arc<LanguageRegistry>, cx: &mut App) -> Entity<Self> and agent_chat::init.
+
+- [ ] Add GPUI test_global_store_reuse in session.rs with two global lookups. Assert `assert_eq!(first.entity_id(), second.entity_id())`. Run `cargo test --locked -p agent_chat test_global_store_reuse` as a passing characterization test.
+- [ ] Run the move cycle for agent_chat. Keep notifications::watch inside the one-time creation branch. Check git_ui and wu consumers.
+- [ ] Before committing, open two windows, restore a chat, trigger one eligible background completion and count one notification. Cancel a request then simulate provider failure. Verify no stuck progress, visible error and a usable retry. Record observed counts separately from the entity identity test.
+
+### Task 7 — Migrate the remaining packages
+
+**Files and interfaces** — use the T1 per-package checklist and exact map. Keep Editor and Workspace together with their Render impls. Retain each package's public init signature and feature flags.
+
+- [ ] Execute one move cycle per T7 checklist entry. For each mixed owner compare normal dependency edges before and after. Reject new page-to-page edges. If a cycle occurs, first restore the original edge direction and keep the owning type with its implementation.
+- [ ] Before each affected commit rerun T3 and the relevant smoke case. For editor/workspace reopen a split pane and verify focus and selection. For db_client cancel a connection and fail a connection without losing the form. For ai_workflow cancel a run and verify the next run starts. For selectors test Escape and focus return. For remaining pages open and close the registered view and compare with T1.
+- [ ] Verify `cargo test --locked -p db_client -p ai_workflow` and the Linux workflow's `cargo build --release -p wu` succeed. Update .github/workflows/build-linux.yml only where changed paths require it.
+
+### Task 8 — Move Wu shell views and close coverage gaps
+
+**Files and interfaces** — crates/wu/src/wu.rs (AboutWindow), wu/quick_action_bar.rs and its preview, wu/open_url_modal.rs and wu/move_to_applications.rs. Keep crates/wu/src/main.rs startup and visual_test_runner.rs in wu.
+
+- [ ] Add a catalog assertion in docs/test_catalog.py that no production view from the T1 shell list remains under crates/wu/src/. Run `python3 -m unittest docs.test_catalog` and expect the named shell rows to fail.
+- [ ] Move those views to components/pages/wu_shell/src/ with library root wu_shell.rs and workspace package wu_shell. The binary remains under crates/wu and consumes the shell package. Pass app-only actions through existing GPUI dispatch. Keep startup and action registration order intact. Include macro-only views found in T1. Update Cargo.toml and crates/wu/Cargo.toml and refresh Cargo.lock for a new package.
+- [ ] Remove obsolete UI path fallbacks from the scanner, tests and scripts. Refresh the index and run the catalog tests plus T3. Compare T1 rows by mapped symbol, owner and kind, accounting for splits explicitly. Require zero unexplained losses and zero unclassified production views.
+- [ ] Launch `cargo run --locked -p wu --bin wu`. Check About, quick actions and cancelling the URL modal. Commit “Move application views and finalize component discovery”.
+
+### Task 9 — Verify the complete branch
+
+**Files and interfaces** — record evidence beside this plan's checkboxes. Use BASE from T1.
+
+- [ ] Run `./script/verify harness` and `./script/verify targeted --base "$BASE"`. Review owners, consumers, omissions and actual test counts.
+- [ ] Run `./script/verify full --base "$BASE"` and `./script/verify ui --base "$BASE"`. Require PASS (0). Record Chrome at 375 and 1280 px, offline and live previews, native macOS Metal results with reviewed fixtures, both densities and enlarged text. Missing evidence stays open.
+- [ ] Review `git diff --check "$BASE"`, the complete rename-aware diff, staged, unstaged and new paths excluding archives. Compare line and package counts with T1, confirm no unintended UI duplication and record coverage gaps.
+- [ ] Commit verification evidence by path. Only after all agreed checks pass and tasks are complete use the Wu finishing workflow from docs/README.md. Leave this plan active on FAIL or PARTIAL. Do not publish or integrate automatically.
