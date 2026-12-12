@@ -133,7 +133,7 @@ esac
 <!-- ui-owners:start -->
 | package | domain | scope |
 | --- | --- | --- |
-| a | shared | shared |
+| a | framework | framework |
 | web | web | framework |
 <!-- ui-owners:end -->
 <!-- ui-page-edges:start -->
@@ -144,6 +144,7 @@ esac
 | owner | module | symbol | kind | level | role | aliases | story |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | a | * | Demo | Render | Atoms | Badge | - | shared.demo |
+| web | * | Demo | React | Atoms | Badge | - | - |
 <!-- ui-rules:end -->
 """)
         (self.root / "crates/a/Cargo.toml").touch()

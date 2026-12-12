@@ -4,8 +4,6 @@ pub(crate) mod mac_only_instance;
 #[cfg(target_os = "macos")]
 pub(crate) mod move_to_applications;
 mod open_listener;
-mod open_url_modal;
-mod quick_action_bar;
 pub mod remote_debug;
 #[cfg(all(target_os = "macos", feature = "visual-tests"))]
 pub mod visual_tests;
@@ -32,11 +30,9 @@ use git_ui::staged_diff::StagedDiffToolbar;
 use git_ui::unstaged_diff::UnstagedDiffToolbar;
 use git_ui_core::file_diff_view::FileDiffStyleToolbar;
 use gpui::{
-    Action, App, AppContext as _, ClipboardItem, Context, DismissEvent, Element, Entity,
-    FocusHandle, Focusable, Image, ImageFormat, KeyBinding, ParentElement, PathPromptOptions,
-    PromptButton, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt, TitlebarOptions,
-    UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    actions, image_cache, img, point, px, retain_all,
+    Action, App, AppContext as _, ClipboardItem, Context, Entity, Focusable, KeyBinding,
+    PathPromptOptions, ReadGlobal, Task, TaskExt, TitlebarOptions, UpdateGlobal, WeakEntity,
+    Window, WindowHandle, WindowKind, WindowOptions, actions, point, px,
 };
 use i18n::{n, t};
 use image_viewer::ImageInfo;
@@ -44,7 +40,6 @@ use language::Capability;
 use language_onboarding::BasedPyrightBanner;
 use language_tools::lsp_button::{self, LspButton};
 use language_tools::lsp_log_view::LspLogToolbarItemView;
-use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use onboarding::multibuffer_hint::MultibufferHint;
 pub use open_listener::*;
 use outline_panel::OutlinePanel;
@@ -58,9 +53,8 @@ use project::{
     project_settings::{SettingsObserver, SettingsObserverEvent},
 };
 use project_panel::ProjectPanel;
-use quick_action_bar::QuickActionBar;
 use recent_projects::open_remote_project;
-use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
+use release_channel::ReleaseChannel;
 use rope::Rope;
 use search::project_search::ProjectSearchBar;
 use search::search_panel::SearchPanel;
@@ -72,6 +66,7 @@ use settings::{
 };
 #[cfg(debug_assertions)]
 use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
+use wu_shell::{QuickActionBar, notifications, prompts};
 
 use std::{
     borrow::Cow,
@@ -82,17 +77,15 @@ use std::{
 use terminal_view::terminal_panel::{self, TerminalPanel};
 use theme::{ActiveTheme, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeSettings, load_user_theme};
-use ui::{Navigable, NavigableEntry, PopoverMenuHandle, TintColor, prelude::*};
-use util::markdown::MarkdownString;
+use ui::{PopoverMenuHandle, prelude::*};
 use util::rel_path::RelPath;
 use util::{ResultExt, asset_str, maybe};
 use uuid::Uuid;
-use workspace::notifications::{NotificationId, dismiss_app_notification, show_app_notification};
+use workspace::notifications::{NotificationId, dismiss_app_notification};
 
 use workspace::{
-    AppState, MultiWorkspace, NewFile, NewWindow, OpenLog, Toast, Workspace, WorkspaceSettings,
-    create_and_open_local_file, notifications::simple_message_notification::MessageNotification,
-    open_new,
+    AppState, MultiWorkspace, NewFile, NewWindow, OpenLog, Workspace, WorkspaceSettings,
+    create_and_open_local_file, open_new,
 };
 use workspace::{CloseProject, CloseWindow, RestoreBanner, with_active_or_new_workspace};
 use workspace::{Pane, notifications::DetachAndPromptErr};
@@ -285,7 +278,12 @@ pub fn init(cx: &mut App) {
         });
     })
     .on_action(|_: &About, cx| {
-        open_about_window(cx);
+        let icon = match ReleaseChannel::global(cx) {
+            ReleaseChannel::Dev => include_bytes!("../resources/app-icon-dev.png").as_slice(),
+            ReleaseChannel::Stable => include_bytes!("../resources/app-icon.png").as_slice(),
+        };
+
+        wu_shell::open_about_window(env!("CARGO_PKG_VERSION"), icon, cx);
     });
 }
 
@@ -529,17 +527,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
 #[allow(unused)]
 fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
     if let Err(e) = fs::fs_watcher::global(|_| {}) {
-        let message = t!(
-            "inotify_init returned {error}\n\nThis may be due to system-wide limits on inotify instances. For troubleshooting see: https://zed.dev/docs/linux",
-            error = e
-        );
-        let prompt = window.prompt(
-            PromptLevel::Critical,
-            &t!("Could not start inotify"),
-            Some(message.as_str()),
-            &[PromptButton::new(t!("Troubleshoot and Quit"))],
-            cx,
-        );
+        let prompt = prompts::file_watcher_error(e, window, cx);
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
                 cx.update(|cx| {
@@ -556,17 +544,7 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
 #[allow(unused)]
 fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
     if let Err(e) = fs::fs_watcher::global(|_| {}) {
-        let message = t!(
-            "ReadDirectoryChangesW initialization failed: {error}\n\nThis may occur on network filesystems and WSL paths. For troubleshooting see: https://zed.dev/docs/windows",
-            error = e
-        );
-        let prompt = window.prompt(
-            PromptLevel::Critical,
-            &t!("Could not start ReadDirectoryChangesW"),
-            Some(message.as_str()),
-            &[PromptButton::new(t!("Troubleshoot and Quit"))],
-            cx,
-        );
+        let prompt = prompts::file_watcher_error(e, window, cx);
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
                 cx.update(|cx| {
@@ -598,22 +576,8 @@ fn show_software_emulation_warning_if_needed(
                 "https://zed.dev/docs/linux#zed-fails-to-open-windows",
             )
         };
-        let message = t!(
-            "Wu uses {graphics_api} for rendering and requires a compatible GPU.\n\nCurrently you are using a software emulated GPU ({device_name}) which\nwill result in awful performance.\n\nFor troubleshooting see: {docs_url}\nSet ZED_ALLOW_EMULATED_GPU=1 env var to permanently override.",
-            graphics_api = graphics_api,
-            device_name = specs.device_name,
-            docs_url = docs_url
-        );
-        let prompt = window.prompt(
-            PromptLevel::Critical,
-            &t!("Unsupported GPU"),
-            Some(message.as_str()),
-            &[
-                PromptButton::new(t!("Skip")),
-                PromptButton::new(t!("Troubleshoot and Quit")),
-            ],
-            cx,
-        );
+        let prompt =
+            prompts::software_gpu_warning(graphics_api, &specs.device_name, docs_url, window, cx);
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(1) {
                 cx.update(|cx| {
@@ -763,7 +727,7 @@ fn register_actions(
         })
         .register_action(|workspace, _: &OpenUrlPrompt, window, cx| {
             workspace.toggle_modal(window, cx, |window, cx| {
-                open_url_modal::OpenUrlModal::new(window, cx)
+                wu_shell::OpenUrlModal::new(window, cx)
             });
         })
         .register_action(|workspace, action: &OpenBrowser, _window, cx| {
@@ -979,17 +943,7 @@ fn register_actions(
                 workspace.update_in(cx, |workspace, _, cx| {
                     struct RegisterWuScheme;
 
-                    workspace.show_toast(
-                        Toast::new(
-                            NotificationId::unique::<RegisterWuScheme>(),
-                            t!(
-                                "wu:// links will now open in {app_name}.",
-                                app_name = ReleaseChannel::global(cx).display_name()
-                            )
-                            .to_string(),
-                        ),
-                        cx,
-                    )
+                    notifications::scheme_registered(NotificationId::unique::<RegisterWuScheme>(), workspace, cx)
                 })?;
                 Ok(())
             })
@@ -1226,216 +1180,6 @@ fn initialize_pane(
     });
 }
 
-fn open_about_window(cx: &mut App) {
-    fn about_window_icon(release_channel: ReleaseChannel) -> Arc<Image> {
-        let bytes = match release_channel {
-            ReleaseChannel::Dev => include_bytes!("../resources/app-icon-dev.png").as_slice(),
-            ReleaseChannel::Stable => include_bytes!("../resources/app-icon.png").as_slice(),
-        };
-
-        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
-    }
-
-    struct AboutWindow {
-        focus_handle: FocusHandle,
-        ok_entry: NavigableEntry,
-        copy_entry: NavigableEntry,
-        app_icon: Arc<Image>,
-        message: SharedString,
-        commit: Option<SharedString>,
-        full_version: SharedString,
-    }
-
-    impl AboutWindow {
-        fn new(cx: &mut Context<Self>) -> Self {
-            let release_channel = ReleaseChannel::global(cx);
-            let release_channel_name = release_channel.display_name();
-            let full_version: SharedString = AppVersion::global(cx).to_string().into();
-            let version = env!("CARGO_PKG_VERSION");
-
-            let debug = if cfg!(debug_assertions) {
-                "(debug)"
-            } else {
-                ""
-            };
-            let message: SharedString = format!("{release_channel_name} {version} {debug}").into();
-            let commit = AppCommitSha::try_global(cx)
-                .map(|sha| sha.full())
-                .filter(|commit| !commit.is_empty())
-                .map(SharedString::from);
-
-            Self {
-                focus_handle: cx.focus_handle(),
-                ok_entry: NavigableEntry::focusable(cx),
-                copy_entry: NavigableEntry::focusable(cx),
-                app_icon: about_window_icon(release_channel),
-                message,
-                commit,
-                full_version,
-            }
-        }
-
-        fn copy_details(&self, window: &mut Window, cx: &mut Context<Self>) {
-            let content = match self.commit.as_ref() {
-                Some(commit) => {
-                    format!(
-                        "{}\nCommit: {}\nVersion: {}",
-                        self.message, commit, self.full_version
-                    )
-                }
-                None => format!("{}\nVersion: {}", self.message, self.full_version),
-            };
-            cx.write_to_clipboard(ClipboardItem::new_string(content));
-            window.remove_window();
-        }
-    }
-
-    impl Render for AboutWindow {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let ok_is_focused = self.ok_entry.focus_handle.contains_focused(window, cx);
-            let copy_is_focused = self.copy_entry.focus_handle.contains_focused(window, cx);
-
-            Navigable::new(
-                v_flex()
-                    .id("about-window")
-                    .track_focus(&self.focus_handle)
-                    .on_action(cx.listener(|_, _: &menu::Cancel, window, _cx| {
-                        window.remove_window();
-                    }))
-                    .min_w_0()
-                    .size_full()
-                    .bg(cx.theme().colors().editor_background)
-                    .text_color(cx.theme().colors().text)
-                    .p_4()
-                    .when(cfg!(target_os = "macos"), |this| this.pt_10())
-                    .gap_4()
-                    .text_center()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap_2()
-                            .items_center()
-                            .child(img(self.app_icon.clone()).size_16().flex_none())
-                            .child(Headline::new(self.message.clone()))
-                            .when_some(self.commit.clone(), |this, commit| {
-                                this.child(
-                                    Typography::new(t!("Commit"))
-                                        .color(Color::Muted)
-                                        .size(LabelSize::XSmall),
-                                )
-                                .child(Typography::new(commit).size(LabelSize::Small))
-                            })
-                            .child(
-                                Typography::new(t!("Version"))
-                                    .color(Color::Muted)
-                                    .size(LabelSize::XSmall),
-                            )
-                            .child(
-                                Typography::new(self.full_version.clone()).size(LabelSize::Small),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .track_focus(&self.ok_entry.focus_handle)
-                                    .on_action(cx.listener(|_, _: &menu::Confirm, window, _cx| {
-                                        window.remove_window();
-                                    }))
-                                    .child(
-                                        Button::new("ok", t!("OK"))
-                                            .full_width()
-                                            .style(ButtonStyle::OutlinedGhost)
-                                            .toggle_state(ok_is_focused)
-                                            .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                                            .on_click(cx.listener(|_, _, window, _cx| {
-                                                window.remove_window();
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .track_focus(&self.copy_entry.focus_handle)
-                                    .on_action(cx.listener(
-                                        |this, _: &menu::Confirm, window, cx| {
-                                            this.copy_details(window, cx);
-                                        },
-                                    ))
-                                    .child(
-                                        Button::new("copy", t!("Copy"))
-                                            .full_width()
-                                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                                            .toggle_state(copy_is_focused)
-                                            .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                                            .on_click(cx.listener(|this, _event, window, cx| {
-                                                this.copy_details(window, cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .into_any_element(),
-            )
-            .entry(self.ok_entry.clone())
-            .entry(self.copy_entry.clone())
-        }
-    }
-
-    impl Focusable for AboutWindow {
-        fn focus_handle(&self, _cx: &App) -> FocusHandle {
-            self.ok_entry.focus_handle.clone()
-        }
-    }
-
-    // Don't open about window twice
-    if let Some(existing) = cx
-        .windows()
-        .into_iter()
-        .find_map(|w| w.downcast::<AboutWindow>())
-    {
-        existing
-            .update(cx, |about_window, window, cx| {
-                window.activate_window();
-                about_window.ok_entry.focus_handle.focus(window, cx);
-            })
-            .log_err();
-        return;
-    }
-
-    let window_size = Size {
-        width: px(440.),
-        height: px(300.),
-    };
-
-    cx.open_window(
-        WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some(t!("About Wu")),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(12.), px(12.))),
-            }),
-            window_bounds: Some(WindowBounds::centered(window_size, cx)),
-            is_resizable: false,
-            is_minimizable: false,
-            kind: WindowKind::Floating,
-            app_id: Some(ReleaseChannel::global(cx).app_id().to_owned()),
-            ..Default::default()
-        },
-        |window, cx| {
-            let about_window = cx.new(AboutWindow::new);
-            let focus_handle = about_window.read(cx).ok_entry.focus_handle.clone();
-            window.activate_window();
-            focus_handle.focus(window, cx);
-            about_window
-        },
-    )
-    .log_err();
-}
-
 #[cfg(not(target_os = "windows"))]
 fn install_cli(
     _: &mut Workspace,
@@ -1443,7 +1187,7 @@ fn install_cli(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    install_cli::install_cli_binary(window, cx)
+    install_cli::install_cli_binary::<wu_shell::CliInstallation>(window, cx)
 }
 
 static WAITING_QUIT_CONFIRMATION: AtomicBool = AtomicBool::new(false);
@@ -1470,18 +1214,7 @@ fn quit(_: &Quit, cx: &mut App) {
 
         if should_confirm && let Some(multi_workspace) = workspace_windows.first() {
             let answer = multi_workspace
-                .update(cx, |_, window, cx| {
-                    window.prompt(
-                        PromptLevel::Info,
-                        &t!("Are you sure you want to quit?"),
-                        None,
-                        &[
-                            PromptButton::ok(t!("Quit")),
-                            PromptButton::cancel(t!("Cancel")),
-                        ],
-                        cx,
-                    )
-                })
+                .update(cx, |_, window, cx| prompts::confirm_quit(window, cx))
                 .log_err();
 
             if let Some(answer) = answer {
@@ -1548,21 +1281,12 @@ fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
 
                 workspace
                     .update(cx, |workspace, cx| {
-                        workspace.show_notification(
+                        notifications::open_log_error(
                             NotificationId::unique::<OpenLogError>(),
+                            paths::log_file(),
+                            &e,
+                            workspace,
                             cx,
-                            |cx| {
-                                cx.new(|cx| {
-                                    MessageNotification::new(
-                                        t!(
-                                            "Unable to access/open log file at path {path}: {error}",
-                                            path = paths::log_file().display(),
-                                            error = format!("{e:#}")
-                                        ),
-                                        cx,
-                                    )
-                                })
-                            },
                         );
                     })
                     .ok();
@@ -1584,7 +1308,8 @@ fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
                 buffer.set_text(log, cx);
             });
 
-            let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title(t!("Log").to_string()));
+            let buffer =
+                cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title(t!("Log").to_string()));
 
             let editor = cx
                 .new_window_entity(|window, cx| {
@@ -1637,20 +1362,7 @@ fn notify_settings_errors(result: settings::SettingsParseResult, is_user: bool, 
                 .downcast_ref::<InvalidSettingsError>()
                 .is_none_or(|error| !matches!(error, InvalidSettingsError::LocalSettings { .. }))
             {
-                show_app_notification(id, cx, move |cx| {
-                    cx.new(|cx| {
-                        MessageNotification::new(
-                            t!("Invalid user settings file\n{error}", error = error),
-                            cx,
-                        )
-                        .primary_message(t!("Open Settings File"))
-                        .primary_icon(IconName::Settings)
-                        .primary_on_click(|window, cx| {
-                            window.dispatch_action(wu_actions::OpenSettingsFile.boxed_clone(), cx);
-                            cx.emit(DismissEvent);
-                        })
-                    })
-                });
+                notifications::settings_error(id, error, cx);
             }
         }
         None => dismiss_app_notification(&id, cx),
@@ -1688,17 +1400,7 @@ fn init_global_config_error_notifications(cx: &mut App) {
                         i18n::translate(message_template),
                         &[("error", &error as &dyn std::fmt::Display)],
                     );
-                    show_app_notification(id, cx, move |cx| {
-                        cx.new(|cx| {
-                            MessageNotification::new(message.clone(), cx)
-                                .primary_message(t!("Open File"))
-                                .primary_icon(IconName::Settings)
-                                .primary_on_click(move |window, cx| {
-                                    on_click(window, cx);
-                                    cx.emit(DismissEvent);
-                                })
-                        })
-                    });
+                    notifications::config_error(id, message, on_click, cx);
                 }
             }
         })
@@ -1849,88 +1551,24 @@ pub fn handle_keymap_file_changes(
                         if !key_bindings.is_empty() {
                             reload_keymaps(cx, key_bindings);
                         }
-                        show_keymap_file_load_error(notification_id.clone(), error_message, cx);
+                        notifications::show_keymap_file_load_error(
+                            notification_id.clone(),
+                            error_message,
+                            cx,
+                        );
                     }
                     KeymapFileLoadResult::JsonParseFailure { error } => {
-                        show_keymap_file_json_error(notification_id.clone(), &error, cx)
+                        notifications::show_keymap_file_json_error(
+                            notification_id.clone(),
+                            &error,
+                            cx,
+                        )
                     }
                 }
             });
         }
     })
     .detach();
-}
-
-fn show_keymap_file_json_error(
-    notification_id: NotificationId,
-    error: &anyhow::Error,
-    cx: &mut App,
-) {
-    let message = t!(
-        "JSON parse error in keymap file. Bindings not reloaded.\n\n{error}",
-        error = error
-    );
-    show_app_notification(notification_id, cx, move |cx| {
-        cx.new(|cx| {
-            MessageNotification::new(message.clone(), cx)
-                .primary_message(t!("Open Keymap File"))
-                .primary_icon(IconName::Settings)
-                .primary_on_click(|window, cx| {
-                    window.dispatch_action(wu_actions::OpenKeymapFile.boxed_clone(), cx);
-                    cx.emit(DismissEvent);
-                })
-        })
-    });
-}
-
-fn show_keymap_file_load_error(
-    notification_id: NotificationId,
-    error_message: MarkdownString,
-    cx: &mut App,
-) {
-    show_markdown_app_notification(
-        notification_id,
-        error_message,
-        t!("Open Keymap File"),
-        |window, cx| {
-            window.dispatch_action(wu_actions::OpenKeymapFile.boxed_clone(), cx);
-            cx.emit(DismissEvent);
-        },
-        cx,
-    )
-}
-
-fn show_markdown_app_notification<F>(
-    notification_id: NotificationId,
-    message: MarkdownString,
-    primary_button_message: SharedString,
-    primary_button_on_click: F,
-    cx: &mut App,
-) where
-    F: 'static + Send + Sync + Fn(&mut Window, &mut Context<MessageNotification>),
-{
-    let markdown = cx.new(|cx| Markdown::new(message.0.into(), None, None, cx));
-    let primary_button_on_click = Arc::new(primary_button_on_click);
-
-    show_app_notification(notification_id, cx, move |cx| {
-        let markdown = markdown.clone();
-        let primary_button_message = primary_button_message.clone();
-        let primary_button_on_click = primary_button_on_click.clone();
-
-        cx.new(move |cx| {
-            MessageNotification::new_from_builder(cx, move |window, cx| {
-                image_cache(retain_all("notification-cache"))
-                    .child(div().text_ui(cx).child(MarkdownElement::new(
-                        markdown.clone(),
-                        MarkdownStyle::themed(MarkdownFont::Editor, window, cx),
-                    )))
-                    .into_any()
-            })
-            .primary_message(primary_button_message)
-            .primary_icon(IconName::Settings)
-            .primary_on_click_arc(primary_button_on_click)
-        })
-    })
 }
 
 fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
@@ -2290,9 +1928,7 @@ fn open_local_file(
     } else {
         struct NoOpenFolders;
 
-        workspace.show_notification(NotificationId::unique::<NoOpenFolders>(), cx, |cx| {
-            cx.new(|cx| MessageNotification::new(t!("This project has no folders open."), cx))
-        });
+        notifications::no_open_folders(NotificationId::unique::<NoOpenFolders>(), workspace, cx);
         None
     }
 }

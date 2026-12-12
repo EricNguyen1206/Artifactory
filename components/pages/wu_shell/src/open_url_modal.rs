@@ -1,5 +1,5 @@
 use editor::Editor;
-use gpui::{AppContext as _, DismissEvent, Entity, EventEmitter, Focusable, ReadGlobal, Styled};
+use gpui::{AppContext as _, DismissEvent, Entity, EventEmitter, Focusable, Styled};
 use i18n::t;
 use ui::{
     ActiveTheme, App, Color, Context, FluentBuilder, InteractiveElement, IntoElement, LabelCommon,
@@ -7,8 +7,6 @@ use ui::{
     v_flex,
 };
 use workspace::ModalView;
-
-use super::{OpenListener, RawOpenRequest};
 
 pub struct OpenUrlModal {
     editor: Entity<Editor>,
@@ -56,10 +54,7 @@ impl OpenUrlModal {
 
         // Handle wu:// URLs internally.
         if url.starts_with("wu://") || url.starts_with("wu-cli://") {
-            OpenListener::global(cx).open(RawOpenRequest {
-                urls: vec![url],
-                ..Default::default()
-            });
+            window.dispatch_action(Box::new(wu_actions::OpenWuUrl { url: url.into() }), cx);
             cx.emit(DismissEvent);
             return;
         }

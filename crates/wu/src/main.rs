@@ -20,7 +20,6 @@ use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, Upda
 use gpui_platform;
 
 use gpui_tokio::Tokio;
-use i18n::t;
 use language::LanguageRegistry;
 use onboarding::{FIRST_OPEN, show_onboarding_view};
 use project_panel::ProjectPanel;
@@ -49,8 +48,8 @@ use theme_settings::load_user_theme;
 use util::ResultExt;
 use uuid::Uuid;
 use workspace::{
-    AppState, MultiWorkspace, SerializedWorkspaceLocation, SessionWorkspace, Toast, WorkspaceDb,
-    WorkspaceSettings, WorkspaceStore, notifications::NotificationId, restore_multiworkspace,
+    AppState, MultiWorkspace, SerializedWorkspaceLocation, SessionWorkspace, WorkspaceDb,
+    WorkspaceSettings, WorkspaceStore, restore_multiworkspace,
 };
 use wu::{
     OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
@@ -74,32 +73,8 @@ fn build_application() -> Application {
 }
 
 fn files_not_created_on_launch(errors: HashMap<io::ErrorKind, Vec<&Path>>) {
-    let message = "Wu failed to launch";
-    let error_details = errors
-        .into_iter()
-        .flat_map(|(kind, paths)| {
-            #[allow(unused_mut)] // for non-unix platforms
-            let mut error_kind_details = match paths.len() {
-                0 => return None,
-                1 => format!(
-                    "{kind} when creating directory {:?}",
-                    paths.first().expect("match arm checks for a single entry")
-                ),
-                _many => format!("{kind} when creating directories {paths:?}"),
-            };
-
-            #[cfg(unix)]
-            {
-                if kind == io::ErrorKind::PermissionDenied {
-                    error_kind_details.push_str("\n\nConsider using chown and chmod tools for altering the directories permissions if your user has corresponding rights.\
-                        \nFor example, `sudo chown $(whoami):staff ~/.config` and `chmod +uwrx ~/.config`");
-                }
-            }
-
-            Some(error_kind_details)
-        })
-        .collect::<Vec<_>>().join("\n\n");
-
+    let message = wu_shell::prompts::LAUNCH_ERROR;
+    let error_details = wu_shell::prompts::launch_error_details(errors);
     eprintln!("{message}: {error_details}");
     build_application()
         .with_quit_mode(QuitMode::Explicit)
@@ -109,13 +84,7 @@ fn files_not_created_on_launch(errors: HashMap<io::ErrorKind, Vec<&Path>>) {
             }) {
                 window
                     .update(cx, |_, window, cx| {
-                        let response = window.prompt(
-                            gpui::PromptLevel::Critical,
-                            message,
-                            Some(&error_details),
-                            &["Exit"],
-                            cx,
-                        );
+                        let response = wu_shell::prompts::launch_error(&error_details, window, cx);
 
                         cx.spawn_in(window, async move |_, cx| {
                             response.await?;
@@ -1202,16 +1171,6 @@ pub(crate) async fn restore_or_create_workspace(
         }
 
         if error_count > 0 {
-            let message = if error_count == 1 {
-                t!("Failed to restore 1 workspace. Check logs for details.").to_string()
-            } else {
-                t!(
-                    "Failed to restore {count} workspaces. Check logs for details.",
-                    count = error_count
-                )
-                .to_string()
-            };
-
             // Try to find an active workspace to show the toast
             let toast_shown = cx.update(|cx| {
                 if let Some(window) = cx.active_window()
@@ -1221,7 +1180,7 @@ pub(crate) async fn restore_or_create_workspace(
                         .update(cx, |multi_workspace, _, cx| {
                             multi_workspace.workspace().update(cx, |workspace, cx| {
                                 workspace.show_toast(
-                                    Toast::new(NotificationId::unique::<()>(), message.clone()),
+                                    wu_shell::notifications::workspace_restore_error(error_count),
                                     cx,
                                 )
                             });
@@ -1241,9 +1200,9 @@ pub(crate) async fn restore_or_create_workspace(
                         Default::default(),
                         app_state.clone(),
                         cx,
-                        |workspace, _window, cx| {
+                        move |workspace, _window, cx| {
                             workspace.show_toast(
-                                Toast::new(NotificationId::unique::<()>(), message),
+                                wu_shell::notifications::workspace_restore_error(error_count),
                                 cx,
                             );
                         },

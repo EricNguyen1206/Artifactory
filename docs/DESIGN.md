@@ -94,9 +94,10 @@ The scanner resolves native owners from the nearest Cargo manifest. Scope descri
 | web | web | framework |
 | workspace | workspace | page |
 | wu | workspace | page |
+| wu_shell | workspace | page |
 <!-- ui-owners:end -->
 
-Keep ui independent of pages. Pages may retain the existing normal local dependencies below. Use Cargo package names across both roots. Build and development dependencies are outside this boundary.
+Keep ui independent of pages. Pages may retain the existing normal local dependencies below. Use Cargo package names across both roots. Build and development dependencies are outside this boundary. The Wu binary remains here to constrain its startup dependencies. Its [application views](../components/pages/wu_shell/src/wu_shell.rs) inherit only the existing editor, preview, search and workspace dependencies they use.
 
 <!-- ui-page-edges:start -->
 | page | dependencies |
@@ -148,10 +149,11 @@ Keep ui independent of pages. Pages may retain the existing normal local depende
 | terminal_view | editor, workspace |
 | theme_selector | workspace |
 | toolchain_selector | editor, open_path_prompt, workspace |
-| wu | agent_chat, ai_workflow, auto_update_ui, call_hierarchy, command_palette, component_preview, db_client, debugger_tools, debugger_ui, dev_container, diagnostics, editor, encoding_selector, extensions_ui, file_finder, git_ui, go_to_line, image_viewer, inspector_ui, keymap_editor, language_onboarding, language_selector, language_tools, line_ending_selector, lsp_command_selector, lsp_locations, markdown_preview, onboarding, outline, outline_panel, project_panel, project_symbols, recent_projects, search, settings_profile_selector, settings_ui, snippets_ui, svg_preview, tab_switcher, tabular_data_preview, tasks_ui, terminal_view, theme_selector, toolchain_selector, workspace |
+| wu | agent_chat, ai_workflow, auto_update_ui, call_hierarchy, command_palette, component_preview, db_client, debugger_tools, debugger_ui, dev_container, diagnostics, editor, encoding_selector, extensions_ui, file_finder, git_ui, go_to_line, image_viewer, inspector_ui, keymap_editor, language_onboarding, language_selector, language_tools, line_ending_selector, lsp_command_selector, lsp_locations, markdown_preview, onboarding, outline, outline_panel, project_panel, project_symbols, recent_projects, search, settings_profile_selector, settings_ui, snippets_ui, svg_preview, tab_switcher, tabular_data_preview, tasks_ui, terminal_view, theme_selector, toolchain_selector, workspace, wu_shell |
+| wu_shell | editor, markdown_preview, search, svg_preview, tabular_data_preview, workspace |
 <!-- ui-page-edges:end -->
 
-Use manifest-relative modules (website-relative for web). A wildcard module allows a unique symbol to move within its owner. A wildcard symbol gives a uniform module default, overridden by exact symbols. A wildcard kind includes all render kinds. Shared atomic directories determine composition after migration. Unmatched views outside migrated packages remain Unclassified. Helpers stay in the source index only. Separate former names with commas. A dash means no alias or story. Use a stable story ID such as `shared.badge` on a single `<template data-story="shared.badge">` in Storybook. Keep groups within one domain and level. Reserve `web.*` for React examples. For a native-only demonstration record `native(Preview ID or action) reason` instead. The scanner checks every shared record and native page, then reports remaining records without examples by domain.
+Use manifest-relative modules (website-relative for web). A wildcard module allows a unique symbol to move within its owner. A wildcard symbol gives a uniform module default, overridden by exact symbols. A wildcard kind includes all render kinds. Shared atomic directories determine composition after migration. Every application view requires a level and a declared owner in components/. Helpers stay in the source index only. Separate former names with commas. A dash means no alias or story. Use a stable story ID such as `shared.badge` on a single `<template data-story="shared.badge">` in Storybook. Keep groups within one domain and level. Reserve `web.*` for React examples. For a native-only demonstration record `native(Preview ID or action) reason` instead. The scanner checks every shared record and native page, then reports remaining records without examples by domain.
 
 <!-- ui-rules:start -->
 | owner | module | symbol | kind | level | role | aliases | story |
@@ -517,11 +519,11 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 | workspace | * | WelcomePage | Render | Pages | Wu-specific | - | workspace.welcome_page |
 | workspace | * | DraggedDock | Render | Molecules | Wu-specific | - | - |
 | workspace | * | Workspace | Render | Pages | Wu-specific | - | workspace.workspace |
-| wu | * | AboutWindow | Render | Pages | Wu-specific | - | workspace.about_window |
-| wu | * | InstallingZedModal | Render | Organisms | Wu-specific | - | - |
-| wu | * | OpenUrlModal | Render | Organisms | Wu-specific | - | - |
-| wu | * | QuickActionBar | Render | Organisms | Toolbar | - | - |
-| wu | * | QuickActionBarButton | RenderOnce | Atoms | IconButton | - | - |
+| wu_shell | * | AboutWindow | Render | Pages | Wu-specific | - | workspace.about_window |
+| wu_shell | * | InstallingZedModal | Render | Organisms | Wu-specific | - | - |
+| wu_shell | * | OpenUrlModal | Render | Organisms | Wu-specific | - | - |
+| wu_shell | * | QuickActionBar | Render | Organisms | Toolbar | - | - |
+| wu_shell | * | QuickActionBarButton | RenderOnce | Atoms | IconButton | - | - |
 <!-- ui-rules:end -->
 
 Refresh the embedded index from the repository root after moving components. Use a disposable Python environment with `tree-sitter==0.27.0` (use `tree-sitter==0.25.2` on Python 3.10), `tree-sitter-rust==0.24.2` and `tree-sitter-typescript==0.23.2`, then run `python3 docs/scan_ui.py`. The scanner indexes explicit GPUI Render, RenderOnce and Element implementations, shared layout functions, typed render helpers and named TSX components. It excludes test and example paths. Macro-generated UI, inline compositions and runtime states may be absent. Review visual examples separately when implementations change.

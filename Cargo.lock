@@ -6190,9 +6190,7 @@ dependencies = [
  "anyhow",
  "client",
  "gpui",
- "i18n",
  "log",
- "release_channel",
  "smol",
  "util",
  "workspace",
@@ -17174,7 +17172,6 @@ dependencies = [
  "log",
  "lsp_command_selector",
  "lsp_locations",
- "markdown",
  "markdown_preview",
  "menu",
  "mimalloc",
@@ -17243,6 +17240,7 @@ dependencies = [
  "workspace",
  "wu_actions",
  "wu_env_vars",
+ "wu_shell",
  "zed-reqwest",
  "zlog",
  "zlog_settings",
@@ -17264,6 +17262,34 @@ name = "wu_env_vars"
 version = "0.1.0"
 dependencies = [
  "env_var",
+]
+
+[[package]]
+name = "wu_shell"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "futures",
+ "git",
+ "gpui",
+ "i18n",
+ "install_cli",
+ "markdown",
+ "markdown_preview",
+ "menu",
+ "project",
+ "release_channel",
+ "search",
+ "settings",
+ "svg_preview",
+ "tabular_data_preview",
+ "ui",
+ "url",
+ "util",
+ "workspace",
+ "wu_actions",
 ]
 
 [[package]]

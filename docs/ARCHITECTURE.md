@@ -5,6 +5,7 @@
 | Behavior | Starting point |
 | --- | --- |
 | Application startup | [wu](../crates/wu/src/main.rs) |
+| About, quick actions, URL entry and startup prompts | [wu_shell](../components/pages/wu_shell/src/wu_shell.rs) |
 | Windows, panes and workspace actions | [workspace](../components/pages/workspace/src/workspace.rs) |
 | Editing and selection | [editor](../components/pages/editor/src/editor.rs) |
 | Agent conversation UI and model selection | [agent_chat](../components/pages/agent_chat/src/model_picker.rs) |

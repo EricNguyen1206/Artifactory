@@ -157,7 +157,7 @@ class CatalogTests(unittest.TestCase):
         (self.root / "docs").mkdir()
         self.script = self.root / "docs/scan_ui.py"
         shutil.copy(ROOT / "docs/scan_ui.py", self.script)
-        components = self.root / "crates/ui/src/components"
+        components = self.root / "components/atoms"
         components.mkdir(parents=True)
         components.with_suffix(".rs").write_text("pub use demo::*;\npub use unknown::*;")
         (components / "demo.rs").write_text("impl Render for Demo {}")
@@ -186,8 +186,7 @@ class CatalogTests(unittest.TestCase):
 <!-- ui-rules:end -->
 """)
         self.metadata = {"packages": []}
-        for package, directory in (("ui", "crates/ui"), ("agent_chat", "crates/agent_chat"),
-                                   ("moved", "components")):
+        for package, directory in (("ui", "components"), ("agent_chat", "components/pages/agent_chat")):
             manifest = self.root / directory / "Cargo.toml"
             manifest.parent.mkdir(exist_ok=True, parents=True)
             manifest.touch()
@@ -199,6 +198,48 @@ class CatalogTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
+    def test_application_views_live_in_components(self):
+        self.require_parser()
+        from docs.scan_ui import inventory
+        rows = inventory()
+        self.assertEqual([name for name, path, _, _ in rows if path.startswith("crates/wu/src/")], [])
+        self.assertTrue({
+            ("AboutWindow", "Render"), ("InstallingZedModal", "Render"),
+            ("OpenUrlModal", "Render"), ("QuickActionBar", "Render"),
+            ("QuickActionBarButton", "RenderOnce"), ("render_preview_button", "Helper"),
+        }.issubset({(name, kind) for name, path, _, kind in rows
+                    if path.startswith("components/pages/wu_shell/src/")}))
+
+    def test_rejects_incomplete_ownership_and_coverage(self):
+        self.require_parser()
+        command = [sys.executable, self.script]
+        subprocess.run(command, check=True, capture_output=True)
+        original = self.design.read_text()
+        for old, new, message in (
+            ("| ui | shared | shared |\n", "", "Undeclared owner"),
+            ("shared.demo", "-", "Missing story"),
+            ("shared.demo", "native(Demo)", "invalid story"),
+            ("| web | web | framework |", "| vanished | shared | shared |", "Unknown owner"),
+        ):
+            with self.subTest(message=message):
+                self.design.write_text(original.replace(old, new))
+                result = subprocess.run([*command, "--check"], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+        self.design.write_text(original)
+        package = self.root / "crates" / "unclassified"
+        package.mkdir(parents=True)
+        manifest = package / "Cargo.toml"
+        manifest.touch()
+        (package / "view.rs").write_text("impl Render for UnknownView {}")
+        self.metadata["packages"].append({"name": "unclassified", "manifest_path": str(manifest)})
+        (self.root / "cargo").write_text(f"#!/bin/sh\necho '{json.dumps(self.metadata)}'\n")
+        self.design.write_text(original.replace("<!-- ui-owners:end -->",
+                                               "| unclassified | workspace | page |\n<!-- ui-owners:end -->"))
+        result = subprocess.run([*command, "--check"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Unclassified", result.stderr)
+
     def contract_fixture(self):
         self.require_parser()
         from docs import scan_ui
@@ -206,15 +247,17 @@ class CatalogTests(unittest.TestCase):
         root.start()
         self.addCleanup(root.stop)
         rows = [
-            ["ChatView", "crates/agent_chat/src/chat_view.rs", 4163, "Render"],
+            ["ChatView", "components/pages/agent_chat/src/chat_view.rs", 4163, "Render"],
             ["ChatView", "website/src/components/WuWindow.tsx", 460, "React"],
-            ["ModelPicker", "crates/agent_chat/src/model_picker.rs", 1600, "Render"],
+            ["ModelPicker", "components/pages/agent_chat/src/model_picker.rs", 1600, "Render"],
             ["Badge", "components/atoms/badge.rs", 19, "RenderOnce"],
-            ["render_header", "crates/agent_chat/src/chat_view.rs", 1, "Helper"],
+            ["render_header", "components/pages/agent_chat/src/chat_view.rs", 1, "Helper"],
         ]
-        policy = self.design.read_text().replace("| ui | shared", "| moved | shared").replace(
+        policy = self.design.read_text().replace(
             "| ui | * | Demo | Render | Atoms | Badge | - | shared.demo |",
-            """| moved | * | Badge | RenderOnce | Atoms | Badge | CountBadge, Counter | shared.badge |
+            """| web | * | ChatView | React | Pages | Wu-specific | - | web.chat_view |
+| agent_chat | * | ChatView | Render | Pages | Wu-specific | - | agent_chat.chat_view |
+| ui | * | Badge | RenderOnce | Atoms | Badge | CountBadge, Counter | shared.badge |
 | agent_chat | src/model_picker.rs | * | Render | Organisms | Wu-specific | - | - |
 | agent_chat | * | ModelPicker | Render | Organisms | Autocomplete | - | agent_chat.model_picker |""")
         return scan_ui.build_contract, rows, policy
@@ -264,12 +307,12 @@ class CatalogTests(unittest.TestCase):
         build, rows, policy = self.contract_fixture()
         for invalid in (policy.replace("ModelPicker", "Missing"),
                         policy.replace("Atoms", "Small"), policy.replace("Atoms", "Pages"),
-                        policy.replace("moved | *", "agent_chat | *"),
+                        policy.replace("ui | *", "agent_chat | *"),
                         policy.replace("<!-- ui-rules:end -->", policy.splitlines()[-2] + "\n<!-- ui-rules:end -->")):
             with self.assertRaises(ValueError):
                 build(rows, invalid, self.metadata)
         with self.assertRaises(ValueError):
-            build(rows + [["ModelPicker", "crates/agent_chat/src/other.rs", 1, "Render"]],
+            build(rows + [["ModelPicker", "components/pages/agent_chat/src/other.rs", 1, "Render"]],
                   policy, self.metadata)
         with self.assertRaises(ValueError):
             build(rows + [rows[0]], policy, self.metadata)
@@ -333,7 +376,7 @@ class CatalogTests(unittest.TestCase):
         command = [sys.executable, self.script]
         subprocess.run(command, check=True, capture_output=True)
         self.metadata["packages"][0]["dependencies"] = [
-            {"name": "agent_chat", "path": "crates/agent_chat", "kind": None},
+            {"name": "agent_chat", "path": "components/pages/agent_chat", "kind": None},
         ]
         (self.root / "cargo").write_text(f"#!/bin/sh\necho '{json.dumps(self.metadata)}'\n")
         result = subprocess.run([*command, "--check"], capture_output=True, text=True)
@@ -416,8 +459,8 @@ class CatalogTests(unittest.TestCase):
     def test_rejects_symlinks(self):
         self.require_parser()
         subprocess.run(["git", "add", "."], cwd=self.root, check=True)
-        for name in ("crates/ui/src/components/demo.rs", "crates/ui/src/components.rs",
-                     "website/src/demo.tsx", "docs/storybook.html", "crates/ui/src/components"):
+        for name in ("components/atoms/demo.rs", "components/atoms.rs",
+                     "website/src/demo.tsx", "docs/storybook.html", "components/atoms"):
             with self.subTest(name=name):
                 path = self.root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -454,26 +497,26 @@ class CatalogTests(unittest.TestCase):
     def test_atomic_inventory(self):
         self.require_parser()
         command = [sys.executable, self.script]
-        policy = self.design.read_text().replace("| agent_chat | agent_chat | page |", "| moved | shared | shared |")
-        for group in ("components", "atoms", "molecules", "organisms", "templates"):
+        policy = self.design.read_text()
+        for group in ("atoms", "molecules", "organisms", "templates"):
             with self.subTest(group=group):
                 directory = self.root / "components" / group
-                directory.mkdir(parents=True)
+                directory.mkdir(parents=True, exist_ok=True)
                 exports = directory.with_suffix(".rs")
-                exports.write_text(f"pub use demo::*;\npub use missing_{group}::*;\n")
-                source = directory / "demo.rs"
+                exports.write_text(f"pub use example::*;\npub use missing_{group}::*;\n")
+                source = directory / "example.rs"
                 source.write_text("impl Render for NewDemo {}\npub fn h_flex() {}\n")
 
-                level = group.title() if group != "components" else "Atoms"
+                level = group.title()
                 self.design.write_text(policy.replace(
                     "<!-- ui-rules:end -->",
-                    f"| moved | {group}/demo.rs | * | * | {level} | Layout | - | native(Demo) needs GPUI |\n<!-- ui-rules:end -->"))
+                    f"| ui | {group}/example.rs | * | * | {level} | Layout | - | native(Demo) needs GPUI |\n<!-- ui-rules:end -->"))
                 result = subprocess.run(command, check=True, capture_output=True, text=True)
                 rows = json.loads(self.page.read_text().split('id="inventory">')[1].split("</script>")[0])
                 self.assertCountEqual([row[0] for row in rows], ["Demo", "NewDemo", "h_flex"])
-                self.assertIn(["h_flex", f"components/{group}/demo.rs", 2, "Layout"], rows)
+                self.assertIn(["h_flex", f"components/{group}/example.rs", 2, "Layout"], rows)
                 self.assertIn(f"missing_{group}", result.stderr)
-                self.assertNotRegex(result.stderr, r"\bdemo\b")
+                self.assertNotRegex(result.stderr, r"\bexample\b")
                 subprocess.run([*command, "--check"], check=True, capture_output=True)
 
                 sentinel = self.root / "sentinel"
@@ -485,5 +528,5 @@ class CatalogTests(unittest.TestCase):
                     sentinel.rename(path)
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(b"symlink", result.stderr)
-            shutil.rmtree(directory)
+            source.unlink()
             exports.unlink()

@@ -131,7 +131,6 @@ line_ending_selector.workspace = true
 lsp_command_selector.workspace = true
 log.workspace = true
 lsp_locations.workspace = true
-markdown.workspace = true
 markdown_preview.workspace = true
 menu.workspace = true
 mimalloc = { version = "0.1", optional = true }
@@ -189,6 +188,7 @@ watch.workspace = true
 workspace.workspace = true
 wu_actions.workspace = true
 wu_env_vars.workspace = true
+wu_shell.workspace = true
 zlog.workspace = true
 zlog_settings.workspace = true
 ztracing.workspace = true

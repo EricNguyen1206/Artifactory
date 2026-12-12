@@ -19,8 +19,6 @@ except ImportError as error:
 
 ROOT = Path(__file__).absolute().parents[1]
 SHARED_COMPONENT_PREFIXES = (
-    "crates/ui/src/components/",
-    "components/components/",
     "components/atoms/",
     "components/molecules/",
     "components/organisms/",
@@ -192,6 +190,10 @@ def build_contract(rows: list[list], design: str, metadata: dict, helper_owners=
             raise ValueError(f"Ambiguous package: {directory}")
         packages[directory] = package["name"]
 
+    unknown = owners.keys() - set(packages.values()) - {"web"}
+    if unknown:
+        raise ValueError(f"Unknown owner packages: {sorted(unknown)}")
+
     records = {}
     modules = {}
     for symbol, path, _, kind in rows:
@@ -249,9 +251,10 @@ def build_contract(rows: list[list], design: str, metadata: dict, helper_owners=
         path = record["path"]
         if inferred != "Unclassified" and inferred != record["level"]:
             raise ValueError(f"Shared level conflicts with path: {key}")
-        if (path.startswith("components/") and not path.startswith("components/components/")
-                and record["level"] == "Unclassified"):
-            raise ValueError(f"Unclassified moved component: {key}")
+        if record["level"] == "Unclassified":
+            raise ValueError(f"Unclassified component: {key}")
+        if record["scope"] != "framework" and not path.startswith("components/"):
+            raise ValueError(f"Application view outside components/: {key}")
     return [records[identity] for identity in sorted(records)]
 
 

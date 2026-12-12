@@ -166,6 +166,7 @@ members = [
     "crates/watch",
     "crates/windows_resources",
     "components/pages/workspace",
+    "components/pages/wu_shell",
     "crates/worktree",
     "crates/worktree_benchmarks",
     "crates/wu",
@@ -363,6 +364,7 @@ workspace = { path = "components/pages/workspace" }
 worktree = { path = "crates/worktree" }
 wu_actions = { path = "crates/wu_actions" }
 wu_env_vars = { path = "crates/wu_env_vars" }
+wu_shell = { path = "components/pages/wu_shell" }
 zlog = { path = "crates/zlog" }
 zlog_settings = { path = "crates/zlog_settings" }
 ztracing = { path = "crates/ztracing" }

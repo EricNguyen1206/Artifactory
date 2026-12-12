@@ -1,14 +1,11 @@
 use super::register_wu_scheme;
 use anyhow::Result;
-use gpui::{AppContext as _, AsyncApp, Context, PromptButton, PromptLevel, Window, actions};
-use i18n::t;
-use release_channel::ReleaseChannel;
+use gpui::{AppContext as _, AsyncApp, AsyncWindowContext, Context, SharedString, Window, actions};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use util::ResultExt;
-use workspace::notifications::simple_message_notification::MessageNotification;
+use workspace::Workspace;
 use workspace::notifications::{DetachAndPromptErr, NotificationId};
-use workspace::{Toast, Workspace};
 
 actions!(
     cli,
@@ -18,8 +15,17 @@ actions!(
     ]
 );
 
-const CANT_INSTALL_DOCS_URL: &str =
-    "https://github.com/dstrml/wu/blob/main/docs/INSTALL.md#command-line";
+pub trait CliInstallUi {
+    fn show_warning(cx: &mut AsyncWindowContext);
+    fn show_failure(id: NotificationId, workspace: &mut Workspace, cx: &mut Context<Workspace>);
+    fn show_success(
+        id: NotificationId,
+        path: &Path,
+        workspace: &mut Workspace,
+        cx: &mut Context<Workspace>,
+    );
+    fn error_title() -> SharedString;
+}
 
 /// Attempts to install the CLI symlink. Returns the installed path on success,
 /// or `None` if the user dismissed the macOS administrator authentication
@@ -81,18 +87,13 @@ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
     anyhow::bail!("error running osascript: {}", stderr.trim());
 }
 
-pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
+pub fn install_cli_binary<Ui: CliInstallUi + 'static>(
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     cx.spawn_in(window, async move |workspace, cx| {
         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            let prompt = cx.prompt(
-                PromptLevel::Warning,
-                &t!("CLI should already be installed"),
-                Some(&t!(
-                    "If you installed Wu from our official release add ~/.local/bin to your PATH.\n\nIf you installed Wu from a different source like your package manager, then you may need to create an alias/symlink manually.\n\nDepending on your package manager, the CLI might be named zeditor, zedit, zed-editor or something else."
-                )),
-                &[PromptButton::ok(t!("OK"))],
-            );
-            cx.background_spawn(prompt).detach();
+            Ui::show_warning(cx);
             return Ok(());
         }
         let path = match install_script(cx.deref()).await {
@@ -104,21 +105,7 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
                 workspace.update(cx, |workspace, cx| {
                     struct CliInstallFailed;
 
-                    workspace.show_notification(
-                        NotificationId::unique::<CliInstallFailed>(),
-                        cx,
-                        |cx| {
-                            cx.new(|cx| {
-                                MessageNotification::new(
-                                    t!("You can add `wu` to your PATH manually."),
-                                    cx,
-                                )
-                                .with_title(t!("Couldn't install the Wu CLI"))
-                                .more_info_message(t!("Show me how"))
-                                .more_info_url(CANT_INSTALL_DOCS_URL)
-                            })
-                        },
-                    );
+                    Ui::show_failure(NotificationId::unique::<CliInstallFailed>(), workspace, cx);
                 })?;
                 return Ok(());
             }
@@ -127,21 +114,15 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
         workspace.update_in(cx, |workspace, _, cx| {
             struct InstalledZedCli;
 
-            workspace.show_toast(
-                Toast::new(
-                    NotificationId::unique::<InstalledZedCli>(),
-                    t!(
-                        "Installed `wu` to {path}. You can launch {app} from your terminal.",
-                        path = path.to_string_lossy(),
-                        app = ReleaseChannel::global(cx).display_name()
-                    )
-                    .to_string(),
-                ),
+            Ui::show_success(
+                NotificationId::unique::<InstalledZedCli>(),
+                &path,
+                workspace,
                 cx,
             )
         })?;
         register_wu_scheme(cx).await.log_err();
         Ok(())
     })
-    .detach_and_prompt_err(&t!("Cannot install the Wu CLI"), window, cx, |_, _, _| None);
+    .detach_and_prompt_err(&Ui::error_title(), window, cx, |_, _, _| None);
 }
