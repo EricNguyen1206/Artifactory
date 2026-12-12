@@ -164,7 +164,7 @@ class CatalogTests(unittest.TestCase):
         self.page = self.root / "docs/storybook.html"
         token_fixture(self.root)
         self.template = '<template data-story="shared.demo">Demo</template>'
-        self.page.write_text(self.template + '<script id="helper-owners">[]</script><script id="inventory">[]</script><script id="ui-contract">[]</script><script id="ui-tokens">{}</script>')
+        self.page.write_text(self.template + '<script type="application/json" id="helper-owners">[]</script><script type="application/json" id="inventory">[]</script><script type="application/json" id="ui-contract">[]</script><script type="application/json" id="ui-tokens">{}</script>')
 
         self.design = self.root / "docs/DESIGN.md"
         self.design.write_text("""Base8 maps to 4, 8 and 10
@@ -342,10 +342,31 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertIn(message, result.stderr)
 
+    def test_false_markers_and_reordered_palette(self):
+        self.require_parser()
+        command = [sys.executable, self.script]
+        subprocess.run(command, check=True, capture_output=True)
+        original = self.page.read_text()
+        for name in ("helper-owners", "inventory", "ui-contract", "ui-tokens"):
+            with self.subTest(name=name):
+                self.page.write_text(original.replace(f' id="{name}"', f' data-id="{name}"'))
+                result = subprocess.run([*command, "--check"], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(name, result.stderr)
+        prefix, block = original.split('id="ui-tokens">')
+        content, suffix = block.split("</script>", 1)
+        tokens = json.loads(content)
+        style = tokens["themes"][0]["style"]
+        style["background"] = style.pop("background")
+        self.page.write_text(prefix + 'id="ui-tokens">' + json.dumps(tokens) + "</script>" + suffix)
+        result = subprocess.run([*command, "--check"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Stale ui-tokens", result.stderr)
+
     def test_token_markers(self):
         self.require_parser()
         from docs.scan_ui import generated_block
-        marker = '<script id="ui-tokens">'
+        marker = '<script type="application/json" id="ui-tokens">'
         for source in (marker * 2, marker + '{}<script>keep()</script>', marker + '{}'):
             with self.assertRaisesRegex(ValueError, "ui-tokens"):
                 generated_block(source, "ui-tokens", {}, False)
@@ -410,7 +431,7 @@ class CatalogTests(unittest.TestCase):
         result = subprocess.run([*command, "--check"], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"unknown", result.stderr)
-        self.page.write_text(self.template + '<script id="helper-owners">[]</script><script id="inventory">invalid</script>')
+        self.page.write_text(self.template + '<script type="application/json" id="helper-owners">[]</script><script type="application/json" id="inventory">invalid</script>')
         result = subprocess.run([*command, "--check"], capture_output=True)
         self.assertEqual(result.returncode, 2)
 

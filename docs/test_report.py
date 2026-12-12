@@ -126,8 +126,8 @@ esac
         from docs.test_catalog import token_fixture
         token_fixture(self.root)
         (self.root / "docs/storybook.html").write_text(
-            '<template data-story="shared.demo">Demo</template><script id="helper-owners">[]</script>'
-            '<script id="ui-tokens">{}</script><script id="inventory">[]</script><script id="ui-contract">[]</script>')
+            '<template data-story="shared.demo">Demo</template><script type="application/json" id="helper-owners">[]</script>'
+            '<script type="application/json" id="ui-tokens">{}</script><script type="application/json" id="inventory">[]</script><script type="application/json" id="ui-contract">[]</script>')
         self.design = self.root / "docs/DESIGN.md"
         self.design.write_text("""Base8 maps to 4, 8 and 10
 <!-- ui-owners:start -->

@@ -117,6 +117,11 @@ def check_tokens(page, source):
                         [key, style.getPropertyValue('--'+key.replaceAll('.', '-'))]))}
         }""")
         require(rendered == item, f"{source}: palette mismatch for {item['name']}")
+        swatches = page.locator("#colors .swatch:visible .between").evaluate_all("""
+            rows => rows.map(row => [row.firstChild.textContent, row.querySelector('code').innerText])
+        """)
+        expected = [[key, color] for key, color in list(item["style"].items())[:12]]
+        require(swatches == expected, f"{source}: swatch mismatch for {item['name']}")
     for density in (0, 1, 2):
         page.select_option("#density", index=density)
         expected = [f"{row[density]}px" for row in saved["spacing"]]

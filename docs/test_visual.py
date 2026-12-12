@@ -119,6 +119,15 @@ class VisualTests(unittest.TestCase):
         with patch.dict(sys.modules, {"playwright.sync_api": None}):
             self.assertEqual(verify_ui.browser(self.root), "BLOCKED")
 
+    def test_swatches_match_css(self):
+        item = dict(name="Wu Dark", appearance="dark", style={"background": "#181a21"})
+        for swatches in ([["text", "#181a21"]], [["background", "#ffffff"]]):
+            page = MagicMock()
+            page.evaluate.side_effect = [{"themes": [item]}, item]
+            page.locator.return_value.evaluate_all.return_value = swatches
+            with self.assertRaisesRegex(AssertionError, "swatch"):
+                verify_ui.check_tokens(page, "Bản lưu từ Wu")
+
     def test_token_failure_then_reload(self):
         page = MagicMock()
         with patch.object(verify_ui, "check_tokens") as check:

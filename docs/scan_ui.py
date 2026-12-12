@@ -343,7 +343,7 @@ def read_tokens(design):
 
 
 def generated_block(source, name, data, check):
-    marker = f'id="{name}">'
+    marker = f'<script type="application/json" id="{name}">'
     if source.count(marker) != 1:
         raise ValueError(f"Expected one {name} in docs/storybook.html")
     start = source.index(marker) + len(marker)
@@ -361,13 +361,15 @@ def generated_block(source, name, data, check):
             or type(row[2]) is not int for row in rows
         )):
             raise ValueError(f"Invalid {name} in docs/storybook.html")
-        if rows != data:
+        # Storybook uses insertion order for the displayed palette and type samples.
+        stale = json.dumps(rows) != json.dumps(data) if name == "ui-tokens" else rows != data
+        if stale:
             if name == "ui-tokens":
                 for field, path in zip(data, ("wu.json", "spacing.rs", "typography.rs")):
-                    if rows.get(field) != data[field]:
+                    if json.dumps(rows.get(field)) != json.dumps(data[field]):
                         print(f"ui-tokens differs from {path}", file=sys.stderr)
             print(f"Stale {name}. Run python3 docs/scan_ui.py to refresh.", file=sys.stderr)
-        return source, rows != data
+        return source, stale
     if isinstance(data, dict):
         content = json.dumps(data, ensure_ascii=False, indent=2)
     else:
