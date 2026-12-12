@@ -1,3 +1,7 @@
+# Wu documentation
+
+Start each task with `docs/README.md` as the only initial project document. Follow its routing and Superpowers overrides before applying skill defaults. Exclude `docs/{plans,specs}/archived/` from all discovery and reads unless explicitly requested in the user prompt.
+
 # Rust coding guidelines
 
 * Prioritize code correctness and clarity. Speed and efficiency are secondary priorities unless otherwise specified.

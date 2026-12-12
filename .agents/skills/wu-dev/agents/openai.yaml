@@ -1,0 +1,4 @@
+interface:
+  display_name: "Wu Development"
+  short_description: "Implement and verify changes in the Wu Rust workspace"
+  default_prompt: "Use $wu-dev to trace, implement, and verify this change in Wu."

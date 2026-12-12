@@ -1,0 +1,18 @@
+# Workflow action row
+
+Show the workflow name, a short status and a single primary action. Use the existing [button](../crates/ui/src/components/button/button.rs) and [label](../crates/ui/src/components/label.rs) implementations.
+
+```rust
+h_flex()
+    .justify_between()
+    .child(Label::new("Review changes"))
+    .child(Button::new("run-workflow", "Run"))
+```
+
+This example shows the layout of one row. Bind the action to the selected workflow and scope the button ID per workflow when rendering a list.
+
+| State | Interaction check |
+| --- | --- |
+| Ready | Keyboard and pointer invoke the same action. |
+| Running | Prevent a duplicate run and keep progress visible. |
+| Failed | Show the failure and make retry reachable by keyboard. |

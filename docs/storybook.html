@@ -1,0 +1,1263 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wu · Component library & design tokens</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--background);color:var(--text);font:14px/1.5 Inter,system-ui,sans-serif}
+main{max-width:1140px;margin:auto;padding:28px 4% 56px}
+header,.row,nav,.between{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.between,.row{justify-content:space-between}
+header{border-bottom:1px solid var(--border);padding-bottom:22px}
+strong{font-size:18px;letter-spacing:-.6px}
+small,footer,code,label{color:var(--text-muted);font-size:12px}
+code{font-family:ui-monospace,monospace}
+button,select{font:inherit;color:inherit;border:1px solid var(--border);background:var(--element-background);padding:7px 12px;border-radius:7px;cursor:pointer}
+select{display:block;color:var(--text);margin-top:4px;font-size:13px}
+button:hover{background:var(--element-hover)}
+button:active{background:var(--element-active)}
+:focus-visible{outline:2px solid var(--text-accent);outline-offset:3px}
+h1{font-size:clamp(28px,4vw,42px);letter-spacing:-1.6px;margin:28px 0 2px}
+h2{font-size:17px;letter-spacing:-.3px;margin:26px 0 12px}
+p{margin:0;color:var(--text-muted)}
+section,.swatch{border-radius:12px;border:1px solid var(--border);background:var(--surface-background)}
+section{padding:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,218px),1fr));gap:10px}
+.swatch{padding:10px;min-width:0}
+.chip{height:56px;border-radius:6px;border:1px solid var(--border);margin-bottom:9px}
+.swatch .between{gap:4px;font-size:13px}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.row{padding:var(--pad);gap:var(--gap);border-radius:8px;background:var(--element-background);font-size:var(--normal)}
+.row button{padding:var(--gap) var(--pad);font-size:inherit;background:var(--surface-background)}
+.row button:hover{background:var(--element-hover)}
+.row button:active{background:var(--element-active)}
+.row small{display:block;font-size:var(--small)}
+#status{color:var(--text-accent)}
+.type,.space{display:flex;align-items:center;gap:12px;min-height:38px}
+.type code,.space code{width:94px;flex:none}
+.space i{background:var(--text-accent);height:9px;border-radius:2px}
+footer{margin-top:28px}
+a{color:var(--text-accent)}
+@media(max-width:740px){.split{grid-template-columns:1fr;gap:0}section{padding:12px}.grid{grid-template-columns:1fr 1fr}.type{flex-wrap:wrap}}
+
+[hidden]{display:none!important}
+#library{margin-top:24px}
+#library h1{margin-top:18px}
+#library p{max-width:780px}
+#views,#levels{display:flex;gap:5px;flex-wrap:wrap}
+#views{margin:22px 0}
+#views button,#levels button{border-color:transparent;background:none;color:var(--text-muted)}
+#views button[aria-pressed=true],#levels button[aria-pressed=true],.demo [aria-pressed=true]{background:var(--element-selected);color:var(--text-accent)}
+#views button:hover,#levels button:hover{background:var(--element-hover)}
+#levels small{margin-left:6px}
+#tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:20px 0 14px}
+#tools select,#query{margin:0;font:inherit;background:var(--surface-background);color:inherit;border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+#query{flex:1;min-width:min(240px,100%)}
+#tools select{max-width:100%}
+#gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:14px;align-items:start}
+article,details.record{border:1px solid var(--border);border-radius:11px;background:var(--surface-background);overflow:hidden;min-width:0}
+.demo{display:flex;align-items:center;justify-content:center;gap:var(--gap);min-height:154px;flex-wrap:wrap;padding:var(--pad);font-size:var(--normal);background:radial-gradient(var(--border) .8px,transparent .9px) 0 0/15px 15px}
+.demo>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.demo :is(button,select,input){font:inherit;max-width:100%;accent-color:var(--text-accent)}
+.demo button{padding:calc(var(--gap)*.6) var(--gap)}
+.demo .primary{background:var(--text-accent);color:var(--background);border:none;font-weight:600}
+.demo .primary:hover{filter:brightness(1.12)}
+.demo .box,.demo .pill,.demo kbd{background:var(--element-background);border:1px solid var(--border);padding:var(--gap);border-radius:7px}
+.demo .box{width:100%;display:grid;gap:var(--gap);font-size:var(--small)}
+.demo .pill,.demo kbd{font-size:var(--small);padding:3px 8px}
+.demo .pill{border-radius:20px}
+.demo .accent{color:var(--text-accent)}
+.demo .face{display:inline-grid;place-items:center;border-radius:50%;width:2.3em;height:2.3em;background:var(--element-selected);color:var(--text-accent)}
+.demo .line{height:1px;background:var(--border);width:100%}
+.demo .switch{appearance:none;width:36px;height:21px;border-radius:20px;background:var(--border);padding:3px;cursor:pointer}
+.switch:before{display:block;content:"";width:15px;height:15px;border-radius:50%;background:var(--text)}
+.switch:checked{background:var(--text-accent)}
+.switch:checked:before{transform:translateX(15px);background:var(--background)}
+.demo .ring{border:4px solid var(--border);border-top-color:var(--text-accent);border-right-color:var(--text-accent);width:32px;height:32px;border-radius:50%}
+details{padding:12px 14px;overflow-wrap:anywhere}
+article details{border-top:1px solid var(--border)}
+summary{cursor:pointer}
+summary b{margin-right:8px}
+details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
+#list{display:grid;gap:6px}
+#results{margin:14px 0;font-size:13px;color:var(--text-muted)}
+#library h2{margin-top:14px}
+#library h2 small{margin-left:8px}
+#library .record small{float:right}
+@media(max-width:600px){#library .record small{float:none;display:block}#levels button{padding:5px 7px}}
+</style>
+<main>
+<header><strong>Wu <small> / UI library</small></strong>
+<nav>
+<label>Theme<select id="theme"></select></label>
+<label>Mật độ<select id="density"><option>Compact</option><option selected>Default</option><option>Comfortable</option></select></label>
+<label>Cỡ chữ<select id="scale"><option>100%</option><option>125%</option><option>150%</option></select></label>
+</nav></header>
+<nav id="views" aria-label="Chế độ xem">
+<button data-view="samples">Component gallery</button>
+<button data-view="index">Source index</button>
+<button data-view="tokens">Design tokens</button>
+</nav>
+<div id="library">
+<h1>Component library</h1>
+<p id="intro"></p>
+<div id="tools">
+<input type="search" id="query" aria-label="Tìm component" placeholder="Tìm tên Material UI, tên Wu hoặc đường dẫn…">
+<select id="scope" aria-label="Phạm vi"><option value="">Toàn dự án</option><option value="ui">Shared UI</option><option value="native">Ứng dụng GPUI</option><option value="web">Website React</option></select>
+<button id="reset">Đặt lại</button>
+</div>
+<nav id="levels" aria-label="Atomic Design"></nav>
+<div id="results" aria-live="polite"></div>
+<div id="gallery"></div><div id="list"></div>
+</div>
+<div id="tokens">
+<h1>Design tokens</h1>
+<p id="source"></p>
+<h2>Thử trên giao diện</h2>
+<section>
+<div class="row"><div><b>Review changes</b><small id="status" aria-live="polite">Sẵn sàng</small></div><button id="run">▷ Run</button></div>
+</section>
+<h2>Bảng màu</h2><div class="grid" id="colors"></div>
+<div class="split">
+<div><h2>Typography</h2><section id="type"></section></div>
+<div><h2>Spacing</h2><section id="space"></section></div>
+</div>
+</div>
+<footer><a href="https://mui.com/material-ui/all-components/">Material UI</a> · <a href="https://atomicdesign.bradfrost.com/chapter-2/">Atomic Design</a> · HTML mô phỏng GPUI ở thang chuẩn 16 px. Font thay thế và nền trong suốt có thể khác bản native. Các thao tác chỉ minh hoạ trạng thái. <a href="DESIGN.md">DESIGN.md</a></footer>
+</main>
+<script type="application/json" id="inventory">[["ActivityIndicator", "crates/activity_indicator/src/activity_indicator.rs", 771, "Render"],
+["render_toolbar", "crates/agent_chat/src/agent_panel.rs", 600, "Helper"],
+["render_empty_state", "crates/agent_chat/src/agent_panel.rs", 664, "Helper"],
+["render_session", "crates/agent_chat/src/agent_panel.rs", 848, "Helper"],
+["render_list", "crates/agent_chat/src/agent_panel.rs", 1161, "Helper"],
+["render_group", "crates/agent_chat/src/agent_panel.rs", 1202, "Helper"],
+["EdgeFaded", "crates/agent_chat/src/agent_panel.rs", 1721, "Element"],
+["HeaderButton", "crates/agent_chat/src/agent_panel.rs", 1828, "RenderOnce"],
+["AgentPanel", "crates/agent_chat/src/agent_panel.rs", 1874, "Render"],
+["render_saved_messages", "crates/agent_chat/src/agent_panel/saved_messages.rs", 71, "Helper"],
+["render_saved_message", "crates/agent_chat/src/agent_panel/saved_messages.rs", 123, "Helper"],
+["ChatPanel", "crates/agent_chat/src/chat_panel.rs", 659, "Render"],
+["Chip", "crates/agent_chat/src/chat_style.rs", 202, "RenderOnce"],
+["render_row", "crates/agent_chat/src/chat_view.rs", 1542, "Helper"],
+["render_user_message", "crates/agent_chat/src/chat_view.rs", 1882, "Helper"],
+["render_retry", "crates/agent_chat/src/chat_view.rs", 2048, "Helper"],
+["render_worked_header", "crates/agent_chat/src/chat_view.rs", 2116, "Helper"],
+["render_reply", "crates/agent_chat/src/chat_view.rs", 2156, "Helper"],
+["render_notice", "crates/agent_chat/src/chat_view.rs", 2196, "Helper"],
+["render_generated_image", "crates/agent_chat/src/chat_view.rs", 2207, "Helper"],
+["render_turn_actions", "crates/agent_chat/src/chat_view.rs", 2285, "Helper"],
+["render_working_trailer", "crates/agent_chat/src/chat_view.rs", 2325, "Helper"],
+["render_errors", "crates/agent_chat/src/chat_view.rs", 2363, "Helper"],
+["render_tool_group", "crates/agent_chat/src/chat_view.rs", 2523, "Helper"],
+["render_tree_row", "crates/agent_chat/src/chat_view.rs", 2611, "Helper"],
+["render_subagent_chip", "crates/agent_chat/src/chat_view.rs", 2800, "Helper"],
+["render_tool_detail", "crates/agent_chat/src/chat_view.rs", 2948, "Helper"],
+["render_show_full", "crates/agent_chat/src/chat_view.rs", 3020, "Helper"],
+["render_new_chat", "crates/agent_chat/src/chat_view.rs", 3047, "Helper"],
+["render_diagram", "crates/agent_chat/src/chat_view.rs", 3138, "Helper"],
+["render_transcript", "crates/agent_chat/src/chat_view.rs", 4101, "Helper"],
+["render_subagent", "crates/agent_chat/src/chat_view.rs", 4130, "Helper"],
+["ChatView", "crates/agent_chat/src/chat_view.rs", 4163, "Render"],
+["render_attachment_strip", "crates/agent_chat/src/chat_view/attachments.rs", 302, "Helper"],
+["render_background_indicator", "crates/agent_chat/src/chat_view/background_tasks.rs", 71, "Helper"],
+["BackgroundTasksCard", "crates/agent_chat/src/chat_view/background_tasks.rs", 208, "Render"],
+["render_command_menu", "crates/agent_chat/src/chat_view/completion.rs", 694, "Helper"],
+["render_model_chip", "crates/agent_chat/src/chat_view/composer.rs", 42, "Helper"],
+["render_send_button", "crates/agent_chat/src/chat_view/composer.rs", 110, "Helper"],
+["render_attach_button", "crates/agent_chat/src/chat_view/composer.rs", 161, "Helper"],
+["render_pill", "crates/agent_chat/src/chat_view/composer.rs", 193, "Helper"],
+["render_agent_update", "crates/agent_chat/src/chat_view/composer.rs", 306, "Helper"],
+["render_move_to_panel", "crates/agent_chat/src/chat_view/composer.rs", 344, "Helper"],
+["render_footer", "crates/agent_chat/src/chat_view/composer.rs", 368, "Helper"],
+["render_status_strip", "crates/agent_chat/src/chat_view/composer.rs", 444, "Helper"],
+["render_scroll_button", "crates/agent_chat/src/chat_view/composer.rs", 456, "Helper"],
+["render_option_row", "crates/agent_chat/src/chat_view/composer.rs", 597, "Helper"],
+["render_question_text", "crates/agent_chat/src/chat_view/composer.rs", 660, "Helper"],
+["render_question_panel", "crates/agent_chat/src/chat_view/composer.rs", 731, "Helper"],
+["render_dictation_button", "crates/agent_chat/src/chat_view/dictation.rs", 273, "Helper"],
+["render_voice_track", "crates/agent_chat/src/chat_view/dictation.rs", 379, "Helper"],
+["render_dictation_status", "crates/agent_chat/src/chat_view/dictation.rs", 450, "Helper"],
+["render_diff", "crates/agent_chat/src/chat_view/diff_view.rs", 211, "Helper"],
+["render_lightbox", "crates/agent_chat/src/chat_view/image_viewer.rs", 329, "Helper"],
+["render_link_menu", "crates/agent_chat/src/chat_view/links.rs", 360, "Helper"],
+["render_outline", "crates/agent_chat/src/chat_view/outline.rs", 107, "Helper"],
+["DraggedQueued", "crates/agent_chat/src/chat_view/queue_panel.rs", 35, "Render"],
+["render_queue_panel", "crates/agent_chat/src/chat_view/queue_panel.rs", 146, "Helper"],
+["render_with_side_pane", "crates/agent_chat/src/chat_view/side_pane.rs", 226, "Helper"],
+["render_todo_panel", "crates/agent_chat/src/chat_view/todo_panel.rs", 199, "Helper"],
+["render_permission_row", "crates/agent_chat/src/model_picker.rs", 568, "Helper"],
+["render_permissions", "crates/agent_chat/src/model_picker.rs", 592, "Helper"],
+["render_setting_row", "crates/agent_chat/src/model_picker.rs", 661, "Helper"],
+["render_choice_row", "crates/agent_chat/src/model_picker.rs", 687, "Helper"],
+["render_settings", "crates/agent_chat/src/model_picker.rs", 772, "Helper"],
+["render_slider", "crates/agent_chat/src/model_picker.rs", 969, "Helper"],
+["render_star", "crates/agent_chat/src/model_picker.rs", 1181, "Helper"],
+["render_compact_row", "crates/agent_chat/src/model_picker.rs", 1212, "Helper"],
+["render_full_row", "crates/agent_chat/src/model_picker.rs", 1277, "Helper"],
+["render_list_host", "crates/agent_chat/src/model_picker.rs", 1365, "Helper"],
+["render_models", "crates/agent_chat/src/model_picker.rs", 1388, "Helper"],
+["render_tab", "crates/agent_chat/src/model_picker.rs", 1441, "Helper"],
+["render_full", "crates/agent_chat/src/model_picker.rs", 1478, "Helper"],
+["ModelPicker", "crates/agent_chat/src/model_picker.rs", 1600, "Render"],
+["SavedChatPicker", "crates/agent_chat/src/saved_chats.rs", 117, "Render"],
+["ContextCard", "crates/agent_chat/src/usage_rings.rs", 323, "Render"],
+["UsageCard", "crates/agent_chat/src/usage_rings.rs", 378, "Render"],
+["render_accounts", "crates/agent_chat/src/usage_rings.rs", 443, "Helper"],
+["render_toolbar", "crates/ai_workflow/src/canvas_view.rs", 539, "Helper"],
+["render_board", "crates/ai_workflow/src/canvas_view.rs", 725, "Helper"],
+["render_inspector", "crates/ai_workflow/src/canvas_view.rs", 1035, "Helper"],
+["render_selected_node_inspector", "crates/ai_workflow/src/canvas_view.rs", 1064, "Helper"],
+["render_iteration_record", "crates/ai_workflow/src/canvas_view.rs", 1404, "Helper"],
+["render_workflow_summary", "crates/ai_workflow/src/canvas_view.rs", 1529, "Helper"],
+["WorkflowView", "crates/ai_workflow/src/canvas_view.rs", 1637, "Render"],
+["WorkflowPanel", "crates/ai_workflow/src/panel.rs", 227, "Render"],
+["AnnouncementToastNotification", "crates/auto_update_ui/src/auto_update_ui.rs", 103, "Render"],
+["Breadcrumbs", "crates/breadcrumbs/src/breadcrumbs.rs", 48, "Render"],
+["CallHierarchyView", "crates/call_hierarchy/src/call_hierarchy.rs", 323, "Render"],
+["render_footer", "crates/call_hierarchy/src/call_hierarchy.rs", 695, "Helper"],
+["CallSignatureTooltip", "crates/call_hierarchy/src/call_hierarchy.rs", 814, "Render"],
+["CommandPalette", "crates/command_palette/src/command_palette.rs", 162, "Render"],
+["render_footer", "crates/command_palette/src/command_palette.rs", 705, "Helper"],
+["ComponentExample", "crates/component/src/component_layout.rs", 16, "RenderOnce"],
+["ComponentExampleGroup", "crates/component/src/component_layout.rs", 102, "RenderOnce"],
+["render_sidebar_entry", "crates/component_preview/src/component_preview.rs", 360, "Helper"],
+["render_scope_header", "crates/component_preview/src/component_preview.rs", 422, "Helper"],
+["render_preview", "crates/component_preview/src/component_preview.rs", 436, "Helper"],
+["render_all_components", "crates/component_preview/src/component_preview.rs", 484, "Helper"],
+["render_component_page", "crates/component_preview/src/component_preview.rs", 530, "Helper"],
+["ComponentPreview", "crates/component_preview/src/component_preview.rs", 574, "Render"],
+["render_component_status", "crates/component_preview/src/component_preview.rs", 903, "Helper"],
+["render_header", "crates/component_preview/src/component_preview.rs", 936, "Helper"],
+["render_preview", "crates/component_preview/src/component_preview.rs", 966, "Helper"],
+["ComponentPreviewPage", "crates/component_preview/src/component_preview.rs", 978, "RenderOnce"],
+["render_form", "crates/db_client/src/panel.rs", 534, "Helper"],
+["render_input_box", "crates/db_client/src/panel.rs", 625, "Helper"],
+["render_browser_nodes", "crates/db_client/src/panel.rs", 638, "Helper"],
+["DbPanel", "crates/db_client/src/panel.rs", 805, "Render"],
+["render_history_drawer", "crates/db_client/src/query_view.rs", 209, "Helper"],
+["render_table_rows", "crates/db_client/src/query_view.rs", 280, "Helper"],
+["render_results", "crates/db_client/src/query_view.rs", 377, "Helper"],
+["QueryView", "crates/db_client/src/query_view.rs", 602, "Render"],
+["DapLogToolbarItemView", "crates/debugger_tools/src/dap_log.rs", 504, "Render"],
+["DapLogView", "crates/debugger_tools/src/dap_log.rs", 944, "Render"],
+["AttachModal", "crates/debugger_ui/src/attach_modal.rs", 120, "Render"],
+["render_history_toggle_button", "crates/debugger_ui/src/debugger_panel.rs", 1337, "Helper"],
+["DebugPanel", "crates/debugger_ui/src/debugger_panel.rs", 1598, "Render"],
+["render_session_menu", "crates/debugger_ui/src/dropdown_menus.rs", 86, "Helper"],
+["render_session_menu_entry", "crates/debugger_ui/src/dropdown_menus.rs", 219, "Helper"],
+["render_mode", "crates/debugger_ui/src/new_process_modal.rs", 282, "Helper"],
+["NewProcessModal", "crates/debugger_ui/src/new_process_modal.rs", 570, "Render"],
+["AttachMode", "crates/debugger_ui/src/new_process_modal.rs", 818, "RenderOnce"],
+["render_footer", "crates/debugger_ui/src/new_process_modal.rs", 1490, "Helper"],
+["DebugSession", "crates/debugger_ui/src/session.rs", 102, "Render"],
+["RunningState", "crates/debugger_ui/src/session/running.rs", 103, "Render"],
+["SubView", "crates/debugger_ui/src/session/running.rs", 398, "Render"],
+["DraggedTabPreview", "crates/debugger_ui/src/session/running.rs", 419, "Render"],
+["render_debugger_tab", "crates/debugger_ui/src/session/running.rs", 439, "Helper"],
+["render_debugger_tab_bar", "crates/debugger_ui/src/session/running.rs", 513, "Helper"],
+["DebugTerminal", "crates/debugger_ui/src/session/running.rs", 722, "Render"],
+["render_list", "crates/debugger_ui/src/session/running/breakpoint_list.rs", 542, "Helper"],
+["render_control_strip", "crates/debugger_ui/src/session/running/breakpoint_list.rs", 579, "Helper"],
+["BreakpointList", "crates/debugger_ui/src/session/running/breakpoint_list.rs", 663, "Render"],
+["BreakpointOptionsStrip", "crates/debugger_ui/src/session/running/breakpoint_list.rs", 1374, "RenderOnce"],
+["render_submit_menu", "crates/debugger_ui/src/session/running/console.rs", 336, "Helper"],
+["render_console", "crates/debugger_ui/src/session/running/console.rs", 373, "Helper"],
+["render_query_bar", "crates/debugger_ui/src/session/running/console.rs", 402, "Helper"],
+["Console", "crates/debugger_ui/src/session/running/console.rs", 446, "Render"],
+["render_entry", "crates/debugger_ui/src/session/running/loaded_source_list.rs", 38, "Helper"],
+["LoadedSourceList", "crates/debugger_ui/src/session/running/loaded_source_list.rs", 74, "Render"],
+["render_query_bar", "crates/debugger_ui/src/session/running/memory_view.rs", 243, "Helper"],
+["render_single_memory_view_line", "crates/debugger_ui/src/session/running/memory_view.rs", 692, "Helper"],
+["MemoryView", "crates/debugger_ui/src/session/running/memory_view.rs", 849, "Render"],
+["render_entry", "crates/debugger_ui/src/session/running/module_list.rs", 124, "Helper"],
+["render_list", "crates/debugger_ui/src/session/running/module_list.rs", 250, "Helper"],
+["ModuleList", "crates/debugger_ui/src/session/running/module_list.rs", 269, "Render"],
+["render_label_entry", "crates/debugger_ui/src/session/running/stack_frame_list.rs", 543, "Helper"],
+["render_normal_entry", "crates/debugger_ui/src/session/running/stack_frame_list.rs", 570, "Helper"],
+["render_collapsed_entry", "crates/debugger_ui/src/session/running/stack_frame_list.rs", 697, "Helper"],
+["render_entry", "crates/debugger_ui/src/session/running/stack_frame_list.rs", 747, "Helper"],
+["render_list", "crates/debugger_ui/src/session/running/stack_frame_list.rs", 906, "Helper"],
+["render_control_strip", "crates/debugger_ui/src/session/running/stack_frame_list.rs", 916, "Helper"],
+["StackFrameList", "crates/debugger_ui/src/session/running/stack_frame_list.rs", 941, "Render"],
+["render_entries", "crates/debugger_ui/src/session/running/variable_list.rs", 436, "Helper"],
+["render_variable_value", "crates/debugger_ui/src/session/running/variable_list.rs", 1168, "Helper"],
+["render_watcher", "crates/debugger_ui/src/session/running/variable_list.rs", 1288, "Helper"],
+["render_scope", "crates/debugger_ui/src/session/running/variable_list.rs", 1426, "Helper"],
+["render_variable", "crates/debugger_ui/src/session/running/variable_list.rs", 1499, "Helper"],
+["VariableList", "crates/debugger_ui/src/session/running/variable_list.rs", 1616, "Render"],
+["render_footer", "crates/dev_container/src/lib.rs", 421, "Helper"],
+["render_footer", "crates/dev_container/src/lib.rs", 621, "Helper"],
+["render_initial", "crates/dev_container/src/lib.rs", 672, "Helper"],
+["render_error", "crates/dev_container/src/lib.rs", 715, "Helper"],
+["render_retrieved_templates", "crates/dev_container/src/lib.rs", 736, "Helper"],
+["render_user_options_specifying", "crates/dev_container/src/lib.rs", 753, "Helper"],
+["render_features_query_returned", "crates/dev_container/src/lib.rs", 865, "Helper"],
+["render_confirming_write_dev_container", "crates/dev_container/src/lib.rs", 882, "Helper"],
+["render_querying_templates", "crates/dev_container/src/lib.rs", 963, "Helper"],
+["render_querying_features", "crates/dev_container/src/lib.rs", 1013, "Helper"],
+["render_for_state", "crates/dev_container/src/lib.rs", 1073, "Helper"],
+["DevContainerModal", "crates/dev_container/src/lib.rs", 1361, "Render"],
+["render_inner", "crates/dev_container/src/lib.rs", 1391, "Helper"],
+["BufferDiagnosticsEditor", "crates/diagnostics/src/buffer_diagnostics.rs", 885, "Render"],
+["render_block", "crates/diagnostics/src/diagnostic_renderer.rs", 210, "Helper"],
+["ProjectDiagnosticsEditor", "crates/diagnostics/src/diagnostics.rs", 97, "Render"],
+["DiagnosticIndicator", "crates/diagnostics/src/items.rs", 30, "Render"],
+["ToolbarControls", "crates/diagnostics/src/toolbar_controls.rs", 36, "Render"],
+["render_inline_code_actions", "crates/editor/src/code_actions.rs", 332, "Helper"],
+["render_aside", "crates/editor/src/code_context_menus.rs", 197, "Helper"],
+["render_aside", "crates/editor/src/code_context_menus.rs", 1231, "Helper"],
+["render_markdown", "crates/editor/src/code_context_menus.rs", 1305, "Helper"],
+["render_completion_kind_letter", "crates/editor/src/code_context_menus.rs", 1657, "Helper"],
+["render_aside", "crates/editor/src/code_context_menus.rs", 2121, "Helper"],
+["render_buffer_header_controls", "crates/editor/src/editor.rs", 746, "Helper"],
+["GutterButtonTooltip", "crates/editor/src/editor.rs", 1703, "Render"],
+["render_context_menu", "crates/editor/src/editor.rs", 4676, "Helper"],
+["render_context_menu_aside", "crates/editor/src/editor.rs", 4692, "Helper"],
+["Editor", "crates/editor/src/editor.rs", 12157, "Render"],
+["render_prompt_editor", "crates/editor/src/editor.rs", 12676, "Helper"],
+["render_close_button", "crates/editor/src/editor.rs", 12702, "Helper"],
+["render_confirm_button", "crates/editor/src/editor.rs", 12715, "Helper"],
+["PromptEditor", "crates/editor/src/editor.rs", 12729, "Render"],
+["render_block", "crates/editor/src/element.rs", 3111, "Helper"],
+["render_spacer_block", "crates/editor/src/element.rs", 3403, "Helper"],
+["render_context_menu", "crates/editor/src/element.rs", 4195, "Helper"],
+["render_context_menu_aside", "crates/editor/src/element.rs", 4208, "Helper"],
+["render_breadcrumb_text", "crates/editor/src/element.rs", 6828, "Helper"],
+["render_inline_blame_entry", "crates/editor/src/element.rs", 7028, "Helper"],
+["render_blame_entry_popover", "crates/editor/src/element.rs", 7037, "Helper"],
+["render_blame_entry", "crates/editor/src/element.rs", 7069, "Helper"],
+["EditorElement", "crates/editor/src/element.rs", 8176, "Element"],
+["render_buffer_header", "crates/editor/src/element/header.rs", 628, "Helper"],
+["render_crease_toggle", "crates/editor/src/fold.rs", 13, "Helper"],
+["render_crease_trailer", "crates/editor/src/fold.rs", 76, "Helper"],
+["render_hunk_controls", "crates/editor/src/git.rs", 46, "Helper"],
+["render_hunk_controls", "crates/editor/src/git.rs", 73, "Helper"],
+["render_hunk_controls", "crates/editor/src/git.rs", 91, "Helper"],
+["render_diff_hunk_controls", "crates/editor/src/git.rs", 1721, "Helper"],
+["render_blame_entry", "crates/editor/src/git/blame.rs", 177, "Helper"],
+["render_inline_blame_entry", "crates/editor/src/git/blame.rs", 194, "Helper"],
+["render_blame_entry_popover", "crates/editor/src/git/blame.rs", 203, "Helper"],
+["render_hunk_controls", "crates/editor/src/split.rs", 158, "Helper"],
+["DiffStyleControls", "crates/editor/src/split.rs", 447, "RenderOnce"],
+["SplittableEditor", "crates/editor/src/split.rs", 2254, "Render"],
+["render_resize_handle", "crates/editor/src/split_editor_view.rs", 108, "Helper"],
+["SplitEditorView", "crates/editor/src/split_editor_view.rs", 145, "RenderOnce"],
+["SplitBufferHeadersElement", "crates/editor/src/split_editor_view.rs", 272, "Element"],
+["ActiveBufferEncoding", "crates/encoding_selector/src/active_buffer_encoding.rs", 59, "Render"],
+["EncodingSelector", "crates/encoding_selector/src/encoding_selector.rs", 94, "Render"],
+["ExtensionCard", "crates/extensions_ui/src/components/extension_card.rs", 538, "RenderOnce"],
+["ExtensionVersionSelector", "crates/extensions_ui/src/extension_version_selector.rs", 32, "Render"],
+["render_search", "crates/extensions_ui/src/extensions_ui.rs", 763, "Helper"],
+["render_text_input", "crates/extensions_ui/src/extensions_ui.rs", 788, "Helper"],
+["render_empty_state", "crates/extensions_ui/src/extensions_ui.rs", 902, "Helper"],
+["render_feature_upsell_banner", "crates/extensions_ui/src/extensions_ui.rs", 989, "Helper"],
+["render_feature_upsells", "crates/extensions_ui/src/extensions_ui.rs", 1010, "Helper"],
+["ExtensionsPage", "crates/extensions_ui/src/extensions_ui.rs", 1244, "Render"],
+["FileFinder", "crates/file_finder/src/file_finder.rs", 387, "Render"],
+["GitBlameStatus", "crates/git_ui/src/blame_ui.rs", 80, "Render"],
+["render_blame_entry", "crates/git_ui/src/blame_ui.rs", 154, "Helper"],
+["render_inline_blame_entry", "crates/git_ui/src/blame_ui.rs", 282, "Helper"],
+["render_blame_entry_popover", "crates/git_ui/src/blame_ui.rs", 304, "Helper"],
+["BranchDiff", "crates/git_ui/src/branch_diff.rs", 579, "Render"],
+["BranchDiffToolbar", "crates/git_ui/src/branch_diff.rs", 688, "Render"],
+["BranchList", "crates/git_ui/src/branch_picker.rs", 494, "Render"],
+["DeleteBranchTooltip", "crates/git_ui/src/branch_picker.rs", 873, "Render"],
+["render_editor", "crates/git_ui/src/branch_picker.rs", 1303, "Helper"],
+["render_header", "crates/git_ui/src/branch_picker.rs", 1396, "Helper"],
+["render_footer", "crates/git_ui/src/branch_picker.rs", 2026, "Helper"],
+["render_commit_editor", "crates/git_ui/src/commit_modal.rs", 237, "Helper"],
+["render_git_commit_menu", "crates/git_ui/src/commit_modal.rs", 265, "Helper"],
+["render_footer", "crates/git_ui/src/commit_modal.rs", 345, "Helper"],
+["CommitModal", "crates/git_ui/src/commit_modal.rs", 568, "Render"],
+["CommitTooltip", "crates/git_ui/src/commit_tooltip.rs", 288, "Render"],
+["render_shallow_boundary_notice", "crates/git_ui/src/commit_view.rs", 672, "Helper"],
+["render_commit_avatar", "crates/git_ui/src/commit_view.rs", 782, "Helper"],
+["render_header", "crates/git_ui/src/commit_view.rs", 848, "Helper"],
+["render_commit_message", "crates/git_ui/src/commit_view.rs", 1001, "Helper"],
+["CommitView", "crates/git_ui/src/commit_view.rs", 1525, "Render"],
+["CommitViewToolbar", "crates/git_ui/src/commit_view.rs", 1557, "Render"],
+["render_conflict_buttons", "crates/git_ui/src/conflict_view.rs", 327, "Helper"],
+["DiffMultibuffer", "crates/git_ui/src/diff_multibuffer.rs", 882, "Render"],
+["CommitTagPicker", "crates/git_ui/src/git_graph.rs", 130, "Render"],
+["render_chip", "crates/git_ui/src/git_graph.rs", 1941, "Helper"],
+["render_ref_chip", "crates/git_ui/src/git_graph.rs", 1970, "Helper"],
+["render_table_rows", "crates/git_ui/src/git_graph.rs", 2001, "Helper"],
+["render_search_bar", "crates/git_ui/src/git_graph.rs", 2774, "Helper"],
+["render_loading_spinner", "crates/git_ui/src/git_graph.rs", 2917, "Helper"],
+["render_commit_detail_panel", "crates/git_ui/src/git_graph.rs", 2926, "Helper"],
+["render_graph_canvas", "crates/git_ui/src/git_graph.rs", 3397, "Helper"],
+["render_commit_view_resize_handle", "crates/git_ui/src/git_graph.rs", 3697, "Helper"],
+["render_commit_message", "crates/git_ui/src/git_graph.rs", 3731, "Helper"],
+["GitGraph", "crates/git_ui/src/git_graph.rs", 3783, "Render"],
+["StashMessageModal", "crates/git_ui/src/git_panel.rs", 289, "Render"],
+["SquashCommitsModal", "crates/git_ui/src/git_panel.rs", 377, "Render"],
+["render_generate_commit_message_button", "crates/git_ui/src/git_panel.rs", 4058, "Helper"],
+["render_view_options_menu", "crates/git_ui/src/git_panel.rs", 6485, "Helper"],
+["render_co_authors", "crates/git_ui/src/git_panel.rs", 6504, "Helper"],
+["render_git_commit_menu", "crates/git_ui/src/git_panel.rs", 6547, "Helper"],
+["render_git_changes_actions_menu", "crates/git_ui/src/git_panel.rs", 6695, "Helper"],
+["render_git_changes_actions_button", "crates/git_ui/src/git_panel.rs", 6741, "Helper"],
+["render_changes_header", "crates/git_ui/src/git_panel.rs", 6784, "Helper"],
+["render_repositories_section", "crates/git_ui/src/git_panel.rs", 6854, "Helper"],
+["render_repository_row", "crates/git_ui/src/git_panel.rs", 6926, "Helper"],
+["render_remote_button", "crates/git_ui/src/git_panel.rs", 6997, "Helper"],
+["render_footer", "crates/git_ui/src/git_panel.rs", 7022, "Helper"],
+["render_commit_button", "crates/git_ui/src/git_panel.rs", 7207, "Helper"],
+["render_pending_amend", "crates/git_ui/src/git_panel.rs", 7281, "Helper"],
+["render_previous_commit", "crates/git_ui/src/git_panel.rs", 7308, "Helper"],
+["render_tab_bar", "crates/git_ui/src/git_panel.rs", 7413, "Helper"],
+["render_history_header", "crates/git_ui/src/git_panel.rs", 7487, "Helper"],
+["render_history_tab", "crates/git_ui/src/git_panel.rs", 7534, "Helper"],
+["render_history_placeholder", "crates/git_ui/src/git_panel.rs", 7565, "Helper"],
+["render_commit_history", "crates/git_ui/src/git_panel.rs", 8277, "Helper"],
+["render_history_row", "crates/git_ui/src/git_panel.rs", 8305, "Helper"],
+["render_history_commit_row", "crates/git_ui/src/git_panel.rs", 8331, "Helper"],
+["render_history_graph_row", "crates/git_ui/src/git_panel.rs", 8647, "Helper"],
+["render_history_file_row", "crates/git_ui/src/git_panel.rs", 8798, "Helper"],
+["render_history_files_status", "crates/git_ui/src/git_panel.rs", 8874, "Helper"],
+["render_empty_state", "crates/git_ui/src/git_panel.rs", 8894, "Helper"],
+["render_no_changes_ui", "crates/git_ui/src/git_panel.rs", 8909, "Helper"],
+["render_unsafe_repo_ui", "crates/git_ui/src/git_panel.rs", 8931, "Helper"],
+["render_uninitialized_ui", "crates/git_ui/src/git_panel.rs", 8978, "Helper"],
+["render_buffer_header_controls", "crates/git_ui/src/git_panel.rs", 9040, "Helper"],
+["render_entries", "crates/git_ui/src/git_panel.rs", 9096, "Helper"],
+["render_list_header", "crates/git_ui/src/git_panel.rs", 9240, "Helper"],
+["render_empty_section", "crates/git_ui/src/git_panel.rs", 9381, "Helper"],
+["render_status_entry", "crates/git_ui/src/git_panel.rs", 9571, "Helper"],
+["render_directory_entry", "crates/git_ui/src/git_panel.rs", 9846, "Helper"],
+["GitPanel", "crates/git_ui/src/git_panel.rs", 10278, "Render"],
+["render_buffer_header_controls", "crates/git_ui/src/git_panel.rs", 10419, "Helper"],
+["GitPanelMessageTooltip", "crates/git_ui/src/git_panel.rs", 10595, "Render"],
+["PanelRepoFooter", "crates/git_ui/src/git_panel.rs", 10642, "RenderOnce"],
+["render_tab_bar", "crates/git_ui/src/git_picker.rs", 193, "Helper"],
+["render_active_picker", "crates/git_ui/src/git_picker.rs", 248, "Helper"],
+["GitPicker", "crates/git_ui/src/git_picker.rs", 416, "Render"],
+["RenameBranchModal", "crates/git_ui/src/git_ui.rs", 556, "Render"],
+["CreateTagModal", "crates/git_ui/src/git_ui.rs", 667, "Render"],
+["RefPickerModal", "crates/git_ui/src/git_ui.rs", 915, "Render"],
+["render_remote_button", "crates/git_ui/src/git_ui.rs", 993, "Helper"],
+["render_git_action_menu", "crates/git_ui/src/git_ui.rs", 1336, "Helper"],
+["GitStatusIcon", "crates/git_ui/src/git_ui.rs", 1491, "RenderOnce"],
+["GitCloneModal", "crates/git_ui/src/git_ui.rs", 1595, "Render"],
+["render_lines", "crates/git_ui/src/history_graph.rs", 199, "Helper"],
+["MultiDiffView", "crates/git_ui/src/multi_diff_view.rs", 380, "Render"],
+["PickerPrompt", "crates/git_ui/src/picker_prompt.rs", 79, "Render"],
+["ProjectDiff", "crates/git_ui/src/project_diff.rs", 567, "Render"],
+["ProjectDiffToolbar", "crates/git_ui/src/project_diff.rs", 793, "Render"],
+["RepositorySelector", "crates/git_ui/src/repository_selector.rs", 115, "Render"],
+["SoloDiffView", "crates/git_ui/src/solo_diff_view.rs", 549, "Render"],
+["SoloDiffStyleToolbar", "crates/git_ui/src/solo_diff_view.rs", 601, "Render"],
+["SoloDiffGitToolbar", "crates/git_ui/src/solo_diff_view.rs", 755, "Render"],
+["render_hunk_controls", "crates/git_ui/src/staged_diff.rs", 40, "Helper"],
+["StagedDiff", "crates/git_ui/src/staged_diff.rs", 478, "Render"],
+["StagedDiffToolbar", "crates/git_ui/src/staged_diff.rs", 567, "Render"],
+["StashList", "crates/git_ui/src/stash_picker.rs", 217, "Render"],
+["render_footer", "crates/git_ui/src/stash_picker.rs", 635, "Helper"],
+["TextDiffView", "crates/git_ui/src/text_diff_view.rs", 464, "Render"],
+["render_hunk_controls", "crates/git_ui/src/unstaged_diff.rs", 40, "Helper"],
+["UnstagedDiff", "crates/git_ui/src/unstaged_diff.rs", 523, "Render"],
+["UnstagedDiffToolbar", "crates/git_ui/src/unstaged_diff.rs", 644, "Render"],
+["render_hint", "crates/git_ui_core/src/askpass_modal.rs", 84, "Helper"],
+["AskPassModal", "crates/git_ui_core/src/askpass_modal.rs", 115, "Render"],
+["FileDiffView", "crates/git_ui_core/src/file_diff_view.rs", 405, "Render"],
+["FileDiffStyleToolbar", "crates/git_ui_core/src/file_diff_view.rs", 446, "Render"],
+["GitPickerPopover", "crates/git_ui_core/src/git_ui_core.rs", 48, "Render"],
+["WorktreePicker", "crates/git_ui_core/src/worktree_picker.rs", 247, "Render"],
+["DeleteWorktreeTooltip", "crates/git_ui_core/src/worktree_picker.rs", 399, "Render"],
+["render_footer", "crates/git_ui_core/src/worktree_picker.rs", 1407, "Helper"],
+["WorktreeFetchFailedToast", "crates/git_ui_core/src/worktree_service.rs", 230, "Render"],
+["CursorPosition", "crates/go_to_line/src/cursor_position.rs", 221, "Render"],
+["GoToLine", "crates/go_to_line/src/go_to_line.rs", 309, "Render"],
+["Empty", "crates/gpui/src/element.rs", 167, "Render"],
+["AnyElement", "crates/gpui/src/element.rs", 720, "Element"],
+["Empty", "crates/gpui/src/element.rs", 792, "Element"],
+["Anchored", "crates/gpui/src/elements/anchored.rs", 86, "Element"],
+["SpringAnimationElement", "crates/gpui/src/elements/animation.rs", 248, "Element"],
+["AnimationElement", "crates/gpui/src/elements/animation.rs", 379, "Element"],
+["Canvas", "crates/gpui/src/elements/canvas.rs", 37, "Element"],
+["ContainerQuery", "crates/gpui/src/elements/container_query.rs", 57, "Element"],
+["Deferred", "crates/gpui/src/elements/deferred.rs", 31, "Element"],
+["Div", "crates/gpui/src/elements/div.rs", 1836, "Element"],
+["Stateful", "crates/gpui/src/elements/div.rs", 3963, "Element"],
+["ImageCacheElement", "crates/gpui/src/elements/image_cache.rs", 98, "Element"],
+["Img", "crates/gpui/src/elements/img.rs", 265, "Element"],
+["List", "crates/gpui/src/elements/list.rs", 1598, "Element"],
+["Surface", "crates/gpui/src/elements/surface.rs", 49, "Element"],
+["Svg", "crates/gpui/src/elements/svg.rs", 72, "Element"],
+["Text", "crates/gpui/src/elements/text.rs", 177, "Element"],
+["SharedString", "crates/gpui/src/elements/text.rs", 328, "Element"],
+["StyledText", "crates/gpui/src/elements/text.rs", 542, "Element"],
+["InteractiveText", "crates/gpui/src/elements/text.rs", 1090, "Element"],
+["UniformList", "crates/gpui/src/elements/uniform_list.rs", 263, "Element"],
+["render_inspector_states", "crates/gpui/src/inspector.rs", 156, "Helper"],
+["Inspector", "crates/gpui/src/inspector.rs", 189, "Render"],
+["ExternalPaths", "crates/gpui/src/interactive.rs", 728, "Render"],
+["ViewElement", "crates/gpui/src/view.rs", 298, "Element"],
+["EmptyView", "crates/gpui/src/view.rs", 503, "Render"],
+["FallbackPromptRenderer", "crates/gpui/src/window/prompts.rs", 102, "Render"],
+["ImageInfo", "crates/image_viewer/src/image_info.rs", 46, "Render"],
+["ImageContentElement", "crates/image_viewer/src/image_viewer.rs", 379, "Element"],
+["ImageView", "crates/image_viewer/src/image_viewer.rs", 764, "Render"],
+["ImageViewToolbarControls", "crates/image_viewer/src/image_viewer.rs", 934, "Render"],
+["DivInspector", "crates/inspector_ui/src/div_inspector.rs", 511, "Render"],
+["render_layout_state", "crates/inspector_ui/src/div_inspector.rs", 576, "Helper"],
+["render_inspector", "crates/inspector_ui/src/inspector.rs", 55, "Helper"],
+["render_inspector_id", "crates/inspector_ui/src/inspector.rs", 108, "Helper"],
+["render_no_matches_hint", "crates/keymap_editor/src/keymap_editor.rs", 1247, "Helper"],
+["render_filter_dropdown", "crates/keymap_editor/src/keymap_editor.rs", 1584, "Helper"],
+["KeybindContextString", "crates/keymap_editor/src/keymap_editor.rs", 1927, "RenderOnce"],
+["KeymapEditor", "crates/keymap_editor/src/keymap_editor.rs", 1956, "Render"],
+["SyntaxHighlightedText", "crates/keymap_editor/src/keymap_editor.rs", 2413, "RenderOnce"],
+["KeybindingEditorModal", "crates/keymap_editor/src/keymap_editor.rs", 3078, "Render"],
+["ActionArgumentsEditor", "crates/keymap_editor/src/keymap_editor.rs", 3465, "Render"],
+["render_keystrokes", "crates/keymap_editor/src/ui_components/keystroke_input.rs", 363, "Helper"],
+["KeystrokeInput", "crates/keymap_editor/src/ui_components/keystroke_input.rs", 465, "Render"],
+["BasedPyrightBanner", "crates/language_onboarding/src/python.rs", 42, "Render"],
+["ActiveBufferLanguage", "crates/language_selector/src/active_buffer_language.rs", 43, "Render"],
+["LanguageSelector", "crates/language_selector/src/language_selector.rs", 92, "Render"],
+["render_entry", "crates/language_tools/src/highlights_tree_view.rs", 586, "Helper"],
+["render_separator", "crates/language_tools/src/highlights_tree_view.rs", 608, "Helper"],
+["HighlightsTreeView", "crates/language_tools/src/highlights_tree_view.rs", 812, "Render"],
+["HighlightsTreeToolbarItemView", "crates/language_tools/src/highlights_tree_view.rs", 1077, "Render"],
+["render_style_preview", "crates/language_tools/src/highlights_tree_view.rs", 1281, "Helper"],
+["KeyContextView", "crates/language_tools/src/key_context_view.rs", 170, "Render"],
+["LspButton", "crates/language_tools/src/lsp_button.rs", 1375, "Render"],
+["LspLogView", "crates/language_tools/src/lsp_log_view.rs", 721, "Render"],
+["LspLogToolbarItemView", "crates/language_tools/src/lsp_log_view.rs", 922, "Render"],
+["render_node", "crates/language_tools/src/syntax_tree_view.rs", 370, "Helper"],
+["SyntaxTreeView", "crates/language_tools/src/syntax_tree_view.rs", 499, "Render"],
+["SyntaxTreeToolbarItemView", "crates/language_tools/src/syntax_tree_view.rs", 725, "Render"],
+["LineEndingIndicator", "crates/line_ending_selector/src/line_ending_indicator.rs", 34, "Render"],
+["LineEndingSelector", "crates/line_ending_selector/src/line_ending_selector.rs", 73, "Render"],
+["LspCommandSelector", "crates/lsp_command_selector/src/lsp_command_selector.rs", 105, "Render"],
+["render_footer", "crates/lsp_command_selector/src/lsp_command_selector.rs", 361, "Helper"],
+["LspLocationsPicker", "crates/lsp_locations/src/lsp_locations.rs", 459, "Render"],
+["MarkdownElement", "crates/markdown/src/markdown.rs", 2318, "Element"],
+["render_wrap_code_block_button", "crates/markdown/src/markdown.rs", 3305, "Helper"],
+["render_copy_code_block_button", "crates/markdown/src/markdown.rs", 3332, "Helper"],
+["HighlightedLine", "crates/markdown/src/markdown.rs", 4110, "Element"],
+["render_diagram", "crates/markdown_preview/src/markdown_preview_view.rs", 142, "Helper"],
+["MarkdownPreviewView", "crates/markdown_preview/src/markdown_preview_view.rs", 2012, "Render"],
+["StatusToast", "crates/notifications/src/status_toast.rs", 78, "Render"],
+["BaseKeymapSelector", "crates/onboarding/src/base_keymap_picker.rs", 70, "Render"],
+["render_theme_section", "crates/onboarding/src/basics_page.rs", 37, "Helper"],
+["render_base_keymap_section", "crates/onboarding/src/basics_page.rs", 223, "Helper"],
+["render_worktree_auto_trust_switch", "crates/onboarding/src/basics_page.rs", 286, "Helper"],
+["render_setting_import_button", "crates/onboarding/src/basics_page.rs", 327, "Helper"],
+["render_import_settings_section", "crates/onboarding/src/basics_page.rs", 351, "Helper"],
+["render_install_cli_section", "crates/onboarding/src/basics_page.rs", 389, "Helper"],
+["render_basics_page", "crates/onboarding/src/basics_page.rs", 420, "Helper"],
+["MultibufferHint", "crates/onboarding/src/multibuffer_hint.rs", 136, "Render"],
+["render_page", "crates/onboarding/src/onboarding.rs", 234, "Helper"],
+["Onboarding", "crates/onboarding/src/onboarding.rs", 239, "Render"],
+["render_sidebar_skeleton_items", "crates/onboarding/src/theme_preview.rs", 63, "Helper"],
+["render_pseudo_code_skeleton", "crates/onboarding/src/theme_preview.rs", 82, "Helper"],
+["render_sidebar", "crates/onboarding/src/theme_preview.rs", 157, "Helper"],
+["render_pane", "crates/onboarding/src/theme_preview.rs", 176, "Helper"],
+["render_editor", "crates/onboarding/src/theme_preview.rs", 193, "Helper"],
+["render_borderless", "crates/onboarding/src/theme_preview.rs", 212, "Helper"],
+["render_border", "crates/onboarding/src/theme_preview.rs", 221, "Helper"],
+["render_side_by_side", "crates/onboarding/src/theme_preview.rs", 241, "Helper"],
+["ThemePreviewTile", "crates/onboarding/src/theme_preview.rs", 285, "RenderOnce"],
+["render_footer", "crates/open_path_prompt/src/open_path_prompt.rs", 921, "Helper"],
+["OutlineView", "crates/outline/src/outline.rs", 140, "Render"],
+["render_item", "crates/outline/src/outline.rs", 464, "Helper"],
+["render_excerpt", "crates/outline_panel/src/outline_panel.rs", 2471, "Helper"],
+["render_outline", "crates/outline_panel/src/outline_panel.rs", 2540, "Helper"],
+["render_entry", "crates/outline_panel/src/outline_panel.rs", 2603, "Helper"],
+["render_folded_dirs", "crates/outline_panel/src/outline_panel.rs", 2743, "Helper"],
+["render_search_match", "crates/outline_panel/src/outline_panel.rs", 2868, "Helper"],
+["render_main_contents", "crates/outline_panel/src/outline_panel.rs", 5326, "Helper"],
+["render_filter_footer", "crates/outline_panel/src/outline_panel.rs", 5532, "Helper"],
+["OutlinePanel", "crates/outline_panel/src/outline_panel.rs", 5774, "Render"],
+["PanelTab", "crates/panel/src/panel.rs", 31, "RenderOnce"],
+["render_footer", "crates/picker/src/footer.rs", 85, "Helper"],
+["render_default_footer", "crates/picker/src/footer.rs", 96, "Helper"],
+["render_preview_controls", "crates/picker/src/footer.rs", 126, "Helper"],
+["render_actions_button", "crates/picker/src/footer.rs", 192, "Helper"],
+["EmptyHead", "crates/picker/src/head.rs", 74, "Render"],
+["HighlightedMatch", "crates/picker/src/highlighted_match_with_paths.rs", 53, "RenderOnce"],
+["render_paths_children", "crates/picker/src/highlighted_match_with_paths.rs", 63, "Helper"],
+["HighlightedMatchWithPaths", "crates/picker/src/highlighted_match_with_paths.rs", 78, "RenderOnce"],
+["render_editor", "crates/picker/src/picker.rs", 361, "Helper"],
+["render_header", "crates/picker/src/picker.rs", 397, "Helper"],
+["render_footer", "crates/picker/src/picker.rs", 409, "Helper"],
+["render_element", "crates/picker/src/picker.rs", 1354, "Helper"],
+["render_multi_select_indicator", "crates/picker/src/picker.rs", 1499, "Helper"],
+["render_element_container", "crates/picker/src/picker.rs", 1516, "Helper"],
+["PickerPopoverMenu", "crates/picker/src/popover_menu.rs", 86, "RenderOnce"],
+["Picker", "crates/picker/src/render.rs", 28, "Render"],
+["render_editor", "crates/picker/src/render.rs", 97, "Helper"],
+["render_multi_select_toggle", "crates/picker/src/render.rs", 131, "Helper"],
+["render_results", "crates/picker/src/render.rs", 150, "Helper"],
+["render_with_preview_below", "crates/picker/src/render.rs", 348, "Helper"],
+["render_with_preview_right", "crates/picker/src/render.rs", 392, "Helper"],
+["DragPreview", "crates/picker/src/render/window_controls.rs", 69, "Render"],
+["render_resize", "crates/picker/src/render/window_controls.rs", 427, "Helper"],
+["render_preview_right", "crates/picker_preview/src/picker_preview.rs", 314, "Helper"],
+["render_preview_below", "crates/picker_preview/src/picker_preview.rs", 322, "Helper"],
+["render_message_or_editor", "crates/picker_preview/src/picker_preview.rs", 329, "Helper"],
+["render_message", "crates/picker_preview/src/picker_preview.rs", 341, "Helper"],
+["render_left_window_controls", "crates/platform_title_bar/src/platform_title_bar.rs", 107, "Helper"],
+["render_right_window_controls", "crates/platform_title_bar/src/platform_title_bar.rs", 136, "Helper"],
+["PlatformTitleBar", "crates/platform_title_bar/src/platform_title_bar.rs", 169, "Render"],
+["LinuxWindowControls", "crates/platform_title_bar/src/platforms/platform_linux.rs", 27, "RenderOnce"],
+["WindowControl", "crates/platform_title_bar/src/platforms/platform_linux.rs", 207, "RenderOnce"],
+["WindowsWindowControls", "crates/platform_title_bar/src/platforms/platform_windows.rs", 35, "RenderOnce"],
+["WindowsCaptionButton", "crates/platform_title_bar/src/platforms/platform_windows.rs", 97, "RenderOnce"],
+["render_tab", "crates/platform_title_bar/src/system_window_tabs.rs", 143, "Helper"],
+["SystemWindowTabs", "crates/platform_title_bar/src/system_window_tabs.rs", 387, "Render"],
+["DraggedWindowTab", "crates/platform_title_bar/src/system_window_tabs.rs", 499, "Render"],
+["FileInfoModal", "crates/project_panel/src/file_info_modal.rs", 198, "Render"],
+["render_empty_folder_row", "crates/project_panel/src/project_panel.rs", 6321, "Helper"],
+["render_entry", "crates/project_panel/src/project_panel.rs", 6447, "Helper"],
+["render_folder_elements", "crates/project_panel/src/project_panel.rs", 7227, "Helper"],
+["render_entry_path_separator", "crates/project_panel/src/project_panel.rs", 7386, "Helper"],
+["render_sticky_entries", "crates/project_panel/src/project_panel.rs", 7742, "Helper"],
+["ProjectPanel", "crates/project_panel/src/project_panel.rs", 7892, "Render"],
+["DraggedProjectEntryView", "crates/project_panel/src/project_panel.rs", 8577, "Render"],
+["DisconnectedOverlay", "crates/recent_projects/src/disconnected_overlay.rs", 140, "Render"],
+["RecentProjects", "crates/recent_projects/src/recent_projects.rs", 887, "Render"],
+["render_footer", "crates/recent_projects/src/recent_projects.rs", 1677, "Helper"],
+["render_footer", "crates/recent_projects/src/remote_servers.rs", 320, "Helper"],
+["ProjectPicker", "crates/recent_projects/src/remote_servers.rs", 560, "Render"],
+["render_server_header", "crates/recent_projects/src/remote_servers.rs", 1135, "Helper"],
+["render_action_item", "crates/recent_projects/src/remote_servers.rs", 1189, "Helper"],
+["render_footer", "crates/recent_projects/src/remote_servers.rs", 1506, "Helper"],
+["render_create_dev_container", "crates/recent_projects/src/remote_servers.rs", 2603, "Helper"],
+["render_config_selection", "crates/recent_projects/src/remote_servers.rs", 2736, "Helper"],
+["render_create_remote_server", "crates/recent_projects/src/remote_servers.rs", 2752, "Helper"],
+["render_add_wsl_distro", "crates/recent_projects/src/remote_servers.rs", 2830, "Helper"],
+["render_view_options", "crates/recent_projects/src/remote_servers.rs", 2856, "Helper"],
+["render_edit_wsl", "crates/recent_projects/src/remote_servers.rs", 2956, "Helper"],
+["render_edit_ssh", "crates/recent_projects/src/remote_servers.rs", 3024, "Helper"],
+["render_edit_nickname", "crates/recent_projects/src/remote_servers.rs", 3189, "Helper"],
+["render_default", "crates/recent_projects/src/remote_servers.rs", 3229, "Helper"],
+["RemoteServerProjects", "crates/recent_projects/src/remote_servers.rs", 3356, "Render"],
+["SidebarRecentProjects", "crates/recent_projects/src/sidebar_recent_projects.rs", 106, "Render"],
+["render_footer", "crates/recent_projects/src/sidebar_recent_projects.rs", 382, "Helper"],
+["WslOpenModal", "crates/recent_projects/src/wsl_picker.rs", 286, "Render"],
+["RemoteConnectionPrompt", "crates/remote_connection/src/remote_connection.rs", 134, "Render"],
+["SshConnectionHeader", "crates/remote_connection/src/remote_connection.rs", 308, "RenderOnce"],
+["RemoteConnectionModal", "crates/remote_connection/src/remote_connection.rs", 364, "Render"],
+["BufferSearchBar", "crates/search/src/buffer_search.rs", 102, "Render"],
+["ProjectSearchView", "crates/search/src/project_search.rs", 1042, "Render"],
+["ProjectSearchBar", "crates/search/src/project_search.rs", 3050, "Render"],
+["render_action_button", "crates/search/src/search_bar.rs", 41, "Helper"],
+["render_text_input", "crates/search/src/search_bar.rs", 100, "Helper"],
+["render_input", "crates/search/src/search_panel.rs", 972, "Helper"],
+["render_inputs", "crates/search/src/search_panel.rs", 1012, "Helper"],
+["render_toolbar", "crates/search/src/search_panel.rs", 1148, "Helper"],
+["render_row", "crates/search/src/search_panel.rs", 1272, "Helper"],
+["render_file", "crates/search/src/search_panel.rs", 1296, "Helper"],
+["render_match", "crates/search/src/search_panel.rs", 1370, "Helper"],
+["render_results", "crates/search/src/search_panel.rs", 1493, "Helper"],
+["SearchPanel", "crates/search/src/search_panel.rs", 1607, "Render"],
+["render_match_impl", "crates/search/src/text_finder/delegate.rs", 1102, "Helper"],
+["TextFinder", "crates/search/src/text_finder/render.rs", 6, "Render"],
+["SettingsProfileSelector", "crates/settings_profile_selector/src/settings_profile_selector.rs", 44, "Render"],
+["EnumVariantDropdown", "crates/settings_ui/src/components/dropdown.rs", 78, "RenderOnce"],
+["SettingsInputField", "crates/settings_ui/src/components/input_field.rs", 100, "RenderOnce"],
+["NumberField", "crates/settings_ui/src/components/number_field.rs", 429, "RenderOnce"],
+["SettingsSectionHeader", "crates/settings_ui/src/components/section_items.rs", 17, "RenderOnce"],
+["render_settings_item_layout", "crates/settings_ui/src/settings_ui.rs", 1479, "Helper"],
+["render_settings_item", "crates/settings_ui/src/settings_ui.rs", 1551, "Helper"],
+["render_settings_item_link", "crates/settings_ui/src/settings_ui.rs", 1587, "Helper"],
+["render_files_header", "crates/settings_ui/src/settings_ui.rs", 2709, "Helper"],
+["render_search", "crates/settings_ui/src/settings_ui.rs", 2893, "Helper"],
+["render_nav", "crates/settings_ui/src/settings_ui.rs", 2934, "Helper"],
+["render_sub_page_breadcrumbs", "crates/settings_ui/src/settings_ui.rs", 3333, "Helper"],
+["render_no_results", "crates/settings_ui/src/settings_ui.rs", 3433, "Helper"],
+["render_current_page_items", "crates/settings_ui/src/settings_ui.rs", 3449, "Helper"],
+["render_sub_page_items", "crates/settings_ui/src/settings_ui.rs", 3582, "Helper"],
+["render_sub_page_items_in", "crates/settings_ui/src/settings_ui.rs", 3600, "Helper"],
+["render_page", "crates/settings_ui/src/settings_ui.rs", 3665, "Helper"],
+["SettingsWindow", "crates/settings_ui/src/settings_ui.rs", 4322, "Render"],
+["render_text_field", "crates/settings_ui/src/settings_ui.rs", 4695, "Helper"],
+["render_toggle_button", "crates/settings_ui/src/settings_ui.rs", 4754, "Helper"],
+["render_activity_bar_icon_size", "crates/settings_ui/src/settings_ui.rs", 4791, "Helper"],
+["render_editable_number_field", "crates/settings_ui/src/settings_ui.rs", 4805, "Helper"],
+["render_number_field_with_default", "crates/settings_ui/src/settings_ui.rs", 4817, "Helper"],
+["render_dropdown", "crates/settings_ui/src/settings_ui.rs", 4853, "Helper"],
+["render_font_picker", "crates/settings_ui/src/settings_ui.rs", 4930, "Helper"],
+["render_theme_picker", "crates/settings_ui/src/settings_ui.rs", 4985, "Helper"],
+["render_icon_theme_picker", "crates/settings_ui/src/settings_ui.rs", 5040, "Helper"],
+["ScopeSelector", "crates/snippets_ui/src/snippets_ui.rs", 131, "Render"],
+["SvgPreviewView", "crates/svg_preview/src/svg_preview_view.rs", 316, "Render"],
+["TabSwitcher", "crates/tab_switcher/src/tab_switcher.rs", 241, "Render"],
+["render_performance_metrics_overlay", "crates/tabular_data_preview/src/renderer/performance_metrics_overlay.rs", 15, "Helper"],
+["TabularDataPreviewPane", "crates/tabular_data_preview/src/renderer/preview_view.rs", 18, "Render"],
+["render_single_table_row", "crates/tabular_data_preview/src/renderer/render_table.rs", 116, "Helper"],
+["render_footer", "crates/tabular_data_preview/src/renderer/table_header.rs", 486, "Helper"],
+["TasksModal", "crates/tasks_ui/src/modal.rs", 207, "Render"],
+["render_footer", "crates/tasks_ui/src/modal.rs", 637, "Helper"],
+["TerminalElement", "crates/terminal_view/src/terminal_element.rs", 1124, "Element"],
+["FailedToSpawnTerminal", "crates/terminal_view/src/terminal_panel.rs", 1390, "Render"],
+["TerminalPanel", "crates/terminal_view/src/terminal_panel.rs", 1457, "Render"],
+["TerminalView", "crates/terminal_view/src/terminal_view.rs", 1318, "Render"],
+["IconThemeSelector", "crates/theme_selector/src/icon_theme_selector.rs", 54, "Render"],
+["render_footer", "crates/theme_selector/src/icon_theme_selector.rs", 316, "Helper"],
+["ThemeSelector", "crates/theme_selector/src/theme_selector.rs", 108, "Render"],
+["render_footer", "crates/theme_selector/src/theme_selector.rs", 529, "Helper"],
+["render_application_menu", "crates/title_bar/src/application_menu.rs", 156, "Helper"],
+["render_standard_menu", "crates/title_bar/src/application_menu.rs", 186, "Helper"],
+["ApplicationMenu", "crates/title_bar/src/application_menu.rs", 298, "Render"],
+["OnboardingBanner", "crates/title_bar/src/onboarding_banner.rs", 120, "Render"],
+["render_project_tab", "crates/title_bar/src/title_bar.rs", 163, "Helper"],
+["DraggedProjectTab", "crates/title_bar/src/title_bar.rs", 208, "Render"],
+["TitleBar", "crates/title_bar/src/title_bar.rs", 288, "Render"],
+["render_remote_project_connection", "crates/title_bar/src/title_bar.rs", 638, "Helper"],
+["render_restricted_mode", "crates/title_bar/src/title_bar.rs", 739, "Helper"],
+["render_project_host", "crates/title_bar/src/title_bar.rs", 781, "Helper"],
+["render_project_tabs", "crates/title_bar/src/title_bar.rs", 789, "Helper"],
+["render_project_name", "crates/title_bar/src/title_bar.rs", 872, "Helper"],
+["render_worktree_and_branch", "crates/title_bar/src/title_bar.rs", 936, "Helper"],
+["UpdateVersion", "crates/title_bar/src/update_version.rs", 85, "Render"],
+["ActiveToolchain", "crates/toolchain_selector/src/active_toolchain.rs", 236, "Render"],
+["AddToolchainState", "crates/toolchain_selector/src/toolchain_selector.rs", 411, "Render"],
+["State", "crates/toolchain_selector/src/toolchain_selector.rs", 580, "RenderOnce"],
+["ToolchainSelector", "crates/toolchain_selector/src/toolchain_selector.rs", 759, "Render"],
+["render_footer", "crates/toolchain_selector/src/toolchain_selector.rs", 1153, "Helper"],
+["Avatar", "crates/ui/src/components/avatar.rs", 73, "RenderOnce"],
+["AvatarAudioStatusIndicator", "crates/ui/src/components/avatar.rs", 144, "RenderOnce"],
+["AvatarAvailabilityIndicator", "crates/ui/src/components/avatar.rs", 217, "RenderOnce"],
+["Banner", "crates/ui/src/components/banner.rs", 65, "RenderOnce"],
+["Button", "crates/ui/src/components/button/button.rs", 417, "RenderOnce"],
+["ButtonLike", "crates/ui/src/components/button/button_like.rs", 745, "RenderOnce"],
+["ButtonLink", "crates/ui/src/components/button/button_link.rs", 51, "RenderOnce"],
+["CopyButton", "crates/ui/src/components/button/copy_button.rs", 86, "RenderOnce"],
+["IconButton", "crates/ui/src/components/button/icon_button.rs", 244, "RenderOnce"],
+["SplitButton", "crates/ui/src/components/button/split_button.rs", 71, "RenderOnce"],
+["ToggleButtonGroup", "crates/ui/src/components/button/toggle_button.rs", 278, "RenderOnce"],
+["Callout", "crates/ui/src/components/callout.rs", 114, "RenderOnce"],
+["Chip", "crates/ui/src/components/chip.rs", 98, "RenderOnce"],
+["UpdateButton", "crates/ui/src/components/collab/update_button.rs", 155, "RenderOnce"],
+["render_menu_item", "crates/ui/src/components/context_menu.rs", 1466, "Helper"],
+["render_submenu_item_trigger", "crates/ui/src/components/context_menu.rs", 1603, "Helper"],
+["render_submenu_container", "crates/ui/src/components/context_menu.rs", 1771, "Helper"],
+["render_menu_entry", "crates/ui/src/components/context_menu.rs", 1822, "Helper"],
+["ContextMenu", "crates/ui/src/components/context_menu.rs", 2199, "Render"],
+["CountBadge", "crates/ui/src/components/count_badge.rs", 19, "RenderOnce"],
+["render_cell", "crates/ui/src/components/data_table.rs", 580, "Helper"],
+["render_header_cell", "crates/ui/src/components/data_table.rs", 595, "Helper"],
+["render_table_row", "crates/ui/src/components/data_table.rs", 625, "Helper"],
+["render_table_header", "crates/ui/src/components/data_table.rs", 736, "Helper"],
+["render_resize_handles_resizable", "crates/ui/src/components/data_table.rs", 984, "Helper"],
+["Table", "crates/ui/src/components/data_table.rs", 1085, "RenderOnce"],
+["DiffStat", "crates/ui/src/components/diff_stat.rs", 36, "RenderOnce"],
+["Disclosure", "crates/ui/src/components/disclosure.rs", 93, "RenderOnce"],
+["render_solid", "crates/ui/src/components/divider.rs", 96, "Helper"],
+["render_dashed", "crates/ui/src/components/divider.rs", 100, "Helper"],
+["Divider", "crates/ui/src/components/divider.rs", 137, "RenderOnce"],
+["DropdownMenu", "crates/ui/src/components/dropdown_menu.rs", 179, "RenderOnce"],
+["Facepile", "crates/ui/src/components/facepile.rs", 65, "RenderOnce"],
+["GradientFade", "crates/ui/src/components/gradient_fade.rs", 58, "RenderOnce"],
+["h_group_sm", "crates/ui/src/components/group.rs", 6, "Layout"],
+["h_group", "crates/ui/src/components/group.rs", 13, "Layout"],
+["h_group_lg", "crates/ui/src/components/group.rs", 20, "Layout"],
+["h_group_xl", "crates/ui/src/components/group.rs", 27, "Layout"],
+["v_group_sm", "crates/ui/src/components/group.rs", 34, "Layout"],
+["v_group", "crates/ui/src/components/group.rs", 41, "Layout"],
+["v_group_lg", "crates/ui/src/components/group.rs", 48, "Layout"],
+["v_group_xl", "crates/ui/src/components/group.rs", 55, "Layout"],
+["AnyIcon", "crates/ui/src/components/icon.rs", 48, "RenderOnce"],
+["Icon", "crates/ui/src/components/icon.rs", 339, "RenderOnce"],
+["IconWithIndicator", "crates/ui/src/components/icon.rs", 423, "RenderOnce"],
+["DecoratedIcon", "crates/ui/src/components/icon/decorated_icon.rs", 17, "RenderOnce"],
+["IconDecoration", "crates/ui/src/components/icon/icon_decoration.rs", 134, "RenderOnce"],
+["Vector", "crates/ui/src/components/image.rs", 77, "RenderOnce"],
+["render_from_layout", "crates/ui/src/components/indent_guides.rs", 121, "Helper"],
+["IndentGuidesElement", "crates/ui/src/components/indent_guides.rs", 278, "Element"],
+["Indicator", "crates/ui/src/components/indicator.rs", 57, "RenderOnce"],
+["render_key", "crates/ui/src/components/keybinding.rs", 163, "Helper"],
+["KeyBinding", "crates/ui/src/components/keybinding.rs", 179, "RenderOnce"],
+["render_keybinding_keystroke", "crates/ui/src/components/keybinding.rs", 230, "Helper"],
+["render_modifiers", "crates/ui/src/components/keybinding.rs", 292, "Helper"],
+["Key", "crates/ui/src/components/keybinding.rs", 392, "RenderOnce"],
+["KeyIcon", "crates/ui/src/components/keybinding.rs", 438, "RenderOnce"],
+["KeybindingHint", "crates/ui/src/components/keybinding_hint.rs", 207, "RenderOnce"],
+["HighlightedLabel", "crates/ui/src/components/label/highlighted_label.rs", 219, "RenderOnce"],
+["Label", "crates/ui/src/components/label/label.rs", 263, "RenderOnce"],
+["LabelLike", "crates/ui/src/components/label/label_like.rs", 233, "RenderOnce"],
+["LoadingLabel", "crates/ui/src/components/label/loading_label.rs", 83, "RenderOnce"],
+["SpinnerLabel", "crates/ui/src/components/label/spinner_label.rs", 162, "RenderOnce"],
+["List", "crates/ui/src/components/list/list.rs", 79, "RenderOnce"],
+["ListBulletItem", "crates/ui/src/components/list/list_bullet_item.rs", 33, "RenderOnce"],
+["ListHeader", "crates/ui/src/components/list/list_header.rs", 110, "RenderOnce"],
+["ListItem", "crates/ui/src/components/list/list_item.rs", 298, "RenderOnce"],
+["ListSeparator", "crates/ui/src/components/list/list_separator.rs", 6, "RenderOnce"],
+["ListSubHeader", "crates/ui/src/components/list/list_sub_header.rs", 47, "RenderOnce"],
+["Modal", "crates/ui/src/components/modal.rs", 64, "RenderOnce"],
+["ModalHeader", "crates/ui/src/components/modal.rs", 155, "RenderOnce"],
+["ModalRow", "crates/ui/src/components/modal.rs", 244, "RenderOnce"],
+["ModalFooter", "crates/ui/src/components/modal.rs", 281, "RenderOnce"],
+["Section", "crates/ui/src/components/modal.rs", 358, "RenderOnce"],
+["SectionHeader", "crates/ui/src/components/modal.rs", 436, "RenderOnce"],
+["Navigable", "crates/ui/src/components/navigable.rs", 65, "RenderOnce"],
+["AlertModal", "crates/ui/src/components/notification/alert_modal.rs", 96, "RenderOnce"],
+["AnnouncementToast", "crates/ui/src/components/notification/announcement_toast.rs", 99, "RenderOnce"],
+["Popover", "crates/ui/src/components/popover.rs", 44, "RenderOnce"],
+["PopoverMenu", "crates/ui/src/components/popover_menu.rs", 349, "Element"],
+["CircularProgress", "crates/ui/src/components/progress/circular_progress.rs", 79, "RenderOnce"],
+["ProgressBar", "crates/ui/src/components/progress/progress_bar.rs", 63, "RenderOnce"],
+["ProjectEmptyState", "crates/ui/src/components/project_empty_state.rs", 48, "RenderOnce"],
+["render_redistributable_columns_resize_handles", "crates/ui/src/components/redistributable_columns.rs", 587, "Helper"],
+["render_column_resize_divider", "crates/ui/src/components/redistributable_columns.rs", 665, "Helper"],
+["RightClickMenu", "crates/ui/src/components/right_click_menu.rs", 119, "Element"],
+["render_scrollbar", "crates/ui/src/components/scrollbar.rs", 236, "Helper"],
+["ScrollbarState", "crates/ui/src/components/scrollbar.rs", 979, "Render"],
+["ScrollbarElement", "crates/ui/src/components/scrollbar.rs", 1217, "Element"],
+["h_flex", "crates/ui/src/components/stack.rs", 7, "Layout"],
+["v_flex", "crates/ui/src/components/stack.rs", 13, "Layout"],
+["StickyItemsElement", "crates/ui/src/components/sticky_items.rs", 79, "Element"],
+["Tab", "crates/ui/src/components/tab.rs", 85, "RenderOnce"],
+["TabBar", "crates/ui/src/components/tab_bar.rs", 92, "RenderOnce"],
+["Checkbox", "crates/ui/src/components/toggle.rs", 186, "RenderOnce"],
+["Switch", "crates/ui/src/components/toggle.rs", 452, "RenderOnce"],
+["SwitchField", "crates/ui/src/components/toggle.rs", 668, "RenderOnce"],
+["Title", "crates/ui/src/components/tooltip.rs", 27, "RenderOnce"],
+["Tooltip", "crates/ui/src/components/tooltip.rs", 194, "Render"],
+["LinkPreview", "crates/ui/src/components/tooltip.rs", 260, "Render"],
+["TreeViewItem", "crates/ui/src/components/tree_view_item.rs", 133, "RenderOnce"],
+["Headline", "crates/ui/src/styles/typography.rs", 212, "RenderOnce"],
+["WithRemSize", "crates/ui/src/utils/with_rem_size.rs", 45, "Element"],
+["InputField", "crates/ui_input/src/input_field.rs", 147, "Render"],
+["ZedPromptRenderer", "crates/ui_prompt/src/ui_prompt.rs", 113, "Render"],
+["ActiveFileName", "crates/workspace/src/active_file_name.rs", 26, "Render"],
+["DraggedActivityBarEntry", "crates/workspace/src/activity_bar.rs", 80, "Render"],
+["render_entry", "crates/workspace/src/activity_bar.rs", 258, "Helper"],
+["ActivityBar", "crates/workspace/src/activity_bar.rs", 361, "Render"],
+["render_settings_menu", "crates/workspace/src/activity_bar.rs", 392, "Helper"],
+["Dock", "crates/workspace/src/dock.rs", 1362, "Render"],
+["PanelButtons", "crates/workspace/src/dock.rs", 1482, "Render"],
+["InvalidItemView", "crates/workspace/src/invalid_item_view.rs", 96, "Render"],
+["ModalLayer", "crates/workspace/src/modal_layer.rs", 288, "Render"],
+["MultiWorkspace", "crates/workspace/src/multi_workspace.rs", 1553, "Render"],
+["LanguageServerPrompt", "crates/workspace/src/notifications.rs", 319, "Render"],
+["render_secondary_menu", "crates/workspace/src/notifications.rs", 839, "Helper"],
+["MessageNotification", "crates/workspace/src/notifications.rs", 1019, "Render"],
+["render_tab", "crates/workspace/src/pane.rs", 2912, "Helper"],
+["render_tab_bar", "crates/workspace/src/pane.rs", 3535, "Helper"],
+["render_single_row_tab_bar", "crates/workspace/src/pane.rs", 3668, "Helper"],
+["render_two_row_tab_bar", "crates/workspace/src/pane.rs", 3715, "Helper"],
+["render_unpinned_tabs_container", "crates/workspace/src/pane.rs", 3761, "Helper"],
+["render_tab_bar_drop_target", "crates/workspace/src/pane.rs", 3789, "Helper"],
+["render_pinned_tab_bar_drop_target", "crates/workspace/src/pane.rs", 3836, "Helper"],
+["render_menu_overlay", "crates/workspace/src/pane.rs", 3882, "Helper"],
+["Pane", "crates/workspace/src/pane.rs", 4508, "Render"],
+["DraggedTab", "crates/workspace/src/pane.rs", 5163, "Render"],
+["PaneAxisElement", "crates/workspace/src/pane_group.rs", 1212, "Element"],
+["SecurityModal", "crates/workspace/src/security_modal.rs", 77, "Render"],
+["StatusBar", "crates/workspace/src/status_bar.rs", 86, "Render"],
+["render_left_tools", "crates/workspace/src/status_bar.rs", 155, "Helper"],
+["render_right_tools", "crates/workspace/src/status_bar.rs", 163, "Helper"],
+["render_hideable_item", "crates/workspace/src/status_bar.rs", 180, "Helper"],
+["render_text", "crates/workspace/src/theme_preview.rs", 120, "Helper"],
+["render_colors", "crates/workspace/src/theme_preview.rs", 286, "Helper"],
+["render_theme_layer", "crates/workspace/src/theme_preview.rs", 329, "Helper"],
+["render_overview_page", "crates/workspace/src/theme_preview.rs", 345, "Helper"],
+["render_typography_page", "crates/workspace/src/theme_preview.rs", 365, "Helper"],
+["render_page_nav", "crates/workspace/src/theme_preview.rs", 391, "Helper"],
+["ThemePreview", "crates/workspace/src/theme_preview.rs", 410, "Render"],
+["ToastLayer", "crates/workspace/src/toast_layer.rs", 226, "Render"],
+["Toolbar", "crates/workspace/src/toolbar.rs", 109, "Render"],
+["SectionHeader", "crates/workspace/src/welcome.rs", 51, "RenderOnce"],
+["SectionButton", "crates/workspace/src/welcome.rs", 94, "RenderOnce"],
+["render_recent_project_section", "crates/workspace/src/welcome.rs", 327, "Helper"],
+["render_recent_project", "crates/workspace/src/welcome.rs", 337, "Helper"],
+["WelcomePage", "crates/workspace/src/welcome.rs", 363, "Render"],
+["render_notifications", "crates/workspace/src/workspace.rs", 6218, "Helper"],
+["render_dock", "crates/workspace/src/workspace.rs", 7384, "Helper"],
+["render_center", "crates/workspace/src/workspace.rs", 7614, "Helper"],
+["DraggedDock", "crates/workspace/src/workspace.rs", 8174, "Render"],
+["Workspace", "crates/workspace/src/workspace.rs", 8180, "Render"],
+["AboutWindow", "crates/wu/src/wu.rs", 1293, "Render"],
+["InstallingZedModal", "crates/wu/src/wu/move_to_applications.rs", 172, "Render"],
+["OpenUrlModal", "crates/wu/src/wu/open_url_modal.rs", 80, "Render"],
+["QuickActionBar", "crates/wu/src/wu/quick_action_bar.rs", 88, "Render"],
+["QuickActionBarButton", "crates/wu/src/wu/quick_action_bar.rs", 644, "RenderOnce"],
+["render_preview_button", "crates/wu/src/wu/quick_action_bar/preview.rs", 18, "Helper"],
+["WorkingSpinner", "website/src/components/AgentWindow.tsx", 32, "React"],
+["Chat", "website/src/components/AgentWindow.tsx", 76, "React"],
+["AgentWindow", "website/src/components/AgentWindow.tsx", 177, "React"],
+["Faq", "website/src/components/Faq.tsx", 5, "React"],
+["FluidBackground", "website/src/components/FluidBackground.tsx", 305, "React"],
+["Footer", "website/src/components/Footer.tsx", 13, "React"],
+["LanguageSwitch", "website/src/components/Header.tsx", 10, "React"],
+["Header", "website/src/components/Header.tsx", 29, "React"],
+["HeroBackground", "website/src/components/HeroBackground.tsx", 7, "React"],
+["InkBackground", "website/src/components/InkBackground.tsx", 105, "React"],
+["InstallCommand", "website/src/components/InstallCommand.tsx", 6, "React"],
+["MemoryChart", "website/src/components/MemoryChart.tsx", 9, "React"],
+["RichText", "website/src/components/RichText.tsx", 3, "React"],
+["MediaSection", "website/src/components/Section.tsx", 10, "React"],
+["CenterSection", "website/src/components/Section.tsx", 29, "React"],
+["Icon", "website/src/components/WuWindow.tsx", 78, "React"],
+["ModelChip", "website/src/components/WuWindow.tsx", 89, "React"],
+["ImageIcon", "website/src/components/WuWindow.tsx", 100, "React"],
+["IconButton", "website/src/components/WuWindow.tsx", 104, "React"],
+["Highlighted", "website/src/components/WuWindow.tsx", 124, "React"],
+["InlineMarkdown", "website/src/components/WuWindow.tsx", 136, "React"],
+["CodeBlock", "website/src/components/WuWindow.tsx", 162, "React"],
+["AssistantText", "website/src/components/WuWindow.tsx", 180, "React"],
+["Editor", "website/src/components/WuWindow.tsx", 239, "React"],
+["TreeGutter", "website/src/components/WuWindow.tsx", 319, "React"],
+["StepRow", "website/src/components/WuWindow.tsx", 328, "React"],
+["HoverStrip", "website/src/components/WuWindow.tsx", 404, "React"],
+["UsageRing", "website/src/components/WuWindow.tsx", 437, "React"],
+["ChatView", "website/src/components/WuWindow.tsx", 460, "React"],
+["DiffStat", "website/src/components/WuWindow.tsx", 700, "React"],
+["DiffCell", "website/src/components/WuWindow.tsx", 709, "React"],
+["DiffView", "website/src/components/WuWindow.tsx", 738, "React"],
+["WuWindow", "website/src/components/WuWindow.tsx", 863, "React"],
+["WuWindowFrame", "website/src/components/WuWindow.tsx", 1535, "React"],
+["GithubIcon", "website/src/components/icons.tsx", 1, "React"],
+["AppIcon", "website/src/components/icons.tsx", 19, "React"],
+["List", "website/src/pages/Docs.tsx", 15, "React"],
+["Docs", "website/src/pages/Docs.tsx", 27, "React"],
+["Home", "website/src/pages/Home.tsx", 27, "React"],
+["NotFound", "website/src/pages/NotFound.tsx", 6, "React"],
+["Support", "website/src/pages/Support.tsx", 9, "React"]]</script>
+<script>
+const get = id => document.getElementById(id)
+const theme = get('theme'), density = get('density'), scale = get('scale')
+const keys = ['background','surface.background','element.background','border','text','text.muted','text.accent','text.disabled','success','warning','error','element.selected','element.hover','element.active']
+let themes = [
+  {
+    "name": "Wu Dark",
+    "appearance": "dark",
+    "style": {
+      "background": "#181a21",
+      "surface.background": "#1e2028",
+      "element.background": "#2a2d37",
+      "border": "#2c2f3a",
+      "text": "#f0eef4",
+      "text.muted": "#aaa8b7",
+      "text.accent": "#7aa2f7",
+      "text.disabled": "#727080",
+      "success": "#34d399",
+      "warning": "#facc15",
+      "error": "#f87171",
+      "element.selected": "#7aa2f72e",
+      "element.hover": "#ffffff1c",
+      "element.active": "#ffffff29"
+    }
+  },
+  {
+    "name": "Wu Dark Translucent",
+    "appearance": "dark",
+    "style": {
+      "background": "#0d0d0dcc",
+      "surface.background": "#1b1b1deb",
+      "element.background": "#343438b8",
+      "border": "#ffffff1a",
+      "text": "#e8e8ea",
+      "text.muted": "#a9a9ae",
+      "text.accent": "#8b7cf6",
+      "text.disabled": "#85858a",
+      "success": "#34d399",
+      "warning": "#facc15",
+      "error": "#f87171",
+      "element.selected": "#8b7cf62e",
+      "element.hover": "#ffffff1c",
+      "element.active": "#ffffff29"
+    }
+  },
+  {
+    "name": "Wu Light",
+    "appearance": "light",
+    "style": {
+      "background": "#dcdcddff",
+      "surface.background": "#ebebecff",
+      "element.background": "#ebebecff",
+      "border": "#c9c9caff",
+      "text": "#242529ff",
+      "text.muted": "#58585aff",
+      "text.accent": "#5c78e2ff",
+      "text.disabled": "#7e8086ff",
+      "success": "#669f59ff",
+      "warning": "#a48819ff",
+      "error": "#d36151ff",
+      "element.selected": "#cacacaff",
+      "element.hover": "#dfdfe0ff",
+      "element.active": "#cacacaff"
+    }
+  }
+]
+let spacing = [[2,4,6],[3,6,8],[4,8,10],[10,12,14],[14,16,18],[18,20,22]]
+let sizes = {Large:16,Default:14,Small:12,XSmall:10}
+function render(){
+  const style = themes[theme.selectedIndex].style
+  const factor = parseInt(scale.value)/100
+  const root = document.documentElement
+  root.style.colorScheme = themes[theme.selectedIndex].appearance
+  for(const key of keys) root.style.setProperty('--'+key.replaceAll('.','-'),style[key])
+  const px = n => n*factor+'px'
+  const value = row => row[density.selectedIndex]
+  root.style.setProperty('--pad',px(value(spacing[4])))
+  root.style.setProperty('--gap',px(value(spacing[2])))
+  root.style.setProperty('--normal',px(sizes.Default))
+  root.style.setProperty('--small',px(sizes.Small))
+  get('colors').innerHTML = keys.slice(0,12).map(key =>
+    '<div class="swatch"><div class="chip" style="background:var(--'+key.replaceAll('.','-')+')"></div><div class="between">'+key+'<code>'+style[key]+'</code></div></div>').join('')
+  get('type').innerHTML = Object.entries(sizes).map(([name,n]) =>
+    '<div class="type"><code>'+name+' · '+px(n)+'</code><span style="font-size:'+px(n)+'">Thay đổi gần đây</span></div>').join('')
+  get('space').innerHTML = spacing.map(row =>
+    '<div class="space"><code>Base'+row[1]+'</code><i style="width:'+px(value(row))+'"></i>'+px(value(row))+'</div>').join('')
+}
+for(const item of themes) theme.add(new Option(item.name))
+for(const control of [theme,density,scale]) control.onchange = render
+get('run').onclick = event => {
+  const running = event.currentTarget.textContent.includes('Run')
+  get('status').textContent = running ? 'Đang chạy…' : 'Sẵn sàng'
+  event.currentTarget.textContent = running ? '□ Stop' : '▷ Run'
+}
+get('source').textContent = 'Bản lưu từ Wu · Mở qua máy chủ cục bộ để đọc token mới nhất.'
+render()
+async function loadSources(){
+  const read = async path => {
+    const response = await fetch('../'+path)
+    if(!response.ok) throw Error(path)
+    return response.text()
+  }
+  const [json,spacingCode,typeCode] = await Promise.all([
+    read('assets/themes/wu/wu.json'),read('crates/ui/src/styles/spacing.rs'),read('crates/ui/src/styles/typography.rs')])
+  const live = JSON.parse(json).themes
+  const palette = themes.map(t => live.find(item=>item.name===t.name))
+  if(!palette.every(t=>keys.every(k=>/^#[a-f0-9]{6}([a-f0-9]{2})?$/i.test(t.style[k])))) throw Error('palette')
+  const rows = [...spacingCode.split('derive_dynamic_spacing![')[1].matchAll(/\((\d+), (\d+), (\d+)\)/g)].map(m=>m.slice(1).map(Number))
+  const next = spacing.map(row=>rows.find(r=>r[1]===row[1]))
+  if(next.includes(undefined)) throw Error('spacing')
+  const fonts = Object.fromEntries([...typeCode.matchAll(/Self::(Large|Default|Small|XSmall) => rems_from_px\((\d+)_f32\)/g)].map(m=>[m[1],Number(m[2])]))
+  if(Object.keys(fonts).length!==4) throw Error('typography')
+  themes=palette
+  spacing=next
+  sizes=fonts
+  render()
+  get('source').textContent='Đang dùng source · wu.json, spacing.rs, typography.rs'
+}
+if(location.protocol.startsWith('http')) loadSources().catch(()=>{
+  get('source').textContent='Không đọc được source. Đang hiển thị bản lưu.'
+})
+</script>
+<script>
+const levels = ['Atoms','Molecules','Organisms','Templates','Pages']
+const parts = {
+  Button:'Button ButtonLike UpdateButton', IconButton:'IconButton CopyButton HeaderButton QuickActionBarButton',
+  ButtonGroup:'SplitButton PanelButtons', ToggleButtonGroup:'ToggleButtonGroup',
+  Link:'ButtonLink', Checkbox:'Checkbox', Switch:'Switch', FormControlLabel:'SwitchField',
+  TextField:'InputField SettingsInputField KeystrokeInput', NumberField:'NumberField',
+  Select:'EnumVariantDropdown', Autocomplete:'ModelPicker LanguageSelector ThemeSelector IconThemeSelector EncodingSelector RepositorySelector',
+  Avatar:'Avatar', AvatarGroup:'Facepile', Badge:'CountBadge Indicator IconWithIndicator AvatarAudioStatusIndicator AvatarAvailabilityIndicator',
+  Chip:'Chip ModelChip', Divider:'Divider ListSeparator', Icon:'Icon AnyIcon KeyIcon IconDecoration DecoratedIcon GitStatusIcon',
+  SvgIcon:'Vector Svg GithubIcon AppIcon ImageIcon', Typography:'Label LabelLike Title Headline HighlightedLabel Text StyledText SharedString RichText',
+  List:'List UniformList', ListItem:'ListItem ListBulletItem', ListSubheader:'ListHeader ListSubHeader', Table:'Table',
+  Tooltip:'Tooltip KeybindingHint CallSignatureTooltip', Alert:'Callout Banner OnboardingBanner BasedPyrightBanner',
+  Dialog:'AlertModal Modal', DialogTitle:'ModalHeader', DialogContent:'ModalRow', DialogActions:'ModalFooter',
+  Snackbar:'AnnouncementToast StatusToast MessageNotification WorktreeFetchFailedToast',
+  LinearProgress:'ProgressBar', CircularProgress:'CircularProgress WorkingSpinner UsageRing',
+  Card:'ContextCard UsageCard BackgroundTasksCard ExtensionCard', Breadcrumbs:'Breadcrumbs',
+  Menu:'ContextMenu PopoverMenu RightClickMenu DropdownMenu ApplicationMenu',
+  Popover:'Popover GitPickerPopover LinkPreview', Tabs:'TabBar SystemWindowTabs', Tab:'Tab PanelTab',
+  AppBar:'TitleBar PlatformTitleBar Header', Toolbar:'Toolbar QuickActionBar',
+  Stack:'h_flex v_flex h_group h_group_sm h_group_lg h_group_xl v_group v_group_sm v_group_lg v_group_xl',
+  Box:'Div Surface Section', Accordion:'Faq', TreeItem:'TreeViewItem', Drawer:'Dock', Backdrop:'DisconnectedOverlay'
+}
+const aliases = new Map(Object.entries(parts).flatMap(([key,names])=>names.split(' ').map(name=>[name,key])))
+function alias(name){
+  if(aliases.has(name)) return aliases.get(name)
+  for(const suffix of ['Tooltip','Toolbar','Modal','Button','List','Picker','Selector','Menu','Icon','Tab']){
+    if(name.endsWith(suffix)) return ({Modal:'Dialog',Picker:'Autocomplete',Selector:'Select'})[suffix]||suffix
+  }
+  return name
+}
+function atomic(name,kind,role){
+  if(kind==='Helper') return 'Helpers'
+  if(/^(Workspace|MultiWorkspace|SettingsWindow|WelcomePage|Onboarding|AboutWindow|ComponentPreviewPage|ExtensionsPage|Home|Docs|Support|NotFound)$/.test(name)) return 'Pages'
+  if(/^(Pane|PaneAxisElement|Dock|ModalLayer|ToastLayer|SplitEditorView|SplittableEditor|WuWindowFrame|PanelView|TabularDataPreviewPane|CenterSection|MediaSection)$/.test(name)) return 'Templates'
+  if(/^(Button|IconButton|Checkbox|Switch|Link|Avatar|Chip|Divider|Icon|SvgIcon|Typography|Tab|LinearProgress|CircularProgress|Badge|Box|Stack)$/.test(role) ||
+    /^(Key|Disclosure|GradientFade|Img|TextElement|Canvas|KeyIcon|ScrollbarElement|IconDecoration|DiffStat|CursorPosition|Indicator)$/.test(name)) return 'Atoms'
+  if(/^(Dialog|Table|List|AppBar|Toolbar|Menu|Drawer|Accordion)$/.test(role) ||
+    /(View|Window|Panel|Editor|Page|Layer|Inspector|Palette|Bar|Preview|Graph|Terminal|Projects|Chat|Console|Footer|Picker|Debugger|Diff)$/.test(name)) return 'Organisms'
+  return 'Molecules'
+}
+const records = JSON.parse(get('inventory').textContent).map(([name,path,line,kind])=>{
+  const role=alias(name)
+  return {name,path,line,kind,role,level:atomic(name,kind,role),
+    scope:path.startsWith('website/')?'web':path.startsWith('crates/ui/')?'ui':'native'}
+})
+const examples=[]
+function sample(name,names,html,level){
+  const wanted=names.split(' ')
+  const matches=records.filter(r=>wanted.includes(r.name))
+  if(!matches.length) return
+  examples.push({name,matches,html,level:level||matches[0].level})
+}
+const box = content=>'<div class="box">'+content+'</div>'
+const pair = (a,b)=>'<div class="between"><span>'+a+'</span><span>'+b+'</span></div>'
+const pill = text=>'<span class="pill">'+text+'</span>'
+const face = text=>'<span class="face">'+text+'</span>'
+const line = '<div class="line"></div>'
+const toggle = '<input class="switch" type="checkbox" role="switch" aria-label="Tự động lưu" checked>'
+const tabs = '<div data-choice><button aria-pressed="true">Editor</button> <button aria-pressed="false">Agent</button></div>'
+const fileTree = '⌄  crates<br>　⌄  ui<br>　　　<span class="accent">◆ ui.rs</span>'
+const editor = '<code><span class="accent">fn</span> main() {<br>　app.run();<br>}</code>'
+sample('Button','Button ButtonLike UpdateButton','<button class="primary" data-action>Run</button><button>Cancel</button><button disabled>Save</button>')
+sample('IconButton','IconButton HeaderButton CopyButton QuickActionBarButton','<button aria-label="Thêm">＋</button><button aria-label="Tìm">⌕</button><button aria-label="Tuỳ chọn">•••</button>')
+sample('Checkbox','Checkbox','<label><input type="checkbox" checked> Wrap lines</label><input aria-label="Unchecked" type="checkbox"><input type="checkbox" disabled aria-label="Disabled">')
+sample('Switch','Switch',toggle+toggle.replace(' checked',''))
+sample('Typography','Label LabelLike Title Headline HighlightedLabel Text StyledText','<b>Workspace</b><span>Editor</span><small>Settings</small>')
+sample('Chip','Chip ModelChip',pill('Rust')+pill('⌘ Agent')+pill('Review'))
+sample('Avatar','Avatar',face('EN')+face('Wu'))
+sample('Badge','Indicator CountBadge IconWithIndicator AvatarAudioStatusIndicator AvatarAvailabilityIndicator','<span style="color:var(--success)">●</span> Online '+pill('12'))
+sample('Icon','Icon AnyIcon DecoratedIcon KeyIcon IconDecoration GitStatusIcon','<span class="accent" style="font-size:1.6em">⌘　⌥　⇧　⏎</span>')
+sample('SvgIcon','Vector Svg AppIcon GithubIcon ImageIcon','<img width="38" alt="Wu" src="../website/public/app-icon.svg">')
+sample('Divider','Divider ListSeparator','Settings'+line+'Profiles')
+sample('Link','ButtonLink','<u class="accent">Open documentation ↗</u>')
+sample('LinearProgress','ProgressBar','<progress aria-label="Loading" value="65" max="100" style="accent-color:var(--text-accent)"></progress>')
+sample('CircularProgress','CircularProgress UsageRing WorkingSpinner','<span class="ring"></span>','Atoms')
+sample('Tab','Tab PanelTab','<span class="accent" style="border-bottom:2px solid">main.rs　×</span>')
+sample('Stack',parts.Stack,pill('01')+pill('02')+pill('03'))
+sample('Box','Section Div Surface',box('Workspace'))
+sample('Key','Key','<kbd>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd>')
+sample('DiffStat','DiffStat','<span style="color:var(--success)">+42</span><span style="color:var(--error)">−8</span>')
+sample('Disclosure','Disclosure','<details><summary>Workspace</summary>main.rs</details>')
+sample('GradientFade','GradientFade','<div style="width:100%;height:42px;background:linear-gradient(90deg,var(--text-accent),transparent)"></div>')
+sample('Scrollbar','ScrollbarElement ScrollbarState','<div class="box" tabindex="0" style="height:76px;overflow:auto;scrollbar-color:var(--text-muted) var(--border)">main.rs<br>editor.rs<br>settings.rs<br>theme.rs<br>workspace.rs</div>')
+sample('FormControlLabel','SwitchField','Auto save '+toggle)
+sample('TextField','InputField SettingsInputField KeystrokeInput','<input class="box" aria-label="Search settings" placeholder="Search settings…">')
+sample('NumberField','NumberField','<input class="box" aria-label="Font size" type="number" min="8" value="15">')
+sample('Select','EnumVariantDropdown LanguageSelector EncodingSelector','<select aria-label="Ngôn ngữ"><option>Rust</option><option>Python</option></select>','Molecules')
+sample('ButtonGroup','SplitButton PanelButtons','<div><button>Commit</button><button aria-label="More">⌄</button></div>')
+sample('ToggleButtonGroup','ToggleButtonGroup',tabs)
+sample('Tabs','TabBar SystemWindowTabs',tabs)
+sample('AvatarGroup','Facepile',face('A')+face('B')+pill('+3'))
+sample('Tooltip','Tooltip KeybindingHint CallSignatureTooltip',box(pair('Command palette','<kbd>⌘ P</kbd>')))
+sample('Alert','Callout Banner OnboardingBanner BasedPyrightBanner',box('<span style="color:var(--warning)">⚠　Unsaved changes</span>'))
+sample('Snackbar','AnnouncementToast StatusToast MessageNotification',box(pair('✓　File saved','Undo')))
+sample('Breadcrumbs','Breadcrumbs','crates <small>›</small> ui <small>›</small> ui.rs')
+sample('ListItem','ListItem ListBulletItem',box(pair('◆　main.rs','Rust')))
+sample('ListSubheader','ListHeader ListSubHeader SectionHeader',box(pair('PROJECTS','＋')))
+sample('TreeItem · MUI X','TreeViewItem',box(fileTree))
+sample('Card','UsageCard ContextCard BackgroundTasksCard ExtensionCard',box('<b>Context usage</b><progress max="100" value="34"></progress>34% used'))
+sample('Popover','Popover LinkPreview GitPickerPopover',box('<b>main</b>Last update · 2 min ago'))
+sample('KeyBinding','KeyBinding','Quick open <kbd>⌘ P</kbd>')
+sample('DialogTitle','ModalHeader',box(pair('<b>New project</b>','×')))
+sample('DialogContent','ModalRow',box(pair('Path','~/workspace')))
+sample('DialogActions','ModalFooter','<button>Cancel</button><button class="primary">Create</button>')
+sample('LoadingLabel','LoadingLabel SpinnerLabel','<span class="ring"></span>Loading…')
+sample('ProjectEmptyState','ProjectEmptyState',box('<b>No open project</b><button>Open folder…</button>'))
+sample('IndentGuides','IndentGuidesElement',box('<code>fn main() {<br>│　if ready {<br>│　│　run();<br>│　}<br>}</code>'))
+sample('Navigable','Navigable','<div data-choice><button aria-pressed="true">Files</button> <button aria-pressed="false">Symbols</button></div>')
+sample('StickyItems','StickyItemsElement','<div tabindex="0" class="box" style="height:88px;overflow:auto"><b style="position:sticky;top:0;background:var(--element-background)">src/</b><span>editor.rs<br>main.rs<br>panel.rs<br>settings.rs</span></div>')
+sample('WithRemSize','WithRemSize','<span style="font-size:0.8em">Aa</span><span>Aa</span><span style="font-size:1.35em">Aa</span>')
+sample('Menu','ContextMenu DropdownMenu PopoverMenu RightClickMenu ApplicationMenu',box(pair('New file','⌘ N')+pair('Open…','⌘ O')+line+'Close'))
+sample('Dialog','Modal AlertModal CommitModal SecurityModal',box('<b>Save changes?</b>Changes to main.rs will be lost.'+pair('Cancel','<button class="primary">Save</button>')))
+sample('List','List UniformList RecentProjects',box('⌁　grampus'+line+'⌁　workspace'))
+sample('Table','Table',box(pair('Name','Type')+line+pair('id','UUID')+pair('title','Text')))
+sample('Toolbar','Toolbar QuickActionBar',box(pair('‹　›　↻','＋　•••')))
+sample('AppBar','TitleBar PlatformTitleBar Header',box(pair('● ● ●　Wu','grampus　⌄')))
+sample('Autocomplete','ModelPicker CommandPalette FileFinder ThemeSelector',box('<input class="box" placeholder="Pick a model…" aria-label="Model"><span class="accent">✓　Codex</span>Claude'))
+sample('ProjectPanel','ProjectPanel',box('<b>Explorer</b>'+fileTree))
+sample('ChatPanel','ChatPanel ChatView AgentPanel AgentWindow',box('<b>Agent</b>Review this change'+line+'<span class="accent">Ask a follow-up…　↑</span>'))
+sample('Editor','Editor EditorElement PromptEditor',box(editor))
+sample('WorkflowView','WorkflowView WorkflowPanel',box('Workflow'+pair(pill('Input')+' →',pill('Agent'))))
+sample('TerminalView','TerminalView TerminalPanel DebugTerminal',box('<code>$ cargo check<br><span style="color:var(--success)">Finished</span> dev profile<br>❯ ▏</code>'))
+sample('GitPanel','GitPanel',box(pair('Changes','3')+line+pair('main.rs','M')+pair('ui.rs','A')))
+sample('Accordion','Faq','<details><summary>How do I open a file?</summary>Press ⌘ O</details>')
+sample('Pane','Pane PaneAxisElement',box('ui.rs　×　　main.rs'+line+editor))
+sample('Drawer','Dock',box(pair(fileTree,'│　…')))
+sample('SplitEditorView','SplitEditorView SplittableEditor',box(pair(editor,editor)))
+sample('WuWindowFrame','WuWindowFrame',box('● ● ●　　Wu'+line+pair('Explorer','Editor')))
+sample('Workspace','Workspace MultiWorkspace',box('● ● ●　　grampus'+line+pair(fileTree,editor)+line+pair('main','Rust')))
+sample('SettingsWindow','SettingsWindow',box('<b>Settings</b>'+pair('Auto save',toggle)+pair('Font size','15 px')))
+sample('WelcomePage','WelcomePage Onboarding',box('<b>Welcome to Wu</b><span class="accent">Open a project…</span>Recent projects'))
+sample('ExtensionsPage','ExtensionsPage',box('<b>Extensions</b>'+pair('Rust','Installed')+pair('Python','Install')))
+sample('Home','Home Docs Support NotFound',box('Wu　　Docs　　Support'+line+'<b>Wu Editor</b>Download ↗'))
+const search=get('query'), scope=get('scope')
+let view='samples', level=''
+function reference(record){
+  const a=document.createElement('a')
+  a.href='../'+record.path+'#L'+record.line
+  a.textContent=record.name+' · '+record.kind+' · '+record.path+':'+record.line
+  return a
+}
+function show(){
+  get('tokens').hidden=view!=='tokens'
+  get('library').hidden=view==='tokens'
+  for(const button of document.querySelectorAll('[data-view]')) button.setAttribute('aria-pressed',button.dataset.view===view)
+  if(view==='tokens') return
+  const gallery=view==='samples'
+  get('intro').textContent=gallery?
+    'Mẫu HTML theo nhóm, dùng token Wu. Tên Material UI chỉ vai trò tương đương. Mở tên mẫu để xem nguồn.':
+    'Chỉ mục tĩnh GPUI và React. Phân nhóm Atomic Design theo vai trò ước tính. Helpers là hàm render phụ, được đếm riêng.'
+  const words=search.value.trim().toLowerCase().split(/\s+/)
+  const items=gallery?examples:records.map(r=>({name:r.role,matches:[r],level:r.level}))
+  const filtered=items.map(item=>({...item,matches:item.matches.filter(r=>
+    (!scope.value||scope.value===r.scope)&&words.every(word=>[r.path,r.name,item.name,r.kind].join(' ').toLowerCase().includes(word)))
+  })).filter(item=>item.matches.length)
+  const groups=gallery?levels:[...levels,'Helpers']
+  get('levels').replaceChildren()
+  for(const title of ['',...groups]){
+    const count=filtered.filter(item=>!title||item.level===title).length
+    const button=document.createElement('button')
+    button.innerHTML=(title||'Tất cả')+'<small>'+count+'</small>'
+    button.setAttribute('aria-pressed',title===level)
+    button.onclick=()=>{level=title;show()}
+    get('levels').append(button)
+  }
+  const visible=filtered.filter(item=>!level||item.level===level)
+  get('results').textContent=visible.length?
+    (gallery?visible.length+' mẫu · '+new Set(visible.flatMap(item=>item.matches)).size+' mục nguồn':
+    visible.filter(item=>item.level!=='Helpers').length+' khai báo UI · '+visible.filter(item=>item.level==='Helpers').length+' hàm phụ'):
+    'Không có kết quả. Thử đổi bộ lọc hoặc tìm trong Source index.'
+  get('gallery').replaceChildren()
+  get('list').replaceChildren()
+  const fragment=document.createDocumentFragment()
+  for(const item of visible){
+    const details=document.createElement('details')
+    const summary=document.createElement('summary')
+    const name=document.createElement('b')
+    name.textContent=item.name
+    const meta=document.createElement('small')
+    const first=item.matches[0]
+    meta.textContent=item.level+' · '+(gallery?item.matches.length+' nguồn':(first.scope==='web'?'website':first.path.split('/')[1])+' / '+first.kind)
+    summary.append(name)
+    if(!gallery&&first.name!==item.name)summary.append(' ← '+first.name+' ')
+    summary.append(meta)
+    details.append(summary,...item.matches.map(reference))
+    if(gallery){
+      const card=document.createElement('article')
+      const preview=document.createElement('div')
+      preview.className='demo'
+      preview.innerHTML=item.html
+      card.append(preview,details)
+      fragment.append(card)
+    }else{
+      details.className='record'
+      fragment.append(details)
+    }
+  }
+  get(gallery?'gallery':'list').append(fragment)
+}
+function reset(){level='';search.value='';scope.value='';show()}
+get('reset').onclick=reset
+search.oninput=show
+scope.onchange=show
+for(const button of document.querySelectorAll('[data-view]')) button.onclick=()=>{
+  view=button.dataset.view
+  if(view==='samples'&&level==='Helpers')level=''
+  show()
+}
+get('gallery').onclick=event=>{
+  const button=event.target.closest('button')
+  if(!button)return
+  if(button.parentElement.hasAttribute('data-choice')){
+    for(const option of button.parentElement.children)option.setAttribute('aria-pressed',option===button)
+  }
+  if(button.hasAttribute('data-action'))button.textContent=button.textContent==='Run'?'Stop':'Run'
+}
+show()
+</script>
+</html>
