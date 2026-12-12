@@ -205,8 +205,16 @@ def preview(page, url):
     picker = page.locator("#gallery [data-picker]")
     picker.fill("not-a-model")
     page.locator("[data-options] span").wait_for()
+    require(page.locator("[data-options] button:visible").count() == 0, "empty model results")
     picker.press("Escape")
     require(page.locator("[data-options]").is_hidden(), "Escape did not close picker")
+    picker.fill("cod")
+    match = page.locator("[data-options] button:visible")
+    require(match.inner_text() == "Codex" and page.locator("[data-options] span").is_hidden(),
+            "model filter did not recover")
+    match.press("Escape")
+    require(page.locator("[data-options]").is_hidden() and picker.evaluate("el => el === document.activeElement"),
+            "Escape from an option did not return focus")
     page.click("#reset")
     require(page.locator("#gallery article").count() == total and
             all(not page.input_value(selector) for selector in ("#scope", "#domain", "#query")), "clear filters")

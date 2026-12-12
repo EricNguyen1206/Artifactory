@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/activity_indicator",
-    "crates/agent_chat",
+    "components/pages/agent_chat",
     "crates/agent_harness",
     "crates/ai_workflow",
     "crates/askpass",
@@ -205,7 +205,7 @@ edition = "2024"
 #
 
 activity_indicator = { path = "crates/activity_indicator" }
-agent_chat = { path = "crates/agent_chat" }
+agent_chat = { path = "components/pages/agent_chat" }
 agent_harness = { path = "crates/agent_harness" }
 ai_workflow = { path = "crates/ai_workflow" }
 askpass = { path = "crates/askpass" }

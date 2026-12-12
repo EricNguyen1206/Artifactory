@@ -211,9 +211,17 @@ impl ChatView {
                     })
                     .collect();
                 skills.sort_by_key(|(rank, _)| *rank);
-                skills.into_iter().map(|(_, skill)| Row::Skill(skill)).collect()
+                skills
+                    .into_iter()
+                    .map(|(_, skill)| Row::Skill(skill))
+                    .collect()
             }
-            TokenKind::Mention => self.mention_results.iter().cloned().map(Row::Mention).collect(),
+            TokenKind::Mention => self
+                .mention_results
+                .iter()
+                .cloned()
+                .map(Row::Mention)
+                .collect(),
         }
     }
 
@@ -525,7 +533,12 @@ impl ChatView {
         });
     }
 
-    pub(super) fn pick_command(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_command(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = self.rows(cx).into_iter().nth(index) else {
             return;
         };
@@ -727,112 +740,113 @@ impl ChatView {
                 .text_color(color)
                 .child(text)
         };
-        let row_elements: Vec<AnyElement> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let selected = index == menu.selected;
-                let detail = row.detail();
-                let has_detail = !detail.is_empty();
-                h_flex()
-                    .id(("agent-completion", index))
-                    .flex_none()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(MENU_ITEM_RADIUS))
-                    .cursor_pointer()
-                    .text_size(ui(13.))
-                    .map(|this| {
-                        if selected {
-                            this.bg(selected_row(cx))
-                        } else {
-                            let hover = selected_row(cx);
-                            this.hover(move |style| style.bg(hover))
-                        }
-                    })
-                    .child(div().flex_none().size(px(16.)).child(row.icon(16., cx)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors.text)
-                            .map(|this| {
-                                if has_detail {
-                                    this.flex_none().max_w(relative(0.55))
-                                } else {
-                                    this.flex_1()
-                                }
-                            })
-                            .child(row.label()),
-                    )
-                    .when(has_detail, |this| {
-                        this.child(
+        let row_elements: Vec<AnyElement> =
+            rows.into_iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let selected = index == menu.selected;
+                    let detail = row.detail();
+                    let has_detail = !detail.is_empty();
+                    h_flex()
+                        .id(("agent-completion", index))
+                        .flex_none()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(MENU_ITEM_RADIUS))
+                        .cursor_pointer()
+                        .text_size(ui(13.))
+                        .map(|this| {
+                            if selected {
+                                this.bg(selected_row(cx))
+                            } else {
+                                let hover = selected_row(cx);
+                                this.hover(move |style| style.bg(hover))
+                            }
+                        })
+                        .child(div().flex_none().size(px(16.)).child(row.icon(16., cx)))
+                        .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(ui(12.5))
-                                .text_color(colors.text_muted)
-                                .child(detail),
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors.text)
+                                .map(|this| {
+                                    if has_detail {
+                                        this.flex_none().max_w(relative(0.55))
+                                    } else {
+                                        this.flex_1()
+                                    }
+                                })
+                                .child(row.label()),
                         )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pick_command(index, window, cx)
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+                        .when(has_detail, |this| {
+                            this.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui(12.5))
+                                    .text_color(colors.text_muted)
+                                    .child(detail),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_command(index, window, cx)
+                        }))
+                        .into_any_element()
+                })
+                .collect();
         let empty = row_elements.is_empty();
-        let card = popover_card(cx)
-            .relative()
-            .w_full()
-            .max_h(px(320.))
-            .bg(colors.elevated_surface_background.opacity(0.85))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    |bounds, (), window, _| {
-                        window.paint_backdrop_blur(bounds, Corners::all(px(11.)), px(16.))
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .when_some(error, |this, error| {
-                this.child(message_row(error, cx.theme().status().error))
-            })
-            .map(|this| {
-                if empty && loading {
-                    this.child(v_flex().py(px(4.)).gap(px(6.)).children((0..3usize).map(
-                        |index| {
-                            div()
-                                .h(px(28.))
-                                .rounded(px(6.))
-                                .bg(ink(0.04, cx))
-                                .with_animation(
-                                    ("agent-completion-skeleton", index),
-                                    working_animation(Duration::from_millis(1400))
-                                        .with_easing(pulsating_between(0.35, 0.75)),
-                                    |this, delta| this.opacity(delta),
-                                )
+        let card =
+            popover_card(cx)
+                .relative()
+                .w_full()
+                .max_h(px(320.))
+                .bg(colors.elevated_surface_background.opacity(0.85))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        |bounds, (), window, _| {
+                            window.paint_backdrop_blur(bounds, Corners::all(px(11.)), px(16.))
                         },
-                    )))
-                } else if empty {
-                    this.child(message_row(empty_message, colors.text_muted))
-                } else {
-                    this.child(
-                        v_flex()
-                            .id("agent-completion-list")
-                            .max_h(px(310.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.command_scroll)
-                            .gap(px(2.))
-                            .children(row_elements),
                     )
-                }
-            });
+                    .absolute()
+                    .inset_0(),
+                )
+                .when_some(error, |this, error| {
+                    this.child(message_row(error, cx.theme().status().error))
+                })
+                .map(|this| {
+                    if empty && loading {
+                        this.child(v_flex().py(px(4.)).gap(px(6.)).children((0..3usize).map(
+                            |index| {
+                                div()
+                                    .h(px(28.))
+                                    .rounded(px(6.))
+                                    .bg(ink(0.04, cx))
+                                    .with_animation(
+                                        ("agent-completion-skeleton", index),
+                                        working_animation(Duration::from_millis(1400))
+                                            .with_easing(pulsating_between(0.35, 0.75)),
+                                        |this, delta| this.opacity(delta),
+                                    )
+                            },
+                        )))
+                    } else if empty {
+                        this.child(message_row(empty_message, colors.text_muted))
+                    } else {
+                        this.child(
+                            v_flex()
+                                .id("agent-completion-list")
+                                .max_h(px(310.))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.command_scroll)
+                                .gap(px(2.))
+                                .children(row_elements),
+                        )
+                    }
+                });
         deferred(
             div()
                 .absolute()

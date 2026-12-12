@@ -211,7 +211,12 @@ impl ChatImage {
 }
 
 impl ChatView {
-    pub(super) fn open_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_image(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name: SharedString = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -346,7 +351,11 @@ impl ChatView {
                 .bg(hsla(0., 0., 0., 0.55))
                 .cursor_pointer()
                 .hover(|style| style.bg(hsla(0., 0., 0., 0.75)))
-                .child(Icon::new(icon).size(IconSize::Small).color(Color::Custom(gpui::white())))
+                .child(
+                    Icon::new(icon)
+                        .size(IconSize::Small)
+                        .color(Color::Custom(gpui::white())),
+                )
         };
         Some(
             deferred(
@@ -472,11 +481,9 @@ impl ChatView {
                                     },
                                 ))
                             })
-                            .child(
-                                button("agent-lightbox-zoom-out", IconName::Dash).on_click(
-                                    cx.listener(|this, _, _, cx| this.zoom_image(1. / 1.25, cx)),
-                                ),
-                            )
+                            .child(button("agent-lightbox-zoom-out", IconName::Dash).on_click(
+                                cx.listener(|this, _, _, cx| this.zoom_image(1. / 1.25, cx)),
+                            ))
                             .child(
                                 button("agent-lightbox-zoom-in", IconName::Plus).on_click(
                                     cx.listener(|this, _, _, cx| this.zoom_image(1.25, cx)),

@@ -10,9 +10,9 @@ use gpui::{
     AnyElement, App, Background, Bounds, BoxShadow, Context, Corners, DismissEvent, DispatchPhase,
     Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
-    SharedString, Stateful, Styled, Subscription, Svg, TextStyleRefinement,
-    Transformation, Window, canvas, div, hsla, linear_color_stop, linear_gradient, point, px,
-    radians, relative, rgb, size, svg,
+    SharedString, Stateful, Styled, Subscription, Svg, TextStyleRefinement, Transformation, Window,
+    canvas, div, hsla, linear_color_stop, linear_gradient, point, px, radians, relative, rgb, size,
+    svg,
 };
 use i18n::t;
 use settings::Settings as _;
@@ -191,7 +191,8 @@ fn full_tray_height(setting_count: usize, has_slider: bool) -> f32 {
     } else {
         0.
     };
-    (setting_count as f32 * (FULL_SETTING_HEIGHT + MENU_GAP) + slider + 7.).min(FULL_TRAY_MAX_HEIGHT)
+    (setting_count as f32 * (FULL_SETTING_HEIGHT + MENU_GAP) + slider + 7.)
+        .min(FULL_TRAY_MAX_HEIGHT)
 }
 
 fn compact_options_height(count: usize) -> f32 {
@@ -723,7 +724,9 @@ impl ModelPicker {
                         let selected = choice_id == current;
                         let option_id = option_id.clone();
                         div()
-                            .id(SharedString::from(format!("picker-choice-{option_id}-{choice_id}")))
+                            .id(SharedString::from(format!(
+                                "picker-choice-{option_id}-{choice_id}"
+                            )))
                             .h(px(segment_height))
                             .px(px(8.))
                             .flex()
@@ -761,7 +764,10 @@ impl ModelPicker {
         };
         let run = (f32::from(bounds.size.width) - 2. * THUMB_INSET).max(1.);
         let fraction = ((f32::from(x - bounds.origin.x) - THUMB_INSET) / run).clamp(0., 1.);
-        let Some(level) = ladder.get((fraction * last as f32).round() as usize).copied() else {
+        let Some(level) = ladder
+            .get((fraction * last as f32).round() as usize)
+            .copied()
+        else {
             return;
         };
         if self.session.read(cx).settings().reasoning != Some(level) {
@@ -953,9 +959,11 @@ impl ModelPicker {
                         .gap(px(MENU_GAP))
                         .max_h(px(compact_options_height(option_count)))
                         .overflow_y_scroll()
-                        .children(options.into_iter().map(|row| {
-                            self.render_setting_row(row, COMPACT_SETTING_HEIGHT, cx)
-                        })),
+                        .children(
+                            options.into_iter().map(|row| {
+                                self.render_setting_row(row, COMPACT_SETTING_HEIGHT, cx)
+                            }),
+                        ),
                 )
             })
             .child(
@@ -1022,15 +1030,17 @@ impl ModelPicker {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.stop_dragging(cx)),
             )
-            .child(Plate::light(dark).apply(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(RAIL_TOP))
-                    .h(px(RAIL_HEIGHT))
-                    .rounded_full(),
-            ))
+            .child(
+                Plate::light(dark).apply(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(RAIL_TOP))
+                        .h(px(RAIL_HEIGHT))
+                        .rounded_full(),
+                ),
+            )
             .child(
                 canvas(
                     move |bounds, _, _| bounds_store.set(Some(bounds)),
@@ -1256,7 +1266,9 @@ impl ModelPicker {
                     this.hover(|style| style.bg(ink(0.05, cx)))
                 }
             })
-            .when_some(tooltip, |this, tooltip| this.tooltip(Tooltip::text(tooltip)))
+            .when_some(tooltip, |this, tooltip| {
+                this.tooltip(Tooltip::text(tooltip))
+            })
             .child(brand_glyph(kind, 14., colors.text_muted))
             .child(
                 div()
@@ -1268,9 +1280,9 @@ impl ModelPicker {
                     .child(model.label.clone()),
             )
             .child(star)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.pick_model(model.clone(), window, cx)
-            }));
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.pick_model(model.clone(), window, cx)),
+            );
         div().pb(px(MENU_GAP)).child(row).into_any_element()
     }
 
@@ -1286,14 +1298,7 @@ impl ModelPicker {
         let colors = cx.theme().colors();
         let warning = cx.theme().status().warning;
         let star = self
-            .render_star(
-                kind,
-                &model.id,
-                is_favorite,
-                22.,
-                MENU_ITEM_RADIUS,
-                cx,
-            )
+            .render_star(kind, &model.id, is_favorite, 22., MENU_ITEM_RADIUS, cx)
             .child(glyph(
                 if is_favorite {
                     IconName::AgentStarFilled
@@ -1353,12 +1358,14 @@ impl ModelPicker {
                     this.hover(|style| style.bg(ink(0.05, cx)))
                 }
             })
-            .when_some(tooltip, |this, tooltip| this.tooltip(Tooltip::text(tooltip)))
+            .when_some(tooltip, |this, tooltip| {
+                this.tooltip(Tooltip::text(tooltip))
+            })
             .child(body)
             .child(star)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.pick_model(model.clone(), window, cx)
-            }));
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.pick_model(model.clone(), window, cx)),
+            );
         div().pb(px(MENU_GAP)).child(row).into_any_element()
     }
 
@@ -1455,7 +1462,9 @@ impl ModelPicker {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when(!is_viewed, |this| this.hover(|style| style.bg(ink(0.06, cx))))
+            .when(!is_viewed, |this| {
+                this.hover(|style| style.bg(ink(0.06, cx)))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
                 cx.notify();
@@ -1488,7 +1497,13 @@ impl ModelPicker {
         let prefs = self.store.read(cx).list_prefs().clone();
         let selected_id = selection.model.as_ref().map(|model| model.id.clone());
         let favorites_only = self.tab == ModelTab::Favorites;
-        let viewed_color = |viewed: bool| if viewed { colors.text } else { colors.text_muted };
+        let viewed_color = |viewed: bool| {
+            if viewed {
+                colors.text
+            } else {
+                colors.text_muted
+            }
+        };
         let tabs = h_flex()
             .flex_none()
             .h(px(LIST_HEADER_HEIGHT))
@@ -1607,7 +1622,8 @@ impl Render for ModelPicker {
             .read(cx)
             .picker_models(kind, settings.model.as_deref());
         let selection = Selection::resolve(&models, &settings);
-        let full = AgentChatSettings::get_global(cx).model_picker == AgentChatModelPickerLayout::Full;
+        let full =
+            AgentChatSettings::get_global(cx).model_picker == AgentChatModelPickerLayout::Full;
         let card = popover_card(cx)
             .key_context("menu")
             .track_focus(&self.focus_handle)
@@ -1622,8 +1638,8 @@ impl Render for ModelPicker {
                 .into_any_element();
         }
         if full {
-            let settings_rows: Vec<SettingRow> = selection
-                .option_rows(|option| EFFORT_OPTION_IDS.contains(&option.id.as_str()));
+            let settings_rows: Vec<SettingRow> =
+                selection.option_rows(|option| EFFORT_OPTION_IDS.contains(&option.id.as_str()));
             let has_slider = !selection.ladder().is_empty();
             let height = FULL_CHROME_HEIGHT
                 + FULL_LIST_HEIGHT
@@ -1636,9 +1652,7 @@ impl Render for ModelPicker {
         }
         card.w(px(COMPACT_WIDTH))
             .map(|this| match self.page {
-                Page::Settings => {
-                    this.child(self.render_settings(kind, &selection, &settings, cx))
-                }
+                Page::Settings => this.child(self.render_settings(kind, &selection, &settings, cx)),
                 Page::Models | Page::Permissions => {
                     this.child(self.render_models(kind, &models, &selection, cx))
                 }
@@ -1682,15 +1696,19 @@ mod tests {
             session.read_with(cx, |session, _| session.settings().reasoning)
         };
         assert_eq!(reasoning_at(0., cx), Some(ReasoningLevel::Low));
-        assert_eq!(reasoning_at(100. + THUMB_INSET + 95., cx), Some(ReasoningLevel::Medium));
-        assert_eq!(reasoning_at(100. + THUMB_INSET + 210., cx), Some(ReasoningLevel::High));
+        assert_eq!(
+            reasoning_at(100. + THUMB_INSET + 95., cx),
+            Some(ReasoningLevel::Medium)
+        );
+        assert_eq!(
+            reasoning_at(100. + THUMB_INSET + 210., cx),
+            Some(ReasoningLevel::High)
+        );
         assert_eq!(reasoning_at(2000., cx), Some(ReasoningLevel::Max));
     }
 
     #[gpui::test]
-    async fn a_quick_click_on_the_slider_does_not_leave_it_dragging(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    async fn a_quick_click_on_the_slider_does_not_leave_it_dragging(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             workspace::AppState::test(cx);
             editor::init(cx);

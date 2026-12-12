@@ -378,11 +378,19 @@ pub enum Entry {
         skills: Vec<SkillRef>,
         undelivered: bool,
     },
-    Assistant { markdown: Entity<Markdown>, at: i64 },
+    Assistant {
+        markdown: Entity<Markdown>,
+        at: i64,
+    },
     Thinking(Entity<Markdown>),
     Tool(ToolEntry),
-    Notice { text: SharedString, is_error: bool },
-    Image { path: PathBuf },
+    Notice {
+        text: SharedString,
+        is_error: bool,
+    },
+    Image {
+        path: PathBuf,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -603,7 +611,11 @@ struct Transcript {
 }
 
 impl Transcript {
-    fn load(entries: Vec<SerializedEntry>, languages: &Arc<LanguageRegistry>, cx: &mut App) -> Self {
+    fn load(
+        entries: Vec<SerializedEntry>,
+        languages: &Arc<LanguageRegistry>,
+        cx: &mut App,
+    ) -> Self {
         Self {
             entries: entries
                 .into_iter()
@@ -1005,7 +1017,7 @@ impl PendingQuestion {
             && self
                 .questions
                 .iter()
-            .all(|question| question.header == agent_harness::claude::PERMISSION_HEADER)
+                .all(|question| question.header == agent_harness::claude::PERMISSION_HEADER)
     }
 }
 
@@ -1257,7 +1269,11 @@ impl AgentSession {
         }
     }
 
-    pub fn update_metadata(&mut self, change: impl FnOnce(&mut SessionMetadata), cx: &mut Context<Self>) {
+    pub fn update_metadata(
+        &mut self,
+        change: impl FnOnce(&mut SessionMetadata),
+        cx: &mut Context<Self>,
+    ) {
         change(&mut self.metadata);
         self.save_metadata(cx);
         cx.notify();
@@ -1548,12 +1564,7 @@ impl AgentSession {
         Some(prompt)
     }
 
-    pub fn finish_queued_edit(
-        &mut self,
-        id: u64,
-        edited: Option<Prompt>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn finish_queued_edit(&mut self, id: u64, edited: Option<Prompt>, cx: &mut Context<Self>) {
         if self.editing_queued == Some(id) {
             self.editing_queued = None;
         }
@@ -2185,7 +2196,9 @@ impl AgentSession {
             AgentEvent::ToolCall { id, call } => {
                 self.resume_working();
                 if call.is_subagent_spawn() {
-                    self.subagents.entry(id.clone()).or_insert_with(Subagent::new);
+                    self.subagents
+                        .entry(id.clone())
+                        .or_insert_with(Subagent::new);
                 }
                 self.transcript.start_tool(id, call);
                 self.save_entries(cx);
@@ -2264,7 +2277,9 @@ impl AgentSession {
             AgentEvent::TitleChanged { title } => self.adopt_agent_title(&title, cx),
             AgentEvent::GeneratedImage { path, .. } => {
                 self.transcript.text_block_open = false;
-                self.transcript.entries.push(Entry::Image { path: path.into() });
+                self.transcript
+                    .entries
+                    .push(Entry::Image { path: path.into() });
                 self.save_entries(cx);
             }
             AgentEvent::Compacting { active } => {
@@ -2328,7 +2343,9 @@ impl AgentSession {
                             tool_use_id: known.and_then(|task| task.tool_use_id.clone()),
                             started_at: known.map_or_else(Instant::now, |task| task.started_at),
                             description: if info.description.trim().is_empty() {
-                                known.map(|task| task.description.clone()).unwrap_or_default()
+                                known
+                                    .map(|task| task.description.clone())
+                                    .unwrap_or_default()
                             } else {
                                 info.description
                             },
@@ -2575,7 +2592,11 @@ impl AgentSession {
         SavedTranscript::Current {
             entries: self.transcript.serialize(cx),
             subagents,
-            queue: self.queue.iter().map(|queued| (&queued.prompt).into()).collect(),
+            queue: self
+                .queue
+                .iter()
+                .map(|queued| (&queued.prompt).into())
+                .collect(),
         }
     }
 
@@ -2792,7 +2813,9 @@ pub(crate) struct ShellEnvLoaded(
 impl Global for ShellEnvLoaded {}
 
 pub(crate) fn shell_env_loaded(cx: &App) -> impl std::future::Future<Output = ()> + Send + 'static {
-    let loaded = cx.try_global::<ShellEnvLoaded>().map(|loaded| loaded.0.clone());
+    let loaded = cx
+        .try_global::<ShellEnvLoaded>()
+        .map(|loaded| loaded.0.clone());
     async move {
         if let Some(loaded) = loaded {
             loaded.await.ok();
@@ -3122,7 +3145,8 @@ impl AgentStore {
             agent_updates: HashMap::default(),
             idle_sleep_guard: None,
         };
-        cx.observe_self(|store, cx| store.update_idle_sleep_guard(cx)).detach();
+        cx.observe_self(|store, cx| store.update_idle_sleep_guard(cx))
+            .detach();
         cx.on_app_quit(|store, cx| {
             for harness in store.harnesses.values() {
                 harness.app_quitting();
@@ -3130,10 +3154,8 @@ impl AgentStore {
             store.finish_saving(cx)
         })
         .detach();
-        cx.observe_global::<settings::SettingsStore>(|store, cx| {
-            store.update_idle_sleep_guard(cx)
-        })
-        .detach();
+        cx.observe_global::<settings::SettingsStore>(|store, cx| store.update_idle_sleep_guard(cx))
+            .detach();
         if AgentChatSettings::get_global(cx).enabled {
             store.load_saved_chats(cx);
         }
@@ -3604,7 +3626,12 @@ impl AgentStore {
         cx.notify();
     }
 
-    pub fn activate_account(&mut self, kind: AgentKind, account_id: String, cx: &mut Context<Self>) {
+    pub fn activate_account(
+        &mut self,
+        kind: AgentKind,
+        account_id: String,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.accounts.entry(kind).or_default();
         if state.switching.is_some() {
             return;
@@ -3864,7 +3891,11 @@ impl AgentStore {
         &self.list_prefs
     }
 
-    pub fn update_list_prefs(&mut self, change: impl FnOnce(&mut ChatListPrefs), cx: &mut Context<Self>) {
+    pub fn update_list_prefs(
+        &mut self,
+        change: impl FnOnce(&mut ChatListPrefs),
+        cx: &mut Context<Self>,
+    ) {
         change(&mut self.list_prefs);
         let prefs = self.list_prefs.clone();
         let path = chat_list_path(&self.directory);
@@ -4415,7 +4446,7 @@ pub(crate) mod tests {
 
     fn fake_claude() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../agent_harness/tests/fixtures/fake-claude.sh")
+            .join("../../../crates/agent_harness/tests/fixtures/fake-claude.sh")
     }
 
     pub(crate) fn new_store(directory: &Path, cx: &mut TestAppContext) -> Entity<AgentStore> {
@@ -4451,6 +4482,75 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("the agent never reached the expected state");
+    }
+
+    #[gpui::test]
+    fn test_global_store_reuse(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+        // Prevent global initialization from loading the user's saved chats.
+        update_chat_settings(cx, |content| content.enabled = Some(false));
+        let languages = Arc::new(LanguageRegistry::test(cx.background_executor.clone()));
+        let first = cx.update(|cx| AgentStore::global(languages.clone(), cx));
+        let second = cx.update(|cx| AgentStore::global(languages, cx));
+        assert_eq!(first.entity_id(), second.entity_id());
+    }
+
+    #[gpui::test]
+    async fn restored_chat_notifies_once_across_windows(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let saved = new_store(directory.path(), cx);
+        let id = saved.update(cx, |store, cx| {
+            let session =
+                store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx);
+            session.update(cx, |session, cx| session.touch(cx));
+            session.read(cx).metadata().id.clone()
+        });
+        cx.run_until_parked();
+        drop(saved);
+
+        update_chat_settings(cx, |content| content.enabled = Some(false));
+        let languages = Arc::new(LanguageRegistry::test(cx.background_executor.clone()));
+        cx.add_empty_window();
+        let first = cx.update(|cx| AgentStore::global(languages.clone(), cx));
+        cx.add_empty_window().deactivate_window();
+        let second = cx.update(|cx| {
+            cx.set_app_identity("com.example.chat", "Chat");
+            assert!(cx.active_window().is_none());
+            AgentStore::global(languages, cx)
+        });
+        first.update(cx, |store, cx| {
+            store.directory = directory.path().into();
+            store.load_saved_chats(cx);
+        });
+        cx.run_until_parked();
+        update_chat_settings(cx, |content| {
+            content.enabled = Some(true);
+            content.notifications = Some(true);
+            content.notify_only_in_background = Some(true);
+            content.sound_when_done = Some(false);
+        });
+        let restored = second
+            .update(cx, |store, cx| store.open_session(&id, cx))
+            .await
+            .expect("restored chat");
+        assert!(cx.shown_system_notifications().is_empty());
+        restored.update(cx, |session, cx| session.send_message("scenario:happy", cx));
+        run_until(cx, |cx| {
+            restored.read_with(cx, |session, _| !session.is_working())
+        });
+        assert_eq!(
+            restored.read_with(cx, |session, _| session.metadata().outcome),
+            Some(ChatOutcome::Completed)
+        );
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            shown.first().map(|notification| notification.tag.as_ref()),
+            Some(id.as_str())
+        );
     }
 
     #[gpui::test]
@@ -4597,9 +4697,7 @@ pub(crate) mod tests {
         let session = store.update(cx, |store, cx| {
             store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
         });
-        session.update(cx, |session, cx| {
-            session.send_message("scenario:happy", cx)
-        });
+        session.update(cx, |session, cx| session.send_message("scenario:happy", cx));
         run_until(cx, |cx| {
             session.read_with(cx, |session, _| !session.is_working())
         });
@@ -5218,8 +5316,14 @@ done
                 cx,
             );
             assert!(!session.is_compacting());
-            assert!(!session.restart_on_next_send, "auto compaction keeps the process");
-            assert_eq!(session.metadata.context.and_then(|context| context.tokens), None);
+            assert!(
+                !session.restart_on_next_send,
+                "auto compaction keeps the process"
+            );
+            assert_eq!(
+                session.metadata.context.and_then(|context| context.tokens),
+                None
+            );
             session.apply_event(AgentEvent::Compacting { active: true }, cx);
             session.apply_event(
                 AgentEvent::Done {
@@ -5255,7 +5359,10 @@ done
             session.send_message("/compact", cx);
             session.send_message("scenario:happy", cx);
             assert_eq!(
-                session.prompt_after_stop.as_ref().map(|prompt| prompt.text.as_str()),
+                session
+                    .prompt_after_stop
+                    .as_ref()
+                    .map(|prompt| prompt.text.as_str()),
                 Some("/compact")
             );
             let queued: Vec<&str> = session
@@ -5645,11 +5752,20 @@ done
                 session
                     .background_tasks()
                     .iter()
-                    .map(|task| (task.task_id.clone(), task.description.clone(), task.tool_use_id.clone()))
+                    .map(|task| {
+                        (
+                            task.task_id.clone(),
+                            task.description.clone(),
+                            task.tool_use_id.clone(),
+                        )
+                    })
                     .collect::<Vec<_>>()
             })
         };
-        assert!(tasks(cx).is_empty(), "started tasks are not background work by themselves");
+        assert!(
+            tasks(cx).is_empty(),
+            "started tasks are not background work by themselves"
+        );
         feed_events(
             &session,
             vec![AgentEvent::BackgroundTasksChanged {
@@ -5689,7 +5805,11 @@ done
             }],
             cx,
         );
-        assert_eq!(tasks(cx).len(), 1, "the list replaces the set even without an end message");
+        assert_eq!(
+            tasks(cx).len(),
+            1,
+            "the list replaces the set even without an end message"
+        );
         feed_events(
             &session,
             vec![AgentEvent::TaskFinished {
@@ -5973,11 +6093,11 @@ done
         let session = store.update(cx, |store, cx| {
             store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
         });
-        session.update(cx, |session, cx| {
-            session.send_message("scenario:wake", cx)
-        });
+        session.update(cx, |session, cx| session.send_message("scenario:wake", cx));
         run_until(cx, |cx| {
-            session.read_with(cx, |session, _| session.run.is_none() && !session.is_working())
+            session.read_with(cx, |session, _| {
+                session.run.is_none() && !session.is_working()
+            })
         });
         session.read_with(cx, |session, cx| {
             let subagent = session.subagent("toolu_agent").expect("subagent recorded");
@@ -6152,8 +6272,12 @@ done
         let session = store.update(cx, |store, cx| {
             store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
         });
-        session.update(cx, |session, cx| session.send_message("scenario:interrupt", cx));
-        run_until(cx, |cx| session.read_with(cx, |session, _| session.run.is_some()));
+        session.update(cx, |session, cx| {
+            session.send_message("scenario:interrupt", cx)
+        });
+        run_until(cx, |cx| {
+            session.read_with(cx, |session, _| session.run.is_some())
+        });
         session.update(cx, |session, cx| {
             session.send_message("first queued", cx);
             session.send_message("second queued", cx);
@@ -6179,7 +6303,11 @@ done
             )
         });
         let queued: Vec<String> = session.read_with(cx, |session, _| {
-            session.queue().iter().map(|queued| queued.prompt.text.clone()).collect()
+            session
+                .queue()
+                .iter()
+                .map(|queued| queued.prompt.text.clone())
+                .collect()
         });
         assert_eq!(queued, ["third queued", "first queued edited"]);
 
@@ -6212,8 +6340,12 @@ done
         let session = store.update(cx, |store, cx| {
             store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
         });
-        session.update(cx, |session, cx| session.send_message("scenario:interrupt", cx));
-        run_until(cx, |cx| session.read_with(cx, |session, _| session.run.is_some()));
+        session.update(cx, |session, cx| {
+            session.send_message("scenario:interrupt", cx)
+        });
+        run_until(cx, |cx| {
+            session.read_with(cx, |session, _| session.run.is_some())
+        });
         session.update(cx, |session, cx| session.send_message("scenario:happy", cx));
         let id = session.read_with(cx, |session, _| session.queue()[0].id);
         session.update(cx, |session, cx| session.send_queued_now(id, cx));
@@ -6230,9 +6362,16 @@ done
             session.enqueue(Prompt::text("older"), cx);
             session.send_message("newer", cx);
         });
-        assert_eq!(user_texts(&session, cx).last().map(String::as_str), Some("older"));
+        assert_eq!(
+            user_texts(&session, cx).last().map(String::as_str),
+            Some("older")
+        );
         let queued: Vec<String> = session.read_with(cx, |session, _| {
-            session.queue().iter().map(|queued| queued.prompt.text.clone()).collect()
+            session
+                .queue()
+                .iter()
+                .map(|queued| queued.prompt.text.clone())
+                .collect()
         });
         assert_eq!(queued, ["newer"]);
     }
@@ -6255,7 +6394,10 @@ done
             session.working = true;
             session.apply_event(done(DoneStatus::Errored), cx);
         });
-        assert_eq!(user_texts(&session, cx).last().map(String::as_str), Some("after error"));
+        assert_eq!(
+            user_texts(&session, cx).last().map(String::as_str),
+            Some("after error")
+        );
 
         session.update(cx, |session, cx| {
             session.enqueue(Prompt::text("after stop"), cx);
@@ -6308,7 +6450,10 @@ done
                 cx,
             );
         });
-        assert_eq!(user_texts(&session, cx).last().map(String::as_str), Some("next up"));
+        assert_eq!(
+            user_texts(&session, cx).last().map(String::as_str),
+            Some("next up")
+        );
         assert_eq!(saved_queue(&session, cx), ["being edited"]);
 
         session.update(cx, |session, cx| {
@@ -6329,14 +6474,26 @@ done
             session.transcript.push_notice("older crash".into(), true);
             session
                 .transcript
-                .push_user("failed".into(), Vec::new(), Vec::new());
+                .push_user("scenario:happy".into(), Vec::new(), Vec::new());
             session.fail_run("could not start".into(), cx);
         });
-        let index = session.read_with(cx, |session, _| {
+        let index = session.read_with(cx, |session, cx| {
+            assert!(!session.is_working());
+            assert!(
+                summarize(session.entries(), cx).contains(&"notice: could not start".to_string())
+            );
             session
                 .entries()
                 .iter()
-                .position(|entry| matches!(entry, Entry::User { undelivered: true, .. }))
+                .position(|entry| {
+                    matches!(
+                        entry,
+                        Entry::User {
+                            undelivered: true,
+                            ..
+                        }
+                    )
+                })
                 .expect("undelivered message")
         });
         session.update(cx, |session, cx| session.retry_undelivered(index, cx));
@@ -6344,8 +6501,18 @@ done
             let summary = summarize(session.entries(), cx);
             assert_eq!(summary[0], "notice: older crash");
             assert!(!summary.contains(&"notice: could not start".to_string()));
-            assert_eq!(summary.iter().filter(|line| *line == "user: failed").count(), 1);
+            assert_eq!(
+                summary
+                    .iter()
+                    .filter(|line| *line == "user: scenario:happy")
+                    .count(),
+                1
+            );
         });
+        run_until(cx, |cx| {
+            session.read_with(cx, |session, _| !session.is_working())
+        });
+        assert_eq!(last_reply(&session, cx), "Hello");
     }
 
     #[gpui::test]
@@ -6353,7 +6520,8 @@ done
         let directory = tempfile::tempdir().expect("temporary directory");
         let store = new_store(directory.path(), cx);
         let id = store.update(cx, |store, cx| {
-            let session = store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx);
+            let session =
+                store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx);
             session.update(cx, |session, cx| session.touch(cx));
             session.read(cx).metadata().id.clone()
         });
@@ -6550,7 +6718,9 @@ done
             .map(|fork| session_id(&fork, cx))
             .expect("fork");
         let fork_of_fork = store
-            .update(cx, |store, cx| store.fork_session(&fork_of_fork_id, false, cx))
+            .update(cx, |store, cx| {
+                store.fork_session(&fork_of_fork_id, false, cx)
+            })
             .await
             .expect("fork of fork");
         titles.push(fork_of_fork.read_with(cx, |fork, _| fork.metadata().title.clone()));
@@ -6588,7 +6758,9 @@ done
             store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
         });
         parent.update(cx, |session, cx| session.send_message("scenario:happy", cx));
-        run_until(cx, |cx| parent.read_with(cx, |session, _| !session.is_working()));
+        run_until(cx, |cx| {
+            parent.read_with(cx, |session, _| !session.is_working())
+        });
         parent.update(cx, |session, cx| {
             session.update_settings(
                 |settings| settings.permission = PermissionMode::FullAccess,
@@ -6603,11 +6775,21 @@ done
             .expect("fork");
         fork.read_with(cx, |fork, cx| {
             let summary = summarize(fork.entries(), cx);
-            assert_eq!(summary.first().map(String::as_str), Some("user: scenario:happy"));
-            assert!(summary.last().is_some_and(|last| last.starts_with("notice: Forked from")));
+            assert_eq!(
+                summary.first().map(String::as_str),
+                Some("user: scenario:happy")
+            );
+            assert!(
+                summary
+                    .last()
+                    .is_some_and(|last| last.starts_with("notice: Forked from"))
+            );
             let context = fork.metadata().fork_context.clone().expect("history");
             assert!(context.contains("scenario:happy") && context.contains("Hello"));
-            assert_eq!(fork.metadata().parent_id.as_deref(), Some(parent_id.as_str()));
+            assert_eq!(
+                fork.metadata().parent_id.as_deref(),
+                Some(parent_id.as_str())
+            );
             assert!(!fork.metadata().side_chat);
             assert_eq!(fork.settings().permission, PermissionMode::FullAccess);
         });
@@ -6622,8 +6804,12 @@ done
             assert!(side.metadata().fork_context.is_some());
         });
         side.update(cx, |side, cx| side.send_message("scenario:happy", cx));
-        run_until(cx, |cx| side.read_with(cx, |session, _| !session.is_working()));
-        side.read_with(cx, |side, _| assert!(side.metadata().fork_context.is_none()));
+        run_until(cx, |cx| {
+            side.read_with(cx, |session, _| !session.is_working())
+        });
+        side.read_with(cx, |side, _| {
+            assert!(side.metadata().fork_context.is_none())
+        });
     }
 
     async fn forked_from_finished_parent(
@@ -6735,7 +6921,9 @@ done
             store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
         });
         session.update(cx, |session, cx| session.send_message("scenario:happy", cx));
-        run_until(cx, |cx| session.read_with(cx, |session, _| !session.is_working()));
+        run_until(cx, |cx| {
+            session.read_with(cx, |session, _| !session.is_working())
+        });
         session.read_with(cx, |session, _| {
             assert_eq!(session.metadata().outcome, Some(ChatOutcome::Completed));
             assert!(session.metadata().unseen);

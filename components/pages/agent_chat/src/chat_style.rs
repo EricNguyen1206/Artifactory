@@ -1,7 +1,7 @@
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, CursorStyle, ElementId, Hsla,
-    IntoElement, ParentElement, Pixels, Rems, RenderOnce, Styled, Window, div, hsla, px, rems,
-    rgb, svg,
+    IntoElement, ParentElement, Pixels, Rems, RenderOnce, Styled, Window, div, hsla, px, rems, rgb,
+    svg,
 };
 use i18n::{n, t};
 use std::time::Duration;
@@ -264,7 +264,11 @@ fn logo_band_phase(band: usize) -> f32 {
 fn logo_band_tint(band: usize) -> Hsla {
     let depth = band as f32 / (LOGO_BANDS - 1) as f32;
     if depth < 0.5 {
-        mix(rgb(GSPIN_TOP_TINT).into(), rgb(GSPIN_MIDDLE_TINT).into(), depth * 2.)
+        mix(
+            rgb(GSPIN_TOP_TINT).into(),
+            rgb(GSPIN_MIDDLE_TINT).into(),
+            depth * 2.,
+        )
     } else {
         mix(
             rgb(GSPIN_MIDDLE_TINT).into(),
@@ -402,7 +406,10 @@ mod tests {
         assert_eq!(logo_band_phase(LOGO_BANDS - 1), 0.0);
         assert!(logo_band_phase(LOGO_BANDS - 1) < logo_band_phase(0));
         assert_eq!(logo_band_tint(0), rgb(GSPIN_TOP_TINT).into());
-        assert_eq!(logo_band_tint(LOGO_BANDS - 1), rgb(GSPIN_BOTTOM_TINT).into());
+        assert_eq!(
+            logo_band_tint(LOGO_BANDS - 1),
+            rgb(GSPIN_BOTTOM_TINT).into()
+        );
         assert_eq!(gspin_opacity(0.0, GSPIN_DIM), 1.0);
         assert_eq!(gspin_opacity(0.6, GSPIN_DIM), GSPIN_DIM);
     }

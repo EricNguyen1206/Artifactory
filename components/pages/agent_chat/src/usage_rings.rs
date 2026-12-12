@@ -597,17 +597,22 @@ mod tests {
         });
         let cx = &mut VisualTestContext::from_window(*window, cx);
         cx.run_until_parked();
-        let chip = cx.debug_bounds("context-chip").expect("chip is drawn").center();
+        let chip = cx
+            .debug_bounds("context-chip")
+            .expect("chip is drawn")
+            .center();
         cx.simulate_click(chip, gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(card.is_deployed());
 
-        let outside = cx.debug_bounds("outside").expect("outside area is drawn").center();
+        let outside = cx
+            .debug_bounds("outside")
+            .expect("outside area is drawn")
+            .center();
         cx.simulate_click(outside, gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(!card.is_deployed(), "clicking elsewhere closes the card");
     }
-
 
     #[test]
     fn token_counts_are_grouped_by_thousands() {

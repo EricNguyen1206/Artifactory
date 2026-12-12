@@ -61,7 +61,12 @@ impl ChatView {
         markdown: &Entity<Markdown>,
         cx: &mut App,
     ) {
-        let Some(start) = self.search.matches.iter().position(|found| found.entry == entry) else {
+        let Some(start) = self
+            .search
+            .matches
+            .iter()
+            .position(|found| found.entry == entry)
+        else {
             return;
         };
         let source_len = markdown.read(cx).source().len();
@@ -76,7 +81,9 @@ impl ChatView {
             .active
             .and_then(|active| active.checked_sub(start))
             .filter(|active| *active < ranges.len());
-        markdown.update(cx, |markdown, cx| markdown.set_search_highlights(ranges, active, cx));
+        markdown.update(cx, |markdown, cx| {
+            markdown.set_search_highlights(ranges, active, cx)
+        });
         self.search.highlighted.push(markdown.clone());
     }
 
@@ -556,7 +563,10 @@ mod tests {
 
     #[test]
     fn hidden_ranges_merge_into_sorted_disjoint_spans() {
-        assert_eq!(merge_ranges(vec![8..12, 0..3, 2..5, 12..14]), vec![0..5, 8..14]);
+        assert_eq!(
+            merge_ranges(vec![8..12, 0..3, 2..5, 12..14]),
+            vec![0..5, 8..14]
+        );
         assert_eq!(merge_ranges(Vec::new()), Vec::<Range<usize>>::new());
     }
 }
