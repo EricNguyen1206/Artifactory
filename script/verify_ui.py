@@ -132,6 +132,49 @@ def preview(page, url):
     page.fill("#query", "Button")
     matches = page.locator("#gallery summary b").all_text_contents()
     require("Button" in matches and len(matches) < total, "component search")
+    page.fill("#query", "ChatView")
+    sources = page.eval_on_selector("#inventory", "node => JSON.parse(node.textContent)")
+    for scope in ("native", "web"):
+        page.select_option("#scope", scope)
+        links = page.locator("#gallery details a")
+        require(links.count() == 1, f"{scope} ChatView")
+        expected = [f"../{path}#L{line}" for symbol, path, line, kind in sources
+                    if symbol == "ChatView" and (kind == "React") == (scope == "web")]
+        require([links.first.get_attribute("href")] == expected, f"Wrong {scope} ChatView source")
+    page.select_option("#scope", "native")
+    page.fill("#query", "Autocomplete")
+    page.select_option("#domain", "agent_chat")
+    page.locator("#levels button").filter(has_text="Organisms").click()
+    require(page.locator("#gallery article").count() == 1 and
+            "ModelPicker" in page.locator("#gallery summary").inner_text(), "model picker filters")
+    picker = page.locator("#gallery [data-picker]")
+    picker.fill("not-a-model")
+    page.locator("[data-options] span").wait_for()
+    picker.press("Escape")
+    require(page.locator("[data-options]").is_hidden(), "Escape did not close picker")
+    page.click("#reset")
+    require(page.locator("#gallery article").count() == total and
+            all(not page.input_value(selector) for selector in ("#scope", "#domain", "#query")), "clear filters")
+    for number, display in (("0", "0"), ("99", "99"), ("100", "99+")):
+        page.fill("[data-count]", number)
+        require(page.locator('[data-example="shared.badge"] output').inner_text() == display, "badge cap")
+    page.check("[data-large]")
+    require(page.locator(".truncate").evaluate("node => node.scrollWidth > node.clientWidth"), "truncation")
+    page.click("[data-order]")
+    require(page.locator(".pile > button:first-child").count(), "avatar order")
+    page.locator("[data-tabs] button").first.press("ArrowRight")
+    require(page.locator('[data-tabs] button:last-child:focus[aria-pressed=true]').count(), "tab focus")
+    for expected in ("true", "false"):
+        page.click("[data-retry]")
+        require(page.get_attribute("[data-retry]", "aria-busy") == expected, "retry and cancel")
+    for visible in (False, True):
+        page.click("[data-split]")
+        require(page.locator("[data-pane]").is_visible() == visible, "reopen pane")
+    page.click('[data-view="index"]')
+    page.locator("#levels button").filter(has_text="Helpers").click()
+    helpers = page.locator("#list summary small").all_text_contents()
+    require(helpers and all(label.startswith("Helpers") for label in helpers), "helper filter")
+    require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "index overflow")
     require(not errors, errors)
 
 

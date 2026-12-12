@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
+from html.parser import HTMLParser
 from pathlib import Path
 
 try:
@@ -151,7 +153,7 @@ def policy_table(design, name, columns):
     return rows[2:]
 
 
-def build_contract(rows: list[list], design: str, metadata: dict) -> list[dict]:
+def build_contract(rows: list[list], design: str, metadata: dict, helper_owners=None) -> list[dict]:
     owners = {}
     for package, domain, scope in policy_table(design, "owners", ["package", "domain", "scope"]):
         if package in owners or scope not in ("shared", "page", "framework"):
@@ -168,7 +170,7 @@ def build_contract(rows: list[list], design: str, metadata: dict) -> list[dict]:
     records = {}
     modules = {}
     for symbol, path, _, kind in rows:
-        if kind == "Helper":
+        if kind == "Helper" and helper_owners is None:
             continue
         identity = path, symbol, kind
         if identity in records:
@@ -187,12 +189,15 @@ def build_contract(rows: list[list], design: str, metadata: dict) -> list[dict]:
         if owner not in owners:
             raise ValueError(f"Undeclared owner: {owner} for {path}")
         domain, scope = owners[owner]
+        if kind == "Helper":
+            helper_owners[path] = dict(path=path, owner=owner, domain=domain)
+            continue
         level = "Unclassified"
         if scope == "shared" and path.startswith("components/"):
             level = next((item for item in LEVELS if module.parts[0] == item.lower()), level)
         modules[identity] = str(module)
         records[identity] = dict(path=path, symbol=symbol, kind=kind, owner=owner, domain=domain,
-                                 level=level, role="Wu-specific", aliases=[], story="")
+                                 scope=scope, level=level, role="Wu-specific", aliases=[], story="")
 
     matches = {}
     columns = "owner module symbol kind level role aliases story".split()
@@ -223,6 +228,64 @@ def build_contract(rows: list[list], design: str, metadata: dict) -> list[dict]:
                 and record["level"] == "Unclassified"):
             raise ValueError(f"Unclassified moved component: {key}")
     return [records[identity] for identity in sorted(records)]
+
+
+class StoryTemplates(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = set()
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        ids = [value for name, value in attrs if name == "data-story"]
+        if tag == "template" or ids:
+            if (tag != "template" or self.current or len(ids) != 1 or not ids[0]
+                    or ids[0] in self.ids):
+                raise ValueError(f"Missing, invalid or duplicate story ID: {ids}")
+            self.current = ids[0]
+            self.has_content = False
+        elif self.current:
+            self.has_content = True
+
+    def handle_data(self, data):
+        if self.current and data.strip():
+            self.has_content = True
+
+    def handle_endtag(self, tag):
+        if tag == "template":
+            if not self.current or not self.has_content:
+                raise ValueError(f"Empty or unmatched story: {self.current}")
+            self.ids.add(self.current)
+            self.current = None
+
+
+def validate_stories(source, contract):
+    templates = StoryTemplates()
+    templates.feed(source)
+    templates.close()
+    if templates.current:
+        raise ValueError(f"Unclosed story: {templates.current}")
+    groups = {}
+    uncovered = Counter()
+    for record in contract:
+        story, domain, level = record["story"], record["domain"], record["level"]
+        web = record["kind"] == "React"
+        if not story:
+            if record["scope"] == "shared" or (not web and level == "Pages"):
+                raise ValueError(f"Missing story for {record['owner']} {record['symbol']}")
+            uncovered[domain] += 1
+            continue
+        if not web and re.fullmatch(r"native\([^()]*[^()\s][^()]*\) \S.*", story):
+            continue
+        if (not re.fullmatch(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*", story)
+                or story.startswith("web.") != web or story not in templates.ids):
+            raise ValueError(f"Missing or invalid story {story} for {record['symbol']}")
+        if groups.setdefault(story, (domain, level)) != (domain, level):
+            raise ValueError(f"Mixed domain or level in story {story}")
+    unused = templates.ids - groups.keys()
+    if unused:
+        raise ValueError(f"Orphaned story templates: {sorted(unused)}")
+    print(f"{len(groups)} stories. Without examples by domain:", dict(sorted(uncovered.items())))
 
 
 def generated_block(source, name, data, check):
@@ -257,14 +320,17 @@ def main():
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT
     ))
-    contract = build_contract(catalog, checked_path("docs/DESIGN.md").read_text(), metadata)
+    helper_owners = {}
+    contract = build_contract(catalog, checked_path("docs/DESIGN.md").read_text(), metadata, helper_owners)
+    validate_stories(source, contract)
+    source, stale_helpers = generated_block(source, "helper-owners", list(helper_owners.values()), args.check)
     remaining = sum(record["level"] == "Unclassified" for record in contract)
     print(f"{len(catalog)} entries in {len({item[1] for item in catalog})} files, {remaining} unclassified")
     source, stale_inventory = generated_block(source, "inventory", catalog, args.check)
     source, stale_contract = generated_block(source, "ui-contract", contract, args.check)
     if not args.check:
         page.write_text(source)
-    return int(stale_inventory or stale_contract)
+    return int(stale_inventory or stale_contract or stale_helpers)
 
 
 if __name__ == "__main__":

@@ -119,6 +119,13 @@ class VisualTests(unittest.TestCase):
         with patch.dict(sys.modules, {"playwright.sync_api": None}):
             self.assertEqual(verify_ui.browser(self.root), "BLOCKED")
 
+    def test_missing_gallery_level(self):
+        page = MagicMock()
+        page.evaluate.side_effect = range(8)
+        page.locator.return_value.all_text_contents.return_value = []
+        with self.assertRaisesRegex(AssertionError, "Atoms"):
+            verify_ui.preview(page, "file:///storybook.html")
+
     def test_broken_gallery(self):
         page = MagicMock()
         callbacks = {}

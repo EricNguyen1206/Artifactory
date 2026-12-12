@@ -150,7 +150,8 @@ class CatalogTests(unittest.TestCase):
         components.with_suffix(".rs").write_text("pub use demo::*;\npub use unknown::*;")
         (components / "demo.rs").write_text("impl Render for Demo {}")
         self.page = self.root / "docs/storybook.html"
-        self.page.write_text('<script id="inventory">[]</script><script id="ui-contract">[]</script>')
+        self.template = '<template data-story="shared.demo">Demo</template>'
+        self.page.write_text(self.template + '<script id="helper-owners">[]</script><script id="inventory">[]</script><script id="ui-contract">[]</script>')
 
         self.design = self.root / "docs/DESIGN.md"
         self.design.write_text("""<!-- ui-owners:start -->
@@ -255,6 +256,42 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build(rows + [rows[0]], policy, self.metadata)
 
+    def test_story_bindings(self):
+        self.require_parser()
+        command = [sys.executable, self.script]
+        subprocess.run(command, check=True, capture_output=True)
+        valid = self.page.read_text()
+        for replacement in ("", self.template * 2, self.template + self.template.replace("demo", "unused"),
+                            self.template.replace("Demo", ""), self.template.replace("data-story", "id")):
+            with self.subTest(replacement=replacement):
+                self.page.write_text(valid.replace(self.template, replacement))
+                result = subprocess.run([*command, "--check"], capture_output=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b"story", result.stderr)
+        self.page.write_text(valid)
+        policy = self.design.read_text()
+        web = self.root / "website/src/demo.tsx"
+        web.parent.mkdir(parents=True, exist_ok=True)
+        web.write_text("function ChatView() { return <div/> }")
+        self.design.write_text(policy.replace("shared.demo", "native(Demo) needs GPUI").replace(
+            "<!-- ui-rules:end -->", "| web | * | ChatView | React | Organisms | Chat | - | shared.demo |\n<!-- ui-rules:end -->"))
+        result = subprocess.run([*command, "--check"], capture_output=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b"story", result.stderr)
+
+    def test_story_coverage(self):
+        self.require_parser()
+        from docs.scan_ui import validate_stories
+        record = dict(owner="ui", domain="shared", scope="shared", symbol="Demo", kind="Render",
+                      level="Atoms", story="shared.demo")
+        for change in (dict(domain="agent_chat"), dict(level="Molecules")):
+            with self.assertRaisesRegex(ValueError, "Mixed domain or level"):
+                validate_stories(self.template, [record, record | change])
+        for change in (dict(story=""), dict(story="", scope="page", level="Pages"),
+                       dict(story="native() reason"), dict(story="native(Demo)")):
+            with self.assertRaisesRegex(ValueError, "story"):
+                validate_stories("", [record | change])
+
     def test_contract_freshness(self):
         self.require_parser()
         command = [sys.executable, self.script]
@@ -313,17 +350,16 @@ class CatalogTests(unittest.TestCase):
         result = subprocess.run([*command, "--check"], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"unknown", result.stderr)
-        self.page.write_text('<script id="inventory">invalid</script>')
+        self.page.write_text(self.template + '<script id="helper-owners">[]</script><script id="inventory">invalid</script>')
         result = subprocess.run([*command, "--check"], capture_output=True)
         self.assertEqual(result.returncode, 2)
 
     def test_atomic_inventory(self):
         self.require_parser()
         command = [sys.executable, self.script]
+        policy = self.design.read_text().replace("| agent_chat | agent_chat | page |", "| moved | shared | shared |")
         for group in ("components", "atoms", "molecules", "organisms", "templates"):
             with self.subTest(group=group):
-                self.design.write_text(self.design.read_text().replace(
-                    "| agent_chat | agent_chat | page |", "| moved | shared | shared |"))
                 directory = self.root / "components" / group
                 directory.mkdir(parents=True)
                 exports = directory.with_suffix(".rs")
@@ -331,6 +367,10 @@ class CatalogTests(unittest.TestCase):
                 source = directory / "demo.rs"
                 source.write_text("impl Render for NewDemo {}\npub fn h_flex() {}\n")
 
+                level = group.title() if group != "components" else "Atoms"
+                self.design.write_text(policy.replace(
+                    "<!-- ui-rules:end -->",
+                    f"| moved | {group}/demo.rs | * | * | {level} | Layout | - | native(Demo) needs GPUI |\n<!-- ui-rules:end -->"))
                 result = subprocess.run(command, check=True, capture_output=True, text=True)
                 rows = json.loads(self.page.read_text().split('id="inventory">')[1].split("</script>")[0])
                 self.assertCountEqual([row[0] for row in rows], ["Demo", "NewDemo", "h_flex"])
