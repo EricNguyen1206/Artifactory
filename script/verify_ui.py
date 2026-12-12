@@ -1,0 +1,158 @@
+"""Browser and macOS evidence for script/verify ui."""
+
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import subprocess
+import sys
+from threading import Thread
+
+
+BASELINE_DIR = Path("crates/wu/test_fixtures/visual_tests")
+BASELINE_NAMES = (
+    "project_panel", "workspace_with_editor", "error_message_wrapping",
+    "breakpoint_hover_none", "breakpoint_hover_circle", "breakpoint_hover_tooltip",
+    "settings_ui_no_auto_open", "settings_ui_subpage_auto_open",
+)
+RUNNER = ["cargo", "run", "--locked", "-p", "wu", "--bin", "wu_visual_test_runner",
+          "--features", "visual-tests"]
+GALLERY = "docs/storybook.html"
+ASSETS = (GALLERY, "website/public/app-icon.svg", "assets/themes/wu/wu.json", "crates/ui/src/styles/spacing.rs",
+          "crates/ui/src/styles/typography.rs")
+
+
+def native(root):
+    if sys.platform != "darwin":
+        print("BLOCKED native requires macOS Metal")
+        return "BLOCKED"
+    missing = [name for name in BASELINE_NAMES
+               if not (root / BASELINE_DIR / (name + ".png")).is_file()]
+    if missing:
+        print("BLOCKED native missing reviewed baselines in", BASELINE_DIR, missing)
+        return "BLOCKED"
+    env = os.environ.copy()
+    env.pop("UPDATE_BASELINE", None)
+    env.pop("VISUAL_TEST_OUTPUT_DIR", None)
+    result = subprocess.run(RUNNER, cwd=root, env=env, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, errors="replace")
+    print(result.stdout)
+    if result.returncode:
+        return "FAIL"
+    if "Passed: 5" not in result.stdout.splitlines() or "Failed: 0" not in result.stdout.splitlines():
+        print("BLOCKED native incomplete visual test summary")
+        return "BLOCKED"
+    return "PASS"
+
+
+@contextmanager
+def serve(root):
+    assets = {}
+    for name in ASSETS:
+        path = root / name
+        if path.resolve() != path:
+            raise OSError(f"Unexpected symlink in {name}")
+        assets["/" + name] = path.read_bytes()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+                return
+            if self.path not in assets:
+                self.send_error(404)
+                return
+            kind = "text/html" if self.path == "/" + GALLERY else "text/plain"
+            if self.path.endswith(".svg"):
+                kind = "image/svg+xml"
+            self.send_response(200)
+            self.send_header("Content-Type", kind + "; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(assets[self.path])
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/{GALLERY}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def preview(page, url):
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    page.set_default_timeout(4000)
+    page.goto(url)
+    require(not errors, errors)
+    page.locator('[data-view="tokens"]').click()
+    source = "Đang dùng source" if url.startswith("http") else "Bản lưu từ Wu"
+    page.locator("#source").filter(has_text=source).wait_for()
+    for control, index, style in (("theme", 2, "color-scheme"), ("density", 0, "--gap"),
+                                  ("density", 2, "--gap"), ("scale", 2, "--normal")):
+        expression = f"document.documentElement.style.getPropertyValue('{style}')"
+        previous = page.evaluate(expression)
+        page.select_option("#" + control, index=index)
+        require(page.evaluate(expression) != previous, f"{control} did not change {style}")
+    page.locator('[data-view="samples"]').click()
+    for level in ("Atoms", "Molecules", "Organisms", "Templates", "Pages"):
+        page.locator("#levels button").filter(has_text=level).click()
+        labels = page.locator("#gallery summary small").all_text_contents()
+        require(labels and all(label.startswith(level) for label in labels), level)
+        require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+                f"horizontal overflow in {level}")
+    page.click("#reset")
+    total = page.locator("#gallery article").count()
+    page.fill("#query", "Button")
+    matches = page.locator("#gallery summary b").all_text_contents()
+    require("Button" in matches and len(matches) < total, "component search")
+    require(not errors, errors)
+
+
+def browser(root):
+    try:
+        from playwright.sync_api import Error, sync_playwright
+    except ImportError as error:
+        print("BLOCKED browser requires Playwright and Chrome", error)
+        return "BLOCKED"
+    try:
+        with serve(root) as live, sync_playwright() as playwright:
+            chrome = playwright.chromium.launch(channel="chrome")
+            try:
+                for url in ((root / GALLERY).as_uri(), live):
+                    for width in (375, 1280):
+                        print("Browser", url, width)
+                        page = chrome.new_page(viewport={"width": width, "height": 900})
+                        preview(page, url)
+                        page.close()
+            except (Error, AssertionError) as error:
+                print("FAIL browser", error)
+                return "FAIL"
+            finally:
+                chrome.close()
+    except (Error, OSError) as error:
+        print("BLOCKED browser", error)
+        return "BLOCKED"
+    return "PASS"
+
+
+def checks(dry_run):
+    print("Playwright Chrome file and HTTP at 375 and 1280 px")
+    print("$", *RUNNER)
+    print("Manual review required separately for feature coverage, keyboard, failure and cancellation")
+    if dry_run:
+        return ["PLANNED", "PLANNED"]
+    results = []
+    for check in (browser, native):
+        result = check(Path.cwd())
+        print(result, check.__name__)
+        results.append(result)
+    return results

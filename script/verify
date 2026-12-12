@@ -55,7 +55,7 @@ def changed_paths(base: str | None) -> set[str]:
 
 def harness_path(path: str) -> bool:
     return (path.startswith(("docs/", ".agents/")) or path.endswith(".md")
-            or path in {"script/verify", ".github/workflows/build-linux.yml"})
+            or path in {"script/verify", "script/verify_ui.py", ".github/workflows/build-linux.yml"})
 
 
 def classify(revision: str, paths: set[str], metadata: dict) -> Scope:
@@ -222,6 +222,11 @@ def rust_checks(package: str | None, test_targets: dict[str, bool], quick: bool,
 
 
 def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
+    if mode == "ui":
+        import runpy
+
+        visual = runpy.run_path(str(Path(__file__).with_name("verify_ui.py")))
+        return verify("targeted", base, dry_run) + visual["checks"](dry_run)
     if mode == "harness":
         return harness_checks(dry_run)
     selection = scope(base, full=mode == "full")
@@ -251,7 +256,7 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="targeted",
-                        choices=["quick", "targeted", "harness", "full"])
+                        choices=["quick", "targeted", "harness", "ui", "full"])
     parser.add_argument("--base")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
