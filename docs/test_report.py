@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import runpy
@@ -20,8 +21,8 @@ class ReportTests(unittest.TestCase):
         self.executable("script/clippy", "touch side-effect")
         self.executable("cargo", """
 case "$1" in
-metadata) echo '{"packages":[{"name":"a","manifest_path":"crates/a/Cargo.toml"}]}' ;;
-test) printf '%s\n' "$OUTPUT" ;;
+metadata) if test -n "$GRAPH"; then echo "$GRAPH"; exit 0; fi; echo '{"packages":[{"name":"a","manifest_path":"crates/a/Cargo.toml"}]}' ;;
+test) if test "$4" = b; then exit 0; fi; printf '%s\n' "$OUTPUT" ;;
 check) exit "${CHECK:-0}" ;;
 esac
 """)
@@ -65,6 +66,22 @@ esac
         report = self.verify(0, OUTPUT=output, CARGO_TERM_COLOR="always")
         self.assertIn("3 passed", report)
         self.assertIn("3 ignored", report)
+
+    def test_workspace_per_package(self):
+        (self.root / "Cargo.toml").write_text("[workspace]\n")
+        packages = [
+            {"name": name, "manifest_path": f"crates/{name}/Cargo.toml",
+             "targets": [{"test": True}]}
+            for name in ("a", "b")
+        ]
+        output = "test result: ok. 1 passed; 0 failed; 0 ignored"
+        report = self.verify(2, GRAPH=json.dumps({"packages": packages}), OUTPUT=output)
+        self.assertIn("cargo test --locked -p a", report)
+        self.assertIn("cargo test --locked -p b", report)
+        self.assertIn("PARTIAL", report)
+        packages[1]["targets"] = [{"test": False, "doctest": False}]
+        report = self.verify(0, GRAPH=json.dumps({"packages": packages}), OUTPUT=output)
+        self.assertIn("N/A b has no test targets", report)
 
     def test_failure(self):
         self.assertIn("exit 17", self.verify(1, CHECK="17"))

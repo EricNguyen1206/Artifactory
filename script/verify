@@ -27,6 +27,7 @@ class Scope(NamedTuple):
     harness: set[str]
     workspace: set[str]
     unknown: set[str]
+    test_targets: dict[str, bool]
 
 
 def merge_base(base: str | None) -> str:
@@ -90,7 +91,14 @@ def classify(revision: str, paths: set[str], metadata: dict) -> Scope:
             for dependency in package.get("dependencies", [])
         )
     }
-    return Scope(revision, paths, owners, consumers, harness, workspace, unknown)
+    test_targets = {
+        package["name"]: any(
+            target.get("test", True) or target.get("doctest", False)
+            for target in package.get("targets", [{}])
+        )
+        for package in packages.values()
+    }
+    return Scope(revision, paths, owners, consumers, harness, workspace, unknown, test_targets)
 
 
 def affected(paths: set[str], metadata: dict) -> tuple[set[str], set[str]]:
@@ -98,7 +106,7 @@ def affected(paths: set[str], metadata: dict) -> tuple[set[str], set[str]]:
     return selection.owners, selection.consumers
 
 
-def scope(base: str | None) -> Scope:
+def scope(base: str | None, full: bool = False) -> Scope:
     revision = merge_base(base)
     paths = changes_since(revision)
     print("Changes since", revision)
@@ -107,7 +115,7 @@ def scope(base: str | None) -> Scope:
     for path in sorted(paths):
         print(" ", repr(path))
     metadata = {"packages": []}
-    if any(
+    if full or any(
         not harness_path(path) or any(
             (parent / "Cargo.toml").is_file()
             for parent in Path(path).parents if parent != Path(".")
@@ -191,29 +199,37 @@ def harness_checks(dry_run: bool) -> list[str]:
     return [tests, inventory]
 
 
-def rust_checks(package: str | None, quick: bool, dry_run: bool) -> list[str]:
+def rust_checks(package: str | None, test_targets: dict[str, bool], quick: bool, dry_run: bool) -> list[str]:
     target = ["-p", package] if package else ["--workspace"]
     commands = [
         ["cargo", "fmt", *(target if package else ["--all"]), "--", "--check"],
         ["cargo", "check", "--locked", *target],
     ]
-    if not quick:
-        commands.extend([
-            ["cargo", "test", "--locked", *target],
-            ["./script/clippy", *(target if package else [])],
-        ])
-    return [run_check(command, dry_run) for command in commands]
+    results = [run_check(command, dry_run) for command in commands]
+    if quick:
+        return results
+    if not test_targets:
+        print("BLOCKED No workspace members found")
+        results.append("BLOCKED")
+    for name in sorted(test_targets) if package is None else [package]:
+        if test_targets[name]:
+            results.append(run_check(["cargo", "test", "--locked", "-p", name], dry_run))
+        else:
+            print(f"N/A {name} has no test targets")
+            results.append("N/A")
+    results.append(run_check(["./script/clippy", *(target if package else [])], dry_run))
+    return results
 
 
 def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
     if mode == "harness":
         return harness_checks(dry_run)
-    selection = scope(base)
+    selection = scope(base, full=mode == "full")
     if not selection.paths and mode != "full":
         return []
     results = [run_check(["git", "diff", "--check", selection.revision, "--", *ACTIVE_PATHS], dry_run)]
     if mode == "full" or selection.workspace:
-        results.extend(rust_checks(None, mode == "quick", dry_run))
+        results.extend(rust_checks(None, selection.test_targets, mode == "quick", dry_run))
     else:
         packages = selection.owners.copy()
         if mode == "quick":
@@ -221,7 +237,7 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
         else:
             packages.update(selection.consumers)
         for package in sorted(packages):
-            results.extend(rust_checks(package, mode == "quick", dry_run))
+            results.extend(rust_checks(package, selection.test_targets, mode == "quick", dry_run))
         if not packages:
             print("N/A No Rust owners")
         if selection.unknown:
