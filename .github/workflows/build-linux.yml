@@ -37,6 +37,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install system build dependencies
         run: |
@@ -59,6 +61,28 @@ jobs:
         with:
           key: linux-x86_64-artifactory
           cache-on-failure: true
+
+      - name: Install scanner dependencies
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/scanner"
+          "$RUNNER_TEMP/scanner/bin/python" -m pip install \
+            tree-sitter==0.27.0 tree-sitter-rust==0.24.2 tree-sitter-typescript==0.23.2
+
+      - name: Verify development push
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/dev ]]; then
+            exit 0
+          fi
+          export PATH="$RUNNER_TEMP/scanner/bin:$PATH"
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && ! "$BEFORE" =~ ^0+$ ]] &&
+             git merge-base --is-ancestor "$BEFORE" HEAD; then
+            ./script/verify targeted --base "$BEFORE"
+          else
+            ./script/verify full
+          fi
 
       - name: Run unit tests (db_client & ai_workflow)
         if: ${{ inputs.skip_tests != true }}
