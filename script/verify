@@ -105,7 +105,13 @@ def scope(base: str | None) -> Scope:
     for path in sorted(paths):
         print(" ", repr(path))
     metadata = {"packages": []}
-    if any(not harness_path(path) or path.startswith("crates/") for path in paths):
+    if any(
+        not harness_path(path) or any(
+            (parent / "Cargo.toml").is_file()
+            for parent in Path(path).parents if parent != Path(".")
+        )
+        for path in paths
+    ):
         if Path("Cargo.toml").exists():
             metadata = json.loads(subprocess.check_output([
                 "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"

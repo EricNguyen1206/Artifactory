@@ -105,6 +105,24 @@ echo '{"packages":[{"name":"added","manifest_path":"crates/new/Cargo.toml"}]}'
         self.assertIn("Owners ['added']", result.stdout)
         self.assertNotIn("Workspace required", result.stdout)
 
+    def test_extension_readme_ownership(self):
+        self.write("Cargo.toml", '[workspace]\nmembers = ["extensions/*"]')
+        self.write("extensions/test-extension/Cargo.toml", '[package]\nname = "test-extension"')
+        self.write("cargo", """#!/bin/sh
+echo '{"packages":[{"name":"test-extension","manifest_path":"extensions/test-extension/Cargo.toml"}]}'
+""")
+        Path("cargo").chmod(0o755)
+        self.git("add", ".")
+        self.git("commit", "-qm", "extension")
+        self.write("extensions/test-extension/README.md")
+        with patch.dict(os.environ, PATH=f"{Path.cwd()}:{os.environ['PATH']}"):
+            alone = self.cli()
+            self.write("extensions/test-extension/src/lib.rs")
+            mixed = self.cli()
+        for result in (alone, mixed):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Owners ['test-extension']", result.stdout)
+
     def test_unclassified(self):
         self.write("unclassified")
         result = self.cli()
