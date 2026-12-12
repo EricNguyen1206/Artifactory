@@ -9,7 +9,7 @@ members = [
     "crates/assets",
     "crates/auto_update",
     "crates/auto_update_helper",
-    "crates/auto_update_ui",
+    "components/pages/auto_update_ui",
     "crates/benchmarks",
     "components/molecules/breadcrumbs",
     "crates/buffer_diff",
@@ -29,7 +29,7 @@ members = [
     "components/pages/db_client",
     "crates/debug_adapter_extension",
     "components/pages/debugger_tools",
-    "crates/debugger_ui",
+    "components/pages/debugger_ui",
     "components/pages/dev_container",
     "components/pages/diagnostics",
     "crates/dictation",
@@ -44,7 +44,7 @@ members = [
     "crates/extension_cli",
     "crates/extension_host",
     "components/pages/extensions_ui",
-    "crates/file_finder",
+    "components/pages/file_finder",
     "crates/file_icons",
     "crates/fs",
     "crates/fs_benchmarks",
@@ -52,7 +52,7 @@ members = [
     "crates/fuzzy_nucleo",
     "crates/git",
     "crates/git_hosting_providers",
-    "crates/git_ui",
+    "components/pages/git_ui",
     "components/organisms/git_ui_core",
     "components/pages/go_to_line",
     "crates/gpui",
@@ -76,7 +76,7 @@ members = [
     "components/pages/inspector_ui",
     "crates/install_cli",
     "crates/json_schema_store",
-    "crates/keymap_editor",
+    "components/pages/keymap_editor",
     "crates/language",
     "crates/language_core",
     "crates/language_detection",
@@ -88,7 +88,7 @@ members = [
     "components/pages/line_ending_selector",
     "crates/lsp",
     "components/pages/lsp_command_selector",
-    "crates/lsp_locations",
+    "components/pages/lsp_locations",
     "components/organisms/markdown",
     "components/pages/markdown_preview",
     "crates/menu",
@@ -99,8 +99,8 @@ members = [
     "components/organisms/notifications",
     "components/pages/onboarding",
     "components/pages/open_path_prompt",
-    "crates/outline",
-    "crates/outline_panel",
+    "components/pages/outline",
+    "components/pages/outline_panel",
     "components/templates/panel",
     "crates/path",
     "crates/paths",
@@ -110,7 +110,7 @@ members = [
     "crates/prettier",
     "crates/project",
     "crates/project_benchmarks",
-    "crates/project_panel",
+    "components/pages/project_panel",
     "components/pages/project_symbols",
     "crates/proto",
     "components/pages/recent_projects",
@@ -125,14 +125,14 @@ members = [
     "crates/rpc",
     "crates/scheduler",
     "crates/schema_generator",
-    "crates/search",
+    "components/pages/search",
     "crates/session",
     "crates/settings",
     "crates/settings_content",
     "crates/settings_json",
     "crates/settings_macros",
     "components/pages/settings_profile_selector",
-    "crates/settings_ui",
+    "components/pages/settings_ui",
     "crates/snippet",
     "crates/snippet_provider",
     "components/pages/snippets_ui",
@@ -155,7 +155,7 @@ members = [
     "components/pages/theme_selector",
     "crates/theme_settings",
     "crates/time_format",
-    "crates/title_bar",
+    "components/templates/title_bar",
     "components/pages/toolchain_selector",
     "components",
     "components/molecules/ui_input",
@@ -211,7 +211,7 @@ ai_workflow = { path = "components/pages/ai_workflow" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
 auto_update = { path = "crates/auto_update" }
-auto_update_ui = { path = "crates/auto_update_ui" }
+auto_update_ui = { path = "components/pages/auto_update_ui" }
 breadcrumbs = { path = "components/molecules/breadcrumbs" }
 buffer_diff = { path = "crates/buffer_diff" }
 call_hierarchy = { path = "components/pages/call_hierarchy" }
@@ -230,7 +230,7 @@ db = { path = "crates/db" }
 db_client = { path = "components/pages/db_client" }
 debug_adapter_extension = { path = "crates/debug_adapter_extension" }
 debugger_tools = { path = "components/pages/debugger_tools" }
-debugger_ui = { path = "crates/debugger_ui" }
+debugger_ui = { path = "components/pages/debugger_ui" }
 dev_container = { path = "components/pages/dev_container" }
 derive_refineable = { path = "crates/refineable/derive_refineable" }
 diagnostics = { path = "components/pages/diagnostics" }
@@ -242,14 +242,14 @@ etw_tracing = { path = "crates/etw_tracing" }
 extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
 extensions_ui = { path = "components/pages/extensions_ui" }
-file_finder = { path = "crates/file_finder" }
+file_finder = { path = "components/pages/file_finder" }
 file_icons = { path = "crates/file_icons" }
 fs = { path = "crates/fs" }
 fuzzy = { path = "crates/fuzzy" }
 fuzzy_nucleo = { path = "crates/fuzzy_nucleo" }
 git = { path = "crates/git" }
 git_hosting_providers = { path = "crates/git_hosting_providers" }
-git_ui = { path = "crates/git_ui" }
+git_ui = { path = "components/pages/git_ui" }
 git_ui_core = { path = "components/organisms/git_ui_core" }
 go_to_line = { path = "components/pages/go_to_line" }
 gpui = { path = "crates/gpui", default-features = false }
@@ -273,7 +273,7 @@ image_viewer = { path = "components/pages/image_viewer" }
 inspector_ui = { path = "components/pages/inspector_ui" }
 install_cli = { path = "crates/install_cli" }
 json_schema_store = { path = "crates/json_schema_store" }
-keymap_editor = { path = "crates/keymap_editor" }
+keymap_editor = { path = "components/pages/keymap_editor" }
 language = { path = "crates/language" }
 language_core = { path = "crates/language_core" }
 language_detection = { path = "crates/language_detection" }
@@ -285,7 +285,7 @@ languages = { path = "crates/languages" }
 line_ending_selector = { path = "components/pages/line_ending_selector" }
 lsp = { path = "crates/lsp" }
 lsp_command_selector = { path = "components/pages/lsp_command_selector" }
-lsp_locations = { path = "crates/lsp_locations" }
+lsp_locations = { path = "components/pages/lsp_locations" }
 markdown = { path = "components/organisms/markdown" }
 markdown_preview = { path = "components/pages/markdown_preview" }
 menu = { path = "crates/menu" }
@@ -296,8 +296,8 @@ node_runtime = { path = "crates/node_runtime" }
 notifications = { path = "components/organisms/notifications" }
 onboarding = { path = "components/pages/onboarding" }
 open_path_prompt = { path = "components/pages/open_path_prompt" }
-outline = { path = "crates/outline" }
-outline_panel = { path = "crates/outline_panel" }
+outline = { path = "components/pages/outline" }
+outline_panel = { path = "components/pages/outline_panel" }
 panel = { path = "components/templates/panel" }
 path = { path = "crates/path" }
 paths = { path = "crates/paths" }
@@ -307,7 +307,7 @@ picker_preview = { path = "components/pages/picker_preview" }
 platform_title_bar = { path = "components/templates/platform_title_bar" }
 prettier = { path = "crates/prettier" }
 project = { path = "crates/project" }
-project_panel = { path = "crates/project_panel" }
+project_panel = { path = "components/pages/project_panel" }
 project_symbols = { path = "components/pages/project_symbols" }
 proto = { path = "crates/proto" }
 recent_projects = { path = "components/pages/recent_projects" }
@@ -321,14 +321,14 @@ rodio = { git = "https://github.com/RustAudio/rodio", rev = "e50e726ddd0292f6ef9
 rope = { path = "crates/rope" }
 rpc = { path = "crates/rpc" }
 scheduler = { path = "crates/scheduler" }
-search = { path = "crates/search" }
+search = { path = "components/pages/search" }
 session = { path = "crates/session" }
 settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }
 settings_json = { path = "crates/settings_json", default-features = false }
 settings_macros = { path = "crates/settings_macros" }
 settings_profile_selector = { path = "components/pages/settings_profile_selector" }
-settings_ui = { path = "crates/settings_ui" }
+settings_ui = { path = "components/pages/settings_ui" }
 snippet = { path = "crates/snippet" }
 snippet_provider = { path = "crates/snippet_provider" }
 snippets_ui = { path = "components/pages/snippets_ui" }
@@ -350,7 +350,7 @@ theme_extension = { path = "crates/theme_extension" }
 theme_selector = { path = "components/pages/theme_selector" }
 theme_settings = { path = "crates/theme_settings" }
 time_format = { path = "crates/time_format" }
-title_bar = { path = "crates/title_bar" }
+title_bar = { path = "components/templates/title_bar" }
 toolchain_selector = { path = "components/pages/toolchain_selector" }
 ui = { path = "components" }
 ui_input = { path = "components/molecules/ui_input" }

@@ -24,7 +24,7 @@ const DIRS: &[&str] = &[
     "crates/rpc/src",
     "crates/settings/src",
     "components/pages/diagnostics/src",
-    "crates/search/src",
+    "components/pages/search/src",
     "crates/collab/src",
     "crates/db/src",
     "crates/lsp/src",
