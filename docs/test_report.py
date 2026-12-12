@@ -1,0 +1,87 @@
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+
+
+VERIFY = Path(__file__).resolve().parents[1] / "script/verify"
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for directory in ("script", "crates/a"):
+            (self.root / directory).mkdir(parents=True)
+        (self.root / "Cargo.toml").touch()
+        self.executable("script/clippy", "touch side-effect")
+        self.executable("cargo", """
+case "$1" in
+metadata) echo '{"packages":[{"name":"a","manifest_path":"crates/a/Cargo.toml"}]}' ;;
+test) printf '%s\n' "$OUTPUT" ;;
+check) exit "${CHECK:-0}" ;;
+esac
+""")
+        for args in (["init", "-q"], ["add", "."],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.org",
+                      "commit", "-qm", "seed"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+        self.change = self.root / "crates/a/lib.rs"
+        self.change.touch()
+
+    def executable(self, name, body):
+        script = self.root / name
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(0o755)
+
+    def verify(self, expected, *args, **env):
+        result = subprocess.run(
+            [VERIFY, *args], cwd=self.root, text=True, capture_output=True,
+            env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", **env),
+        )
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_precedence(self):
+        summarize = runpy.run_path(str(VERIFY))["summarize"]
+        self.assertEqual(summarize(["PASS", "N/A"]), ("PASS", 0))
+        self.assertEqual(summarize(["PASS", "SKIP"]), ("PARTIAL", 2))
+        self.assertEqual(summarize(["BLOCKED"]), ("PARTIAL", 2))
+        self.assertEqual(summarize(["SKIP", "FAIL"]), ("FAIL", 1))
+        self.assertEqual(summarize([]), ("PARTIAL", 2))
+
+    def test_zero_matches(self):
+        for output in ("", "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured"):
+            self.assertIn("PARTIAL", self.verify(2, OUTPUT=output))
+
+    def test_mixed_suites(self):
+        output = "\n".join(
+            f"test result: \033[32mok\033[0m. {count} passed; 0 failed; 1 ignored; 0 measured"
+            for count in (0, 2, 1)
+        )
+        report = self.verify(0, OUTPUT=output, CARGO_TERM_COLOR="always")
+        self.assertIn("3 passed", report)
+        self.assertIn("3 ignored", report)
+
+    def test_failure(self):
+        self.assertIn("exit 17", self.verify(1, CHECK="17"))
+
+    def test_missing_tool(self):
+        (self.root / "script/clippy").chmod(0o644)
+        self.assertIn("BLOCKED", self.verify(2))
+
+    def test_empty(self):
+        self.change.unlink()
+        self.assertIn("PARTIAL", self.verify(2))
+
+    def test_dry_run(self):
+        self.assertIn("Planned only", self.verify(0, "--dry-run", CHECK="1"))
+        self.assertFalse((self.root / "side-effect").exists())
+
+    def test_quick(self):
+        report = self.verify(0, "quick")
+        self.assertIn("cargo check --locked -p a", report)
+        self.assertNotIn("cargo test", report)

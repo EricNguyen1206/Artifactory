@@ -4,6 +4,8 @@
 import argparse
 import json
 import os
+import re
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -129,20 +131,125 @@ def scope(base: str | None) -> Scope:
     return selection
 
 
+def summarize(results: list[str]) -> tuple[str, int]:
+    if "FAIL" in results:
+        return "FAIL", 1
+    if "PASS" not in results or set(results) - {"PASS", "N/A"}:
+        return "PARTIAL", 2
+    return "PASS", 0
+
+
+def run_check(command: list[str], dry_run: bool) -> str:
+    print("$", shlex.join(command), flush=True)
+    if dry_run:
+        return "PLANNED"
+    cargo_tests = command[:2] == ["cargo", "test"]
+    python_tests = command[:3] == ["python3", "-m", "unittest"]
+    passed = ignored = 0
+    try:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace") as process:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                if cargo_tests:
+                    clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
+                    match = re.match(r"test result: \w+\. (\d+) passed; \d+ failed; (\d+) ignored", clean)
+                    if match:
+                        passed += int(match[1])
+                        ignored += int(match[2])
+                if python_tests:
+                    if match := re.match(r"Ran (\d+) tests? in ", line):
+                        passed = int(match[1])
+                    if match := re.search(r"skipped=(\d+)", line):
+                        ignored = int(match[1])
+                        passed -= ignored
+    except OSError as error:
+        print("BLOCKED", error)
+        return "BLOCKED"
+    code = process.returncode
+    if code:
+        status = "BLOCKED" if command[1:] == ["docs/scan_ui.py", "--check"] and code == 2 else "FAIL"
+        print(status, f"(exit {code})")
+        return status
+    if cargo_tests or python_tests:
+        print(f"{passed} passed, {ignored} ignored")
+        if passed <= 0:
+            print("SKIP (exit 0) No passing tests")
+            return "SKIP"
+    print("PASS (exit 0)")
+    return "PASS"
+
+
+def harness_checks(dry_run: bool) -> list[str]:
+    modules = [f"docs.{path.stem}" for path in sorted(Path("docs").glob("test_*.py"))]
+    if modules or dry_run:
+        tests = run_check(["python3", "-m", "unittest", "-v", *modules], dry_run)
+    else:
+        print("BLOCKED No harness test modules")
+        tests = "BLOCKED"
+    inventory = run_check(["python3", "docs/scan_ui.py", "--check"], dry_run)
+    return [tests, inventory]
+
+
+def rust_checks(package: str | None, quick: bool, dry_run: bool) -> list[str]:
+    target = ["-p", package] if package else ["--workspace"]
+    commands = [
+        ["cargo", "fmt", *(target if package else ["--all"]), "--", "--check"],
+        ["cargo", "check", "--locked", *target],
+    ]
+    if not quick:
+        commands.extend([
+            ["cargo", "test", "--locked", *target],
+            ["./script/clippy", *(target if package else [])],
+        ])
+    return [run_check(command, dry_run) for command in commands]
+
+
+def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
+    if mode == "harness":
+        return harness_checks(dry_run)
+    selection = scope(base)
+    if not selection.paths and mode != "full":
+        return []
+    results = [run_check(["git", "diff", "--check", selection.revision, "--", *ACTIVE_PATHS], dry_run)]
+    if mode == "full" or selection.workspace:
+        results.extend(rust_checks(None, mode == "quick", dry_run))
+    else:
+        packages = selection.owners.copy()
+        if mode == "quick":
+            print("N/A quick omits consumers, tests and Clippy")
+        else:
+            packages.update(selection.consumers)
+        for package in sorted(packages):
+            results.extend(rust_checks(package, mode == "quick", dry_run))
+        if not packages:
+            print("N/A No Rust owners")
+        if selection.unknown:
+            print("BLOCKED Unclassified paths require a scope decision")
+            results.append("BLOCKED")
+    if mode == "full" or selection.harness:
+        results.extend(harness_checks(dry_run))
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="targeted",
                         choices=["quick", "targeted", "harness", "full"])
     parser.add_argument("--base")
-    parser.add_argument("--dry-run", action="store_true", required=True)
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    print("Planned only", args.mode)
+    print("Planned only" if args.dry_run else "Verifying", args.mode)
     try:
-        selection = scope(args.base)
+        results = verify(args.mode, args.base, args.dry_run)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         print("BLOCKED", error, file=sys.stderr)
-        return 2
-    return 2 if selection.unknown else 0
+        results = ["BLOCKED"]
+    if args.dry_run:
+        return 0 if results and "BLOCKED" not in results else 2
+    status, code = summarize(results)
+    print(status)
+    return code
 
 
 if __name__ == "__main__":
