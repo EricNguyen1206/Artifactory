@@ -9,4 +9,4 @@ Identify the observable behavior and its owner. Follow the relevant action or ev
 
 For a bug, reproduce it and capture the failure in a focused regression test when feasible. For a feature, define an observable success case and a relevant failure case. Keep changes scoped to the owners and preserve unrelated work.
 
-Use the guide's verification commands for affected packages. Check the actual test count when using filters. For UI changes, verify the interaction or describe any untested steps. Inspect the final diff including untracked files. Report behavior, evidence and remaining gaps.
+Follow Wu’s [Definition of Done](../../../docs/README.md#definition-of-done) from planning through handoff.
