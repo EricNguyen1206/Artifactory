@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use auto_update::{AutoUpdater, release_notes_url};
+use auto_update::{AutoUpdater, UpdateCheckType, release_notes_url};
 use gpui::{
-    App, DismissEvent, EventEmitter, FocusHandle, Focusable, TaskExt, Window, actions,
-    prelude::*,
+    App, DismissEvent, EventEmitter, FocusHandle, Focusable, PromptButton, TaskExt, Window,
+    actions, prelude::*,
 };
 use i18n::t;
 use release_channel::ReleaseChannel;
@@ -29,6 +29,12 @@ actions!(
 pub fn init(cx: &mut App) {
     notify_if_app_was_updated(cx);
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {
+        workspace.register_action(|_, _: &auto_update::Check, window, cx| {
+            check_for_updates(auto_update::update_explanation().as_deref(), window, cx);
+        });
+        workspace.register_action(|_, action, _, cx| {
+            auto_update::view_release_notes(action, cx);
+        });
         workspace.register_action(|workspace, _: &ViewReleaseNotesLocally, window, cx| {
             view_release_notes_locally(workspace, window, cx);
         });
@@ -40,6 +46,38 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+fn check_for_updates(explanation: Option<&str>, window: &mut Window, cx: &mut App) {
+    if let Some(message) = explanation {
+        drop(window.prompt(
+            gpui::PromptLevel::Info,
+            &t!("Wu was installed via a package manager."),
+            Some(message),
+            &[PromptButton::ok(t!("OK"))],
+            cx,
+        ));
+        return;
+    }
+
+    if !ReleaseChannel::try_global(cx)
+        .map(|channel| channel.poll_for_updates())
+        .unwrap_or(false)
+    {
+        return;
+    }
+
+    if let Some(updater) = AutoUpdater::get(cx) {
+        updater.update(cx, |updater, cx| updater.poll(UpdateCheckType::Manual, cx));
+    } else {
+        drop(window.prompt(
+            gpui::PromptLevel::Info,
+            &t!("Could not check for updates"),
+            Some(&t!("Auto-updates disabled for non-bundled app.")),
+            &[PromptButton::ok(t!("OK"))],
+            cx,
+        ));
+    }
 }
 
 fn view_release_notes_locally(
@@ -212,4 +250,39 @@ pub fn notify_if_app_was_updated(cx: &mut App) {
         anyhow::Ok(())
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn check_update_prompts(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            release_channel::init_test(Version::new(1, 0, 0), ReleaseChannel::Dev, cx);
+            check_for_updates(None, window, cx);
+        });
+        assert!(!cx.has_pending_prompt());
+        cx.update(|window, cx| check_for_updates(Some("Use your package manager."), window, cx));
+        assert_eq!(
+            cx.pending_prompt(),
+            Some((
+                t!("Wu was installed via a package manager.").to_string(),
+                "Use your package manager.".into()
+            ))
+        );
+        cx.simulate_prompt_answer(&t!("OK"));
+        cx.update(|window, cx| {
+            release_channel::init_test(Version::new(1, 0, 0), ReleaseChannel::Stable, cx);
+            check_for_updates(None, window, cx);
+        });
+        assert_eq!(
+            cx.pending_prompt(),
+            Some((
+                t!("Could not check for updates").to_string(),
+                t!("Auto-updates disabled for non-bundled app.").to_string()
+            ))
+        );
+    }
 }

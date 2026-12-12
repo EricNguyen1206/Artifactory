@@ -919,7 +919,6 @@ dependencies = [
  "tempfile",
  "util",
  "which",
- "workspace",
  "zlog",
 ]
 
