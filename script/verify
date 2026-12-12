@@ -3,10 +3,12 @@
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 from typing import NamedTuple
@@ -253,13 +255,52 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
     return results
 
 
+def compare_runs(before: dict, after: dict) -> dict:
+    medians = []
+    for label, run in (("before", before), ("after", after)):
+        if not isinstance(run, dict):
+            return {"status": "BLOCKED", "reason": f"{label} must be a JSON object"}
+        for key in ("host", "profile", "workload", "units"):
+            value = run.get(key)
+            if not isinstance(value, str) or not value.strip() or value != before[key]:
+                return {"status": "BLOCKED", "reason": f"Missing or mismatched {key}"}
+        samples = run.get("samples")
+        if not isinstance(samples, list) or len(samples) < 3 or any(
+            type(sample) not in (int, float) or not math.isfinite(sample) for sample in samples
+        ):
+            return {"status": "BLOCKED", "reason": f"{label} needs at least three finite numbers"}
+        medians.append(statistics.median(samples))
+    first, second = medians
+    delta = second - first
+    if not math.isfinite(delta):
+        return {"status": "BLOCKED", "reason": "Comparison outside numeric range"}
+    return {"status": "PASS", "units": before["units"], "median_before": first,
+            "median_after": second, "delta": delta}
+
+
+def compare_files(before: Path, after: Path) -> int:
+    try:
+        result = compare_runs(json.loads(before.read_text()), json.loads(after.read_text()))
+    except (OSError, ValueError, OverflowError) as error:
+        result = {"status": "BLOCKED", "reason": str(error)}
+    print(json.dumps(result))
+    return 0 if result["status"] == "PASS" else 2
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="targeted",
-                        choices=["quick", "targeted", "harness", "ui", "full"])
+                        choices=["quick", "targeted", "harness", "ui", "full", "compare"])
     parser.add_argument("--base")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("files", nargs="*", type=Path, metavar="JSON")
     args = parser.parse_args()
+    if args.mode == "compare":
+        if len(args.files) != 2 or args.base is not None or args.dry_run:
+            parser.error("expected compare BEFORE.json AFTER.json")
+        return compare_files(*args.files)
+    if args.files:
+        parser.error("only compare accepts JSON files")
     print("Planned only" if args.dry_run else "Verifying", args.mode)
     try:
         results = verify(args.mode, args.base, args.dry_run)

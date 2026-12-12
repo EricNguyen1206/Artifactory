@@ -50,3 +50,23 @@ Software-rendering allocations contribute to these results. Hardware-GPU desktop
 ## Reproduce
 
 See the [benchmark runner](../script/memory-benchmark-linux.py). It supports Linux and requires Python 3.11+, Xvfb, `xauth`, `dbus-run-session`, `xdotool`, `xwininfo`, `xclip`, ImageMagick, and a working Vulkan driver.
+
+## Compare two Wu revisions
+
+Build both revisions with the same toolchain and profile. Record the commit IDs alongside the results. Use the same machine, OS, renderer, input snapshot, settle time and background load. Alternate revisions to reduce drift.
+
+On macOS, point both slots of the [runner](../script/memory-benchmark) at Wu binaries. The output labels Wu and Zed correspond to before and after respectively.
+
+```sh
+WU_BIN=/path/to/before/wu ZED_BIN=/path/to/after/wu RUNS=5 SETTLE_SECONDS=30 ./script/memory-benchmark
+```
+
+On Linux, use the Linux runner above and collect one settled process-tree PSS median per independent session for the same stage. Keep PSS separate from macOS footprint.
+
+Save one JSON object per revision as `before.json` and `after.json`. Use at least three independent observations each. This example uses illustrative macOS measurements in KB.
+
+```json
+{"host":"lab-mac-1","profile":"release","workload":"welcome footprint 30s","units":"KB","samples":[395000,391000,390000,394000,392000]}
+```
+
+Run `./script/verify compare before.json after.json`. The four labels must match exactly. Invalid or incomparable inputs return BLOCKED (2). PASS (0) reports the median after minus the median before. A positive delta means more memory. Inspect the spread and repeat noisy measurements before drawing conclusions. The comparison sets no threshold and estimates no statistical significance.

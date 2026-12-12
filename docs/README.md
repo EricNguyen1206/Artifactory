@@ -53,3 +53,13 @@ For UI work, launch with `cargo run --locked -p wu --bin wu`. Check the changed 
 The [Linux workflow](../.github/workflows/build-linux.yml) normally runs `cargo test -p db_client -p ai_workflow` and `cargo build --release -p wu`. Pushes to dev skip this workflow when all changed files are under `.agents/` or `docs/`. Version tags and manual runs remain enabled.
 
 For documentation or skill changes, verify relative links and examples. Check workspace membership offline with `cargo metadata --locked --offline --no-deps --format-version 1`. This command does not compile Rust.
+
+### Evaluate the workflow
+
+Repeat these tasks in separate disposable checkouts with a known base. Record selected commands, counts, exit codes and the stopping decision in the review handoff. Keep raw sessions outside Git.
+
+- Edit only a guide. Expect targeted verification to run the diff and harness checks and omit Rust packages.
+- Introduce a failing Rust assertion. Check that targeted verification selects the owner and direct consumers, reports FAIL (1) and leaves the plan active.
+- Request a UI change without approval. Review the prototype and stop before native edits. With an unchanged tree, targeted verification reports PARTIAL (2).
+
+For performance observations, follow the [revision comparison procedure](memory-benchmark.md#compare-two-wu-revisions).
