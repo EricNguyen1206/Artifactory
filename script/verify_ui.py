@@ -129,6 +129,10 @@ def preview(page, url):
                 f"horizontal overflow in {level}")
     page.click("#reset")
     total = page.locator("#gallery article").count()
+    page.select_option("#scope", "ui")
+    page.fill("#query", "Breadcrumbs")
+    require(page.locator('[data-example="workspace.breadcrumbs"]').count(), "shared breadcrumbs")
+    page.click("#reset")
     page.fill("#query", "Button")
     matches = page.locator("#gallery summary b").all_text_contents()
     require("Button" in matches and len(matches) < total, "component search")
@@ -143,7 +147,10 @@ def preview(page, url):
         require([links.first.get_attribute("href")] == expected, f"Wrong {scope} ChatView source")
     page.select_option("#scope", "native")
     page.fill("#query", "Autocomplete")
+    page.select_option("#domain", "workspace")
+    require(page.locator("#gallery article").count() == 0, "unrelated domain matched Autocomplete")
     page.select_option("#domain", "agent_chat")
+    require(page.locator("#gallery article").count() == 1, "exact domain filter")
     page.locator("#levels button").filter(has_text="Organisms").click()
     require(page.locator("#gallery article").count() == 1 and
             "ModelPicker" in page.locator("#gallery summary").inner_text(), "model picker filters")
@@ -174,6 +181,11 @@ def preview(page, url):
     page.locator("#levels button").filter(has_text="Helpers").click()
     helpers = page.locator("#list summary small").all_text_contents()
     require(helpers and all(label.startswith("Helpers") for label in helpers), "helper filter")
+    page.select_option("#scope", "ui")
+    page.select_option("#domain", "shared")
+    page.fill("#query", "picker")
+    require(any(" · picker · " in label for label in page.locator("#list summary small").all_text_contents()),
+            "shared picker helpers")
     require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "index overflow")
     require(not errors, errors)
 

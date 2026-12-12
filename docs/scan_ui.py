@@ -190,7 +190,7 @@ def build_contract(rows: list[list], design: str, metadata: dict, helper_owners=
             raise ValueError(f"Undeclared owner: {owner} for {path}")
         domain, scope = owners[owner]
         if kind == "Helper":
-            helper_owners[path] = dict(path=path, owner=owner, domain=domain)
+            helper_owners[path] = dict(path=path, owner=owner, domain=domain, scope=scope)
             continue
         level = "Unclassified"
         if scope == "shared" and path.startswith("components/"):
@@ -231,6 +231,11 @@ def build_contract(rows: list[list], design: str, metadata: dict, helper_owners=
 
 
 class StoryTemplates(HTMLParser):
+    # With scripting enabled these elements consume apparent templates as text.
+    CDATA_CONTENT_ELEMENTS = HTMLParser.CDATA_CONTENT_ELEMENTS + (
+        "textarea", "title", "noscript", "iframe", "noembed", "noframes", "xmp", "plaintext",
+    )
+
     def __init__(self):
         super().__init__()
         self.ids = set()

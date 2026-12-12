@@ -262,6 +262,7 @@ class CatalogTests(unittest.TestCase):
         subprocess.run(command, check=True, capture_output=True)
         valid = self.page.read_text()
         for replacement in ("", self.template * 2, self.template + self.template.replace("demo", "unused"),
+                            f"<textarea>{self.template}</textarea>", f"<noscript>{self.template}</noscript>",
                             self.template.replace("Demo", ""), self.template.replace("data-story", "id")):
             with self.subTest(replacement=replacement):
                 self.page.write_text(valid.replace(self.template, replacement))
