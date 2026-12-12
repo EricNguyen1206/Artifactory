@@ -1827,7 +1827,8 @@ def process_data(untyped_param, typed_param: int, another_typed: str):
 }
 
 fn python_lang() -> Language {
-    let debug_variables_query = include_str!("../../../../../crates/grammars/src/python/debugger.scm");
+    let debug_variables_query =
+        include_str!("../../../../../crates/grammars/src/python/debugger.scm");
     Language::new(
         LanguageConfig {
             name: "Python".into(),
@@ -2265,7 +2266,8 @@ fn main() {
 }
 
 fn javascript_lang() -> Arc<Language> {
-    let debug_variables_query = include_str!("../../../../../crates/grammars/src/javascript/debugger.scm");
+    let debug_variables_query =
+        include_str!("../../../../../crates/grammars/src/javascript/debugger.scm");
     Arc::new(
         Language::new(
             LanguageConfig {
@@ -2285,7 +2287,8 @@ fn javascript_lang() -> Arc<Language> {
 }
 
 fn typescript_lang() -> Arc<Language> {
-    let debug_variables_query = include_str!("../../../../../crates/grammars/src/typescript/debugger.scm");
+    let debug_variables_query =
+        include_str!("../../../../../crates/grammars/src/typescript/debugger.scm");
     Arc::new(
         Language::new(
             LanguageConfig {
