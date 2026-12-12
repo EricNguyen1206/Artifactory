@@ -481,11 +481,13 @@ Record which changed states the runner covers and demonstrate uncovered states i
 
 ## Tokens
 
+Storybook embeds the displayed colors from [Wu themes](../assets/themes/wu/wu.json), spacing and text sizes. Run `python3 docs/scan_ui.py` after changing these sources. Over HTTP, Storybook loads all three sources together and labels the saved values if any load fails.
+
 | Need | Use |
 | --- | --- |
 | Foreground | [Color](../crates/ui/src/styles/color.rs) provides Default for content, Muted for supporting text and Accent for emphasis. Use semantic status colors for feedback. |
 | Surface | Resolve backgrounds and borders through the active [theme](../crates/theme). Check contrast in light and dark themes. |
-| Spacing | [DynamicSpacing](../crates/ui/src/styles/spacing.rs) follows density. Base8 maps to 4, 8 and 10 at compact, default and comfortable density at the default scale. |
+| Spacing | [DynamicSpacing](../crates/ui/src/styles/spacing.rs) follows density. Base8 maps to 4, 8 and 10 px for compact, default and comfortable density respectively at 100% scale. |
 | Depth | Match surrounding [elevation](../crates/ui/src/styles/elevation.rs) for panels and overlays. |
 
 ## Typography

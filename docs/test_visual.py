@@ -119,14 +119,26 @@ class VisualTests(unittest.TestCase):
         with patch.dict(sys.modules, {"playwright.sync_api": None}):
             self.assertEqual(verify_ui.browser(self.root), "BLOCKED")
 
+    def test_token_failure_then_reload(self):
+        page = MagicMock()
+        with patch.object(verify_ui, "check_tokens") as check:
+            verify_ui.preview_tokens(page, "http://localhost/docs/storybook.html")
+        page.route.assert_called_once()
+        page.reload.assert_called_once()
+        self.assertEqual([call.args[1] for call in check.call_args_list],
+                         ["Không đọc được source. Đang hiển thị bản lưu.", "Đang dùng source"])
+
     def test_missing_gallery_level(self):
         page = MagicMock()
-        page.evaluate.side_effect = range(8)
+        tokens = patch.object(verify_ui, "check_tokens")
+        tokens.start()
+        self.addCleanup(tokens.stop)
         page.locator.return_value.all_text_contents.return_value = []
         with self.assertRaisesRegex(AssertionError, "Atoms"):
             verify_ui.preview(page, "file:///storybook.html")
 
-    def test_broken_gallery(self):
+    @patch.object(verify_ui, "check_tokens")
+    def test_broken_gallery(self, check_tokens):
         page = MagicMock()
         callbacks = {}
         page.on.side_effect = callbacks.__setitem__

@@ -12,6 +12,17 @@ WORKFLOW = ROOT / ".github/workflows/build-linux.yml"
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_ui_contract(self):
+        workflow = WORKFLOW.with_name("ui-contract.yml").read_text()
+        self.assertIn("on: pull_request\n", workflow)
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertNotIn("write", workflow)
+        self.assertNotIn("paths", workflow)
+        for step in ('python-version: "3.12"', "rustup show active-toolchain",
+                     "python3 docs/scan_ui.py --check", "python3 -m unittest docs.test_catalog",
+                     "tree-sitter==0.27.0", "tree-sitter-rust==0.24.2", "tree-sitter-typescript==0.23.2"):
+            self.assertIn(step, workflow)
+
     def test_matrix(self):
         workflow = WORKFLOW.read_text()
         self.assertIn('branches:\n      - dev\n    paths-ignore:\n      - ".agents/**"\n'

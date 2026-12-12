@@ -104,22 +104,55 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def check_tokens(page, source):
+    page.locator('[data-view="tokens"]').click()
+    page.locator("#source").filter(has_text=source).wait_for(state="visible")
+    saved = page.evaluate("JSON.parse(document.getElementById('ui-tokens').textContent)")
+    for index, item in enumerate(saved["themes"]):
+        page.select_option("#theme", index=index)
+        rendered = page.evaluate("""() => {
+            const style = document.documentElement.style
+            return {name: theme.value, appearance: style.colorScheme,
+                    style: Object.fromEntries(keys.map(key =>
+                        [key, style.getPropertyValue('--'+key.replaceAll('.', '-'))]))}
+        }""")
+        require(rendered == item, f"{source}: palette mismatch for {item['name']}")
+    for density in (0, 1, 2):
+        page.select_option("#density", index=density)
+        expected = [f"{row[density]}px" for row in saved["spacing"]]
+        require(page.locator("#space i").evaluate_all("items => items.map(i => i.style.width)") == expected,
+                f"{source}: spacing mismatch at density {density}")
+    for scale, factor in ((0, 1), (2, 1.5)):
+        page.select_option("#scale", index=scale)
+        expected = [f"{name} · {size * factor:g}px" for name, size in saved["sizes"].items()]
+        require(page.locator("#type code").all_text_contents() == expected, f"{source}: text size mismatch")
+
+
+def preview_tokens(page, url):
+    live = url.startswith("http")
+    if live:
+        page.route("**/wu.json", lambda route: route.fulfill(status=503), times=1)
+    page.goto(url)
+    if live:
+        check_tokens(page, "Không đọc được source. Đang hiển thị bản lưu.")
+        page.reload()
+    check_tokens(page, "Đang dùng source" if live else "Bản lưu từ Wu")
+
+
 def preview(page, url):
     errors = []
+
+    def console(message):
+        if message.type == "error":
+            if message.location["url"].endswith("/wu.json") and "503" in message.text:
+                return
+            errors.append(message.text)
+
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    page.on("console", console)
     page.set_default_timeout(4000)
-    page.goto(url)
+    preview_tokens(page, url)
     require(not errors, errors)
-    page.locator('[data-view="tokens"]').click()
-    source = "Đang dùng source" if url.startswith("http") else "Bản lưu từ Wu"
-    page.locator("#source").filter(has_text=source).wait_for()
-    for control, index, style in (("theme", 2, "color-scheme"), ("density", 0, "--gap"),
-                                  ("density", 2, "--gap"), ("scale", 2, "--normal")):
-        expression = f"document.documentElement.style.getPropertyValue('{style}')"
-        previous = page.evaluate(expression)
-        page.select_option("#" + control, index=index)
-        require(page.evaluate(expression) != previous, f"{control} did not change {style}")
     page.locator('[data-view="samples"]').click()
     for level in ("Atoms", "Molecules", "Organisms", "Templates", "Pages"):
         page.locator("#levels button").filter(has_text=level).click()

@@ -1,0 +1,20 @@
+name: UI contract
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup show active-toolchain
+      - run: python3 -m pip install tree-sitter==0.27.0 tree-sitter-rust==0.24.2 tree-sitter-typescript==0.23.2
+      - run: python3 docs/scan_ui.py --check
+      - run: python3 -m unittest docs.test_catalog docs.test_workflow

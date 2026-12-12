@@ -136,6 +136,18 @@ class DocumentTests(unittest.TestCase):
         self.check_documents(ROOT)
 
 
+def token_fixture(root):
+    theme = Path("assets/themes/wu/wu.json")
+    (root / theme).parent.mkdir(parents=True)
+    shutil.copy(ROOT / theme, root / theme)
+    styles = Path("crates/ui/src/styles")
+    (root / styles).mkdir(parents=True)
+    shutil.copy(ROOT / styles / "spacing.rs", root / styles)
+    typography = (ROOT / styles / "typography.rs").read_text()
+    (root / styles / "typography.rs").write_text("\n".join(
+        line for line in typography.splitlines() if "=> rems_from_px(" in line))
+
+
 class CatalogTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -150,11 +162,13 @@ class CatalogTests(unittest.TestCase):
         components.with_suffix(".rs").write_text("pub use demo::*;\npub use unknown::*;")
         (components / "demo.rs").write_text("impl Render for Demo {}")
         self.page = self.root / "docs/storybook.html"
+        token_fixture(self.root)
         self.template = '<template data-story="shared.demo">Demo</template>'
-        self.page.write_text(self.template + '<script id="helper-owners">[]</script><script id="inventory">[]</script><script id="ui-contract">[]</script>')
+        self.page.write_text(self.template + '<script id="helper-owners">[]</script><script id="inventory">[]</script><script id="ui-contract">[]</script><script id="ui-tokens">{}</script>')
 
         self.design = self.root / "docs/DESIGN.md"
-        self.design.write_text("""<!-- ui-owners:start -->
+        self.design.write_text("""Base8 maps to 4, 8 and 10
+<!-- ui-owners:start -->
 | package | domain | scope |
 | --- | --- | --- |
 | ui | shared | shared |
@@ -292,6 +306,51 @@ class CatalogTests(unittest.TestCase):
                        dict(story="native() reason"), dict(story="native(Demo)")):
             with self.assertRaisesRegex(ValueError, "story"):
                 validate_stories("", [record | change])
+
+    def test_token_snapshot(self):
+        self.require_parser()
+        from docs.scan_ui import token_snapshot
+        theme = json.loads((ROOT / "assets/themes/wu/wu.json").read_text())
+        styles = ROOT / "crates/ui/src/styles"
+        tokens = token_snapshot(theme, (styles / "spacing.rs").read_text(),
+                                (styles / "typography.rs").read_text())
+        self.assertEqual(tokens["spacing"][2], [4, 8, 10])
+        self.assertEqual(tokens["sizes"], {"Large": 16, "Default": 14, "Small": 12, "XSmall": 10})
+        self.assertEqual([item["name"] for item in tokens["themes"]],
+                         ["Wu Dark", "Wu Dark Translucent", "Wu Light"])
+        for item in tokens["themes"]:
+            original = next(t for t in theme["themes"] if t["name"] == item["name"])
+            self.assertEqual(len(item["style"]), 14)
+            for key, color in item["style"].items():
+                self.assertEqual(color, original["style"][key])
+
+    def test_stale_contract(self):
+        self.require_parser()
+        command = [sys.executable, self.script]
+        subprocess.run(command, check=True, capture_output=True)
+        for path, old, new, code, message in (
+            (self.root / "assets/themes/wu/wu.json", "#181a21", "#abcdef", 1, "wu.json"),
+            (self.root / "crates/ui/src/styles/typography.rs", "Self::Large", "Self::Other", 2, "typography.rs"),
+            (self.page, "#181a21", "#ffffff", 1, "ui-tokens"),
+            (self.design, "4, 8 and 10", "5, 8 and 10", 2, "DESIGN.md"),
+        ):
+            with self.subTest(path=path):
+                original = path.read_text()
+                path.write_text(original.replace(old, new))
+                result = subprocess.run([*command, "--check"], capture_output=True, text=True)
+                path.write_text(original)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_token_markers(self):
+        self.require_parser()
+        from docs.scan_ui import generated_block
+        marker = '<script id="ui-tokens">'
+        for source in (marker * 2, marker + '{}<script>keep()</script>', marker + '{}'):
+            with self.assertRaisesRegex(ValueError, "ui-tokens"):
+                generated_block(source, "ui-tokens", {}, False)
+        with self.assertRaisesRegex(ValueError, "ui-tokens"):
+            generated_block(marker + "broken</script>", "ui-tokens", {}, True)
 
     def test_contract_freshness(self):
         self.require_parser()

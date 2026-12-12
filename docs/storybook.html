@@ -1428,74 +1428,113 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 ["Home", "website/src/pages/Home.tsx", 27, "React"],
 ["NotFound", "website/src/pages/NotFound.tsx", 6, "React"],
 ["Support", "website/src/pages/Support.tsx", 9, "React"]]</script>
+<script type="application/json" id="ui-tokens">{
+  "themes": [
+    {
+      "name": "Wu Dark",
+      "appearance": "dark",
+      "style": {
+        "background": "#181a21",
+        "surface.background": "#1e2028",
+        "element.background": "#2a2d37",
+        "border": "#2c2f3a",
+        "text": "#f0eef4",
+        "text.muted": "#aaa8b7",
+        "text.accent": "#7aa2f7",
+        "text.disabled": "#727080",
+        "success": "#34d399",
+        "warning": "#facc15",
+        "error": "#f87171",
+        "element.selected": "#7aa2f72e",
+        "element.hover": "#ffffff1c",
+        "element.active": "#ffffff29"
+      }
+    },
+    {
+      "name": "Wu Dark Translucent",
+      "appearance": "dark",
+      "style": {
+        "background": "#0d0d0dcc",
+        "surface.background": "#1b1b1deb",
+        "element.background": "#343438b8",
+        "border": "#ffffff1a",
+        "text": "#e8e8ea",
+        "text.muted": "#a9a9ae",
+        "text.accent": "#8b7cf6",
+        "text.disabled": "#85858a",
+        "success": "#34d399",
+        "warning": "#facc15",
+        "error": "#f87171",
+        "element.selected": "#8b7cf62e",
+        "element.hover": "#ffffff1c",
+        "element.active": "#ffffff29"
+      }
+    },
+    {
+      "name": "Wu Light",
+      "appearance": "light",
+      "style": {
+        "background": "#dcdcddff",
+        "surface.background": "#ebebecff",
+        "element.background": "#ebebecff",
+        "border": "#c9c9caff",
+        "text": "#242529ff",
+        "text.muted": "#58585aff",
+        "text.accent": "#5c78e2ff",
+        "text.disabled": "#7e8086ff",
+        "success": "#669f59ff",
+        "warning": "#a48819ff",
+        "error": "#d36151ff",
+        "element.selected": "#cacacaff",
+        "element.hover": "#dfdfe0ff",
+        "element.active": "#cacacaff"
+      }
+    }
+  ],
+  "spacing": [
+    [
+      2,
+      4,
+      6
+    ],
+    [
+      3,
+      6,
+      8
+    ],
+    [
+      4,
+      8,
+      10
+    ],
+    [
+      10,
+      12,
+      14
+    ],
+    [
+      14,
+      16,
+      18
+    ],
+    [
+      18,
+      20,
+      22
+    ]
+  ],
+  "sizes": {
+    "Large": 16,
+    "Default": 14,
+    "Small": 12,
+    "XSmall": 10
+  }
+}</script>
 <script>
 const get = id => document.getElementById(id)
 const theme = get('theme'), density = get('density'), scale = get('scale')
-const keys = ['background','surface.background','element.background','border','text','text.muted','text.accent','text.disabled','success','warning','error','element.selected','element.hover','element.active']
-let themes = [
-  {
-    "name": "Wu Dark",
-    "appearance": "dark",
-    "style": {
-      "background": "#181a21",
-      "surface.background": "#1e2028",
-      "element.background": "#2a2d37",
-      "border": "#2c2f3a",
-      "text": "#f0eef4",
-      "text.muted": "#aaa8b7",
-      "text.accent": "#7aa2f7",
-      "text.disabled": "#727080",
-      "success": "#34d399",
-      "warning": "#facc15",
-      "error": "#f87171",
-      "element.selected": "#7aa2f72e",
-      "element.hover": "#ffffff1c",
-      "element.active": "#ffffff29"
-    }
-  },
-  {
-    "name": "Wu Dark Translucent",
-    "appearance": "dark",
-    "style": {
-      "background": "#0d0d0dcc",
-      "surface.background": "#1b1b1deb",
-      "element.background": "#343438b8",
-      "border": "#ffffff1a",
-      "text": "#e8e8ea",
-      "text.muted": "#a9a9ae",
-      "text.accent": "#8b7cf6",
-      "text.disabled": "#85858a",
-      "success": "#34d399",
-      "warning": "#facc15",
-      "error": "#f87171",
-      "element.selected": "#8b7cf62e",
-      "element.hover": "#ffffff1c",
-      "element.active": "#ffffff29"
-    }
-  },
-  {
-    "name": "Wu Light",
-    "appearance": "light",
-    "style": {
-      "background": "#dcdcddff",
-      "surface.background": "#ebebecff",
-      "element.background": "#ebebecff",
-      "border": "#c9c9caff",
-      "text": "#242529ff",
-      "text.muted": "#58585aff",
-      "text.accent": "#5c78e2ff",
-      "text.disabled": "#7e8086ff",
-      "success": "#669f59ff",
-      "warning": "#a48819ff",
-      "error": "#d36151ff",
-      "element.selected": "#cacacaff",
-      "element.hover": "#dfdfe0ff",
-      "element.active": "#cacacaff"
-    }
-  }
-]
-let spacing = [[2,4,6],[3,6,8],[4,8,10],[10,12,14],[14,16,18],[18,20,22]]
-let sizes = {Large:16,Default:14,Small:12,XSmall:10}
+let {themes, spacing, sizes} = JSON.parse(get('ui-tokens').textContent)
+const keys = Object.keys(themes[0].style)
 function render(){
   const style = themes[theme.selectedIndex].style
   const factor = parseInt(scale.value)/100
@@ -1534,11 +1573,11 @@ async function loadSources(){
     read('assets/themes/wu/wu.json'),read('crates/ui/src/styles/spacing.rs'),read('crates/ui/src/styles/typography.rs')])
   const live = JSON.parse(json).themes
   const palette = themes.map(t => live.find(item=>item.name===t.name))
-  if(!palette.every(t=>keys.every(k=>/^#[a-f0-9]{6}([a-f0-9]{2})?$/i.test(t.style[k])))) throw Error('palette')
-  const rows = [...spacingCode.split('derive_dynamic_spacing![')[1].matchAll(/\((\d+), (\d+), (\d+)\)/g)].map(m=>m.slice(1).map(Number))
+  if(!palette.every(t=>['dark','light'].includes(t.appearance)&&keys.every(k=>/^#[a-f0-9]{6}([a-f0-9]{2})?$/i.test(t.style[k])))) throw Error('palette')
+  const rows = [...spacingCode.split('derive_dynamic_spacing![')[1].split(']')[0].matchAll(/^\s*\((\d+), (\d+), (\d+)\)/gm)].map(m=>m.slice(1).map(Number))
   const next = spacing.map(row=>rows.find(r=>r[1]===row[1]))
   if(next.includes(undefined)) throw Error('spacing')
-  const fonts = Object.fromEntries([...typeCode.matchAll(/Self::(Large|Default|Small|XSmall) => rems_from_px\((\d+)_f32\)/g)].map(m=>[m[1],Number(m[2])]))
+  const fonts = Object.fromEntries([...typeCode.matchAll(/^\s*Self::(Large|Default|Small|XSmall) => rems_from_px\((\d+)_f32\)/gm)].map(m=>[m[1],Number(m[2])]))
   if(Object.keys(fonts).length!==4) throw Error('typography')
   themes=palette
   spacing=next

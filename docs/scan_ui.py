@@ -293,25 +293,86 @@ def validate_stories(source, contract):
     print(f"{len(groups)} stories. Without examples by domain:", dict(sorted(uncovered.items())))
 
 
+def token_snapshot(theme: dict, spacing: str, typography: str) -> dict:
+    keys = ("background", "surface.background", "element.background", "border", "text",
+            "text.muted", "text.accent", "text.disabled", "success", "warning", "error",
+            "element.selected", "element.hover", "element.active")
+    themes = []
+    for name in ("Wu Dark", "Wu Dark Translucent", "Wu Light"):
+        try:
+            item, = [item for item in theme["themes"] if item["name"] == name]
+            style = {key: item["style"][key] for key in keys}
+            if item["appearance"] not in ("dark", "light") or not all(
+                re.fullmatch(r"#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?", color) for color in style.values()
+            ):
+                raise ValueError("invalid appearance or color")
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"wu.json: {name}: {error}") from error
+        themes.append(dict(name=name, appearance=item["appearance"], style=style))
+
+    macro = re.search(r"derive_dynamic_spacing!\[([^\]]+)\]", spacing)
+    rows = [list(map(int, row)) for row in re.findall(
+        r"^\s*\((\d+), (\d+), (\d+)\)", macro[1] if macro else "", re.M)]
+    selected = []
+    for base in (4, 6, 8, 12, 16, 20):
+        matches = [row for row in rows if row[1] == base]
+        if len(matches) != 1:
+            raise ValueError(f"spacing.rs: expected one Base{base} row")
+        selected.extend(matches)
+    fonts = re.findall(r"^\s*Self::(Large|Default|Small|XSmall) => rems_from_px\((\d+)_f32\)",
+                       typography, re.M)
+    sizes = {name: int(value) for name, value in fonts}
+    if len(fonts) != 4 or len(sizes) != 4:
+        raise ValueError("typography.rs: expected Large, Default, Small and XSmall")
+    return dict(themes=themes, spacing=selected, sizes=sizes)
+
+
+def read_tokens(design):
+    try:
+        theme = json.loads(checked_path("assets/themes/wu/wu.json").read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError(f"wu.json: {error}") from error
+    styles = Path("crates/ui/src/styles")
+    tokens = token_snapshot(theme, checked_path(styles / "spacing.rs").read_text(),
+                            checked_path(styles / "typography.rs").read_text())
+    compact, default, comfortable = tokens["spacing"][2]
+    expected = f"Base8 maps to {compact}, {default} and {comfortable}"
+    if re.findall(r"Base8 maps to \d+, \d+ and \d+\b", design) != [expected]:
+        raise ValueError(f"docs/DESIGN.md: expected '{expected}' from spacing.rs")
+    return tokens
+
+
 def generated_block(source, name, data, check):
     marker = f'id="{name}">'
     if source.count(marker) != 1:
         raise ValueError(f"Expected one {name} in docs/storybook.html")
     start = source.index(marker) + len(marker)
-    end = source.index("</script>", start)
+    end = source.find("</script>", start)
+    if end == -1 or "<" in source[start:end]:
+        raise ValueError(f"Invalid {name} boundary in docs/storybook.html")
     if check:
-        rows = json.loads(source[start:end])
-        if not isinstance(rows, list) or (name == "inventory" and any(
+        try:
+            rows = json.loads(source[start:end])
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid {name} in docs/storybook.html: {error}") from error
+        if not isinstance(rows, type(data)) or (name == "inventory" and any(
             not isinstance(row, list) or len(row) != 4
             or not all(isinstance(row[i], str) for i in (0, 1, 3))
             or type(row[2]) is not int for row in rows
         )):
             raise ValueError(f"Invalid {name} in docs/storybook.html")
         if rows != data:
+            if name == "ui-tokens":
+                for field, path in zip(data, ("wu.json", "spacing.rs", "typography.rs")):
+                    if rows.get(field) != data[field]:
+                        print(f"ui-tokens differs from {path}", file=sys.stderr)
             print(f"Stale {name}. Run python3 docs/scan_ui.py to refresh.", file=sys.stderr)
         return source, rows != data
-    rows = [json.dumps(item, ensure_ascii=False).replace("<", r"\u003c") for item in data]
-    return source[:start] + "[" + ",\n".join(rows) + "]" + source[end:], False
+    if isinstance(data, dict):
+        content = json.dumps(data, ensure_ascii=False, indent=2)
+    else:
+        content = "[" + ",\n".join(json.dumps(item, ensure_ascii=False) for item in data) + "]"
+    return source[:start] + content.replace("<", r"\u003c") + source[end:], False
 
 
 def main():
@@ -326,16 +387,18 @@ def main():
         ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT
     ))
     helper_owners = {}
-    contract = build_contract(catalog, checked_path("docs/DESIGN.md").read_text(), metadata, helper_owners)
+    design = checked_path("docs/DESIGN.md").read_text()
+    contract = build_contract(catalog, design, metadata, helper_owners)
     validate_stories(source, contract)
     source, stale_helpers = generated_block(source, "helper-owners", list(helper_owners.values()), args.check)
     remaining = sum(record["level"] == "Unclassified" for record in contract)
     print(f"{len(catalog)} entries in {len({item[1] for item in catalog})} files, {remaining} unclassified")
     source, stale_inventory = generated_block(source, "inventory", catalog, args.check)
     source, stale_contract = generated_block(source, "ui-contract", contract, args.check)
+    source, stale_tokens = generated_block(source, "ui-tokens", read_tokens(design), args.check)
     if not args.check:
         page.write_text(source)
-    return int(stale_inventory or stale_contract or stale_helpers)
+    return int(stale_inventory or stale_contract or stale_helpers or stale_tokens)
 
 
 if __name__ == "__main__":

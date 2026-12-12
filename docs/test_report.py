@@ -123,9 +123,14 @@ esac
         (self.root / "docs").mkdir()
         scanner = self.root / "docs/scan_ui.py"
         shutil.copy(VERIFY.parents[1] / "docs/scan_ui.py", scanner)
-        (self.root / "docs/storybook.html").write_text('<script id="inventory">[]</script><script id="ui-contract">[]</script>')
+        from docs.test_catalog import token_fixture
+        token_fixture(self.root)
+        (self.root / "docs/storybook.html").write_text(
+            '<template data-story="shared.demo">Demo</template><script id="helper-owners">[]</script>'
+            '<script id="ui-tokens">{}</script><script id="inventory">[]</script><script id="ui-contract">[]</script>')
         self.design = self.root / "docs/DESIGN.md"
-        self.design.write_text("""<!-- ui-owners:start -->
+        self.design.write_text("""Base8 maps to 4, 8 and 10
+<!-- ui-owners:start -->
 | package | domain | scope |
 | --- | --- | --- |
 | a | shared | shared |
