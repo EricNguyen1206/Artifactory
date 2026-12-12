@@ -123,11 +123,26 @@ esac
         (self.root / "docs").mkdir()
         scanner = self.root / "docs/scan_ui.py"
         shutil.copy(VERIFY.parents[1] / "docs/scan_ui.py", scanner)
-        (self.root / "docs/storybook.html").write_text('<script id="inventory">[]</script>')
+        (self.root / "docs/storybook.html").write_text('<script id="inventory">[]</script><script id="ui-contract">[]</script>')
+        self.design = self.root / "docs/DESIGN.md"
+        self.design.write_text("""<!-- ui-owners:start -->
+| package | domain | scope |
+| --- | --- | --- |
+| a | shared | shared |
+| web | web | framework |
+<!-- ui-owners:end -->
+<!-- ui-rules:start -->
+| owner | module | symbol | kind | level | role | aliases | story |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| a | * | Demo | Render | Atoms | Badge | - | shared.demo |
+<!-- ui-rules:end -->
+""")
+        (self.root / "crates/a/Cargo.toml").touch()
         web = self.change.with_suffix(".tsx")
         web.write_text("function Demo() { return <div/> }")
         self.change.write_text("impl Render for Demo {}")
-        subprocess.run(["python3", scanner], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["python3", scanner], cwd=self.root, check=True, capture_output=True,
+                       env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}"))
         subprocess.run(["git", "add", "."], cwd=self.root, check=True)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
                         "commit", "-qm", "catalog"], cwd=self.root, check=True)

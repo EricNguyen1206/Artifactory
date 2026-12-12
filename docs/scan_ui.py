@@ -57,6 +57,8 @@ def excluded(node):
 
 
 def checked_path(relative):
+    if Path(relative).is_absolute() or ".." in Path(relative).parts:
+        raise ValueError(f"Invalid relative path: {relative}")
     path = ROOT
     for part in Path(relative).parts:
         path /= part
@@ -130,6 +132,120 @@ def review_exports(catalog):
         print("Review unclassified shared exports:", ", ".join(sorted(missing)), file=sys.stderr)
 
 
+LEVELS = ("Atoms", "Molecules", "Organisms", "Templates", "Pages")
+
+
+def policy_table(design, name, columns):
+    start, end = (f"<!-- ui-{name}:{marker} -->" for marker in ("start", "end"))
+    if design.count(start) != 1 or design.count(end) != 1 or design.index(start) >= design.index(end):
+        raise ValueError(f"Expected one bounded ui-{name} table")
+    lines = design.split(start)[1].split(end)[0].strip().splitlines()
+    rows = []
+    for line in lines:
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != len(columns) or not all(cells):
+            raise ValueError(f"Invalid ui-{name} row: {line}")
+        rows.append(cells)
+    if len(rows) < 2 or rows[0] != columns or not all(re.fullmatch("-+", cell) for cell in rows[1]):
+        raise ValueError(f"Invalid ui-{name} header")
+    return rows[2:]
+
+
+def build_contract(rows: list[list], design: str, metadata: dict) -> list[dict]:
+    owners = {}
+    for package, domain, scope in policy_table(design, "owners", ["package", "domain", "scope"]):
+        if package in owners or scope not in ("shared", "page", "framework"):
+            raise ValueError(f"Invalid or duplicate owner: {package}")
+        owners[package] = domain, scope
+
+    packages = {}
+    for package in metadata["packages"]:
+        directory = (ROOT / package["manifest_path"]).relative_to(ROOT).parent
+        if directory in packages:
+            raise ValueError(f"Ambiguous package: {directory}")
+        packages[directory] = package["name"]
+
+    records = {}
+    modules = {}
+    for symbol, path, _, kind in rows:
+        if kind == "Helper":
+            continue
+        identity = path, symbol, kind
+        if identity in records:
+            raise ValueError(f"Duplicate source: {identity}")
+        relative = checked_path(path).relative_to(ROOT)
+        if kind == "React":
+            owner, directory = "web", Path("website")
+            module = relative.relative_to(directory) if relative.is_relative_to(directory) else relative
+        else:
+            directory = next((parent for parent in relative.parents
+                              if checked_path(parent / "Cargo.toml").is_file()), None)
+            if directory not in packages:
+                raise ValueError(f"Missing Cargo owner: {path}")
+            owner = packages[directory]
+            module = relative.relative_to(directory)
+        if owner not in owners:
+            raise ValueError(f"Undeclared owner: {owner} for {path}")
+        domain, scope = owners[owner]
+        level = "Unclassified"
+        if scope == "shared" and path.startswith("components/"):
+            level = next((item for item in LEVELS if relative.parts[1] == item.lower()), level)
+        modules[identity] = str(module)
+        records[identity] = dict(path=path, symbol=symbol, kind=kind, owner=owner, domain=domain,
+                                 level=level, role="Wu-specific", aliases=[], story="")
+
+    matches = {}
+    columns = "owner module symbol kind level role aliases story".split()
+    for owner, module, symbol, kind, level, role, aliases, story in policy_table(design, "rules", columns):
+        selector = owner, module, symbol, kind
+        default = symbol == "*"
+        if level not in LEVELS or (default and (module == "*" or level == "Pages")):
+            raise ValueError(f"Invalid classification: {selector} {level}")
+        targets = [key for key, record in records.items()
+                   if record["owner"] == owner and module in ("*", modules[key])
+                   and symbol in ("*", record["symbol"]) and kind in ("*", record["kind"])]
+        if not targets or (not default and len(targets) != 1):
+            raise ValueError(f"Expected a unique target or nonempty module: {selector}")
+        for key in targets:
+            if (key, default) in matches:
+                raise ValueError(f"Duplicate classification: {selector}")
+            matches[key, default] = dict(level=level, role=role,
+                                         aliases=[] if aliases == "-" else [item.strip() for item in aliases.split(",")],
+                                         story="" if story == "-" else story)
+
+    for key, record in records.items():
+        inferred = record["level"]
+        record.update(matches.get((key, False), matches.get((key, True), {})))
+        path = record["path"]
+        if inferred != "Unclassified" and inferred != record["level"]:
+            raise ValueError(f"Shared level conflicts with path: {key}")
+        if (path.startswith("components/") and not path.startswith("components/components/")
+                and record["level"] == "Unclassified"):
+            raise ValueError(f"Unclassified moved component: {key}")
+    return list(records.values())
+
+
+def generated_block(source, name, data, check):
+    marker = f'id="{name}">'
+    if source.count(marker) != 1:
+        raise ValueError(f"Expected one {name} in docs/storybook.html")
+    start = source.index(marker) + len(marker)
+    end = source.index("</script>", start)
+    if check:
+        rows = json.loads(source[start:end])
+        if not isinstance(rows, list) or (name == "inventory" and any(
+            not isinstance(row, list) or len(row) != 4
+            or not all(isinstance(row[i], str) for i in (0, 1, 3))
+            or type(row[2]) is not int for row in rows
+        )):
+            raise ValueError(f"Invalid {name} in docs/storybook.html")
+        if rows != data:
+            print(f"Stale {name}. Run python3 docs/scan_ui.py to refresh.", file=sys.stderr)
+        return source, rows != data
+    rows = [json.dumps(item, ensure_ascii=False).replace("<", r"\u003c") for item in data]
+    return source[:start] + "[" + ",\n".join(rows) + "]" + source[end:], False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Compare without updating storybook.html")
@@ -138,27 +254,17 @@ def main():
     review_exports(catalog)
     page = checked_path("docs/storybook.html")
     source = page.read_bytes().decode()
-    marker = 'id="inventory">'
-    if source.count(marker) != 1:
-        raise ValueError("Expected one inventory in docs/storybook.html")
-    start = source.index(marker) + len(marker)
-    end = source.index("</script>", start)
-    print(f"{len(catalog)} entries in {len({item[1] for item in catalog})} files")
-    if args.check:
-        rows = json.loads(source[start:end])
-        if not isinstance(rows, list) or any(
-            not isinstance(row, list) or len(row) != 4
-            or not all(isinstance(row[i], str) for i in (0, 1, 3))
-            or type(row[2]) is not int for row in rows
-        ):
-            raise ValueError("Invalid inventory in docs/storybook.html")
-        if rows != catalog:
-            print("Stale inventory. Run python3 docs/scan_ui.py to refresh.", file=sys.stderr)
-            return 1
-    else:
-        rows = [json.dumps(item, ensure_ascii=False).replace("<", r"\u003c") for item in catalog]
-        page.write_text(source[:start] + "[" + ",\n".join(rows) + "]" + source[end:])
-    return 0
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT
+    ))
+    contract = build_contract(catalog, checked_path("docs/DESIGN.md").read_text(), metadata)
+    remaining = sum(record["level"] == "Unclassified" for record in contract)
+    print(f"{len(catalog)} entries in {len({item[1] for item in catalog})} files, {remaining} unclassified")
+    source, stale_inventory = generated_block(source, "inventory", catalog, args.check)
+    source, stale_contract = generated_block(source, "ui-contract", contract, args.check)
+    if not args.check:
+        page.write_text(source)
+    return int(stale_inventory or stale_contract)
 
 
 if __name__ == "__main__":

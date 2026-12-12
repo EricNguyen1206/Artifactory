@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
 from docs import finish
@@ -149,7 +150,96 @@ class CatalogTests(unittest.TestCase):
         components.with_suffix(".rs").write_text("pub use demo::*;\npub use unknown::*;")
         (components / "demo.rs").write_text("impl Render for Demo {}")
         self.page = self.root / "docs/storybook.html"
-        self.page.write_text('<script id="inventory">[]</script>')
+        self.page.write_text('<script id="inventory">[]</script><script id="ui-contract">[]</script>')
+
+        self.design = self.root / "docs/DESIGN.md"
+        self.design.write_text("""<!-- ui-owners:start -->
+| package | domain | scope |
+| --- | --- | --- |
+| ui | shared | shared |
+| agent_chat | agent_chat | page |
+| web | web | framework |
+<!-- ui-owners:end -->
+<!-- ui-rules:start -->
+| owner | module | symbol | kind | level | role | aliases | story |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ui | * | Demo | Render | Atoms | Badge | - | shared.demo |
+<!-- ui-rules:end -->
+""")
+        self.metadata = {"packages": []}
+        for package, directory in (("ui", "crates/ui"), ("agent_chat", "crates/agent_chat"),
+                                   ("moved", "components")):
+            manifest = self.root / directory / "Cargo.toml"
+            manifest.parent.mkdir(exist_ok=True, parents=True)
+            manifest.touch()
+            self.metadata["packages"].append({"name": package, "manifest_path": str(manifest)})
+        cargo = self.root / "cargo"
+        cargo.write_text(f"#!/bin/sh\necho '{json.dumps(self.metadata)}'\n")
+        cargo.chmod(0o755)
+        environment = patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def contract_fixture(self):
+        self.require_parser()
+        from docs import scan_ui
+        root = patch.object(scan_ui, "ROOT", self.root)
+        root.start()
+        self.addCleanup(root.stop)
+        rows = [
+            ["ChatView", "crates/agent_chat/src/chat_view.rs", 4163, "Render"],
+            ["ChatView", "website/src/components/WuWindow.tsx", 460, "React"],
+            ["ModelPicker", "crates/agent_chat/src/model_picker.rs", 1600, "Render"],
+            ["Badge", "components/atoms/badge.rs", 19, "RenderOnce"],
+            ["render_header", "crates/agent_chat/src/chat_view.rs", 1, "Helper"],
+        ]
+        policy = self.design.read_text().replace("| ui | shared", "| moved | shared").replace(
+            "| ui | * | Demo | Render | Atoms | Badge | - | shared.demo |",
+            """| moved | * | Badge | RenderOnce | Atoms | Badge | CountBadge, Counter | shared.badge |
+| agent_chat | src/model_picker.rs | * | Render | Organisms | Wu-specific | - | - |
+| agent_chat | * | ModelPicker | Render | Organisms | Autocomplete | - | agent_chat.model_picker |""")
+        return scan_ui.build_contract, rows, policy
+
+    def test_contract_identity(self):
+        build, rows, policy = self.contract_fixture()
+        records = build(rows, policy, self.metadata)
+        self.assertEqual(len(records), 4)
+        chat_views = [record for record in records if record["symbol"] == "ChatView"]
+        self.assertEqual(len(chat_views), 2)
+        self.assertEqual({record["domain"] for record in chat_views}, {"agent_chat", "web"})
+        picker, badge = records[2:]
+        self.assertEqual((picker["owner"], picker["level"], picker["role"]),
+                         ("agent_chat", "Organisms", "Autocomplete"))
+        self.assertEqual(badge["aliases"], ["CountBadge", "Counter"])
+        rows[0][2] += 1
+        self.assertEqual(build(rows, policy, self.metadata), records)
+
+    def test_contract_rejects_invalid_policy(self):
+        build, rows, policy = self.contract_fixture()
+        for invalid in (policy.replace("ModelPicker", "Missing"),
+                        policy.replace("Atoms", "Small"), policy.replace("Atoms", "Pages"),
+                        policy.replace("moved | *", "agent_chat | *"),
+                        policy.replace("<!-- ui-rules:end -->", policy.splitlines()[-2] + "\n<!-- ui-rules:end -->")):
+            with self.assertRaises(ValueError):
+                build(rows, invalid, self.metadata)
+        with self.assertRaises(ValueError):
+            build(rows + [["ModelPicker", "crates/agent_chat/src/other.rs", 1, "Render"]],
+                  policy, self.metadata)
+        with self.assertRaises(ValueError):
+            build(rows + [rows[0]], policy, self.metadata)
+
+    def test_contract_freshness(self):
+        self.require_parser()
+        command = [sys.executable, self.script]
+        subprocess.run(command, check=True, capture_output=True)
+        before = self.page.read_bytes()
+        subprocess.run(command, check=True, capture_output=True)
+        self.assertEqual(self.page.read_bytes(), before)
+        self.design.write_text(self.design.read_text().replace("Badge", "Button"))
+        result = subprocess.run([*command, "--check"], capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"Stale ui-contract", result.stderr)
+        self.assertEqual(self.page.read_bytes(), before)
 
     def test_missing_dependencies(self):
         result = subprocess.run([sys.executable, "-I", "-S", self.script, "--check"], capture_output=True)
@@ -205,6 +295,8 @@ class CatalogTests(unittest.TestCase):
         command = [sys.executable, self.script]
         for group in ("components", "atoms", "molecules", "organisms", "templates"):
             with self.subTest(group=group):
+                self.design.write_text(self.design.read_text().replace(
+                    "| agent_chat | agent_chat | page |", "| moved | shared | shared |"))
                 directory = self.root / "components" / group
                 directory.mkdir(parents=True)
                 exports = directory.with_suffix(".rs")
