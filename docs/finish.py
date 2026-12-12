@@ -113,12 +113,19 @@ def pending(plan):
     if not files or files[0] != plan:
         raise ValueError("Retry the interrupted plan first")
     if len(files) > 1:
-        old, date, key = active(files[1], "specs")
-        current, newer, feature = active(data["successor"], "specs")
-        if key != feature or key != active(plan, "plans")[2] or date >= newer:
-            raise ValueError("Invalid journal design")
-        if files[2:] not in ([], [companion(old)]):
-            raise ValueError("Invalid journal companion")
+        _, newer, feature = active(data["successor"], "specs")
+        if feature != active(plan, "plans")[2]:
+            raise ValueError("Invalid journal feature")
+        html = None
+        for path in files[1:]:
+            if path == html:
+                html = None
+                continue
+            old, date, key = active(path, "specs")
+            if key != feature or date >= newer:
+                raise ValueError("Invalid journal design")
+            newer = date
+            html = companion(old)
     return files, data
 
 
@@ -138,13 +145,15 @@ def sources(plan_path: str) -> list[Path]:
     if not tasks or " " in tasks:
         raise ValueError("Plan needs completed checkboxes and no open tasks")
     consumers = {design(other) for other in PLANS.glob("*.md") if other != plan}
-    old = predecessor(current)
-    if not old and successor(current):
-        old = current
-    if not old or old in consumers:
-        return [plan]
-    html = companion(old)
-    return [plan, old, html] if os.path.lexists(html) else [plan, old]
+    old = current if current not in consumers and successor(current) else predecessor(current)
+    files = [plan]
+    while old and old not in consumers:
+        files.append(old)
+        html = companion(old)
+        if os.path.lexists(html):
+            files.append(html)
+        old = predecessor(old)
+    return files
 
 
 def atomic_write(path, content, exclusive=False):
@@ -162,11 +171,18 @@ def atomic_write(path, content, exclusive=False):
         temporary.unlink(missing_ok=True)
 
 
-def consume(content):
+def consume(content, files, deferred):
     lines = content.decode().splitlines(keepends=True)
     for index, line in prose(content.decode()):
         if line.startswith("**Supersedes:**"):
-            lines[index] = line.replace("**Supersedes:**", "**Superseded:**", 1)
+            newline = "\r\n" if line.endswith("\r\n") else "\n"
+            history = [
+                f"**Superseded:** {path.relative_to(ROOT)}"
+                for path in files[1:] if path.suffix == ".md"
+            ]
+            if deferred:
+                history.append(f"**Supersedes:** {deferred}")
+            lines[index] = newline.join(history) + (newline if line.endswith("\n") else "")
             return "".join(lines).encode()
     raise ValueError("Missing Supersedes header")
 
@@ -184,7 +200,13 @@ def prepare(files):
         data["successor"] = str(current.relative_to(ROOT))
         content = current.read_bytes()
         data["before"] = digest(content)
-        data["after"] = digest(consume(content))
+        designs = [path for path in files[1:] if path.suffix == ".md"]
+        for newer, older in zip(designs, designs[1:]):
+            if successor(older) != newer:
+                raise ValueError(f"Invalid design chain at {older}")
+        deferred = predecessor(designs[-1])
+        data["deferred"] = str(deferred.relative_to(ROOT)) if deferred else None
+        data["after"] = digest(consume(content, files, data["deferred"]))
     return data
 
 
@@ -197,13 +219,19 @@ def archive(files: list[Path], dry_run: bool) -> None:
         files, data = pending(plan)
     else:
         data = prepare(files)
+    defer_from = len(files)
     if len(files) > 1:
         current = ROOT / data["successor"]
         identity(current)
         if digest(current.read_bytes()) not in (data["before"], data["after"]):
             raise ValueError(f"Successor changed: {current}")
-        if any(design(other) == files[1] for other in PLANS.glob("*.md") if other != plan):
-            raise ValueError(f"Design still needed: {files[1]}")
+        consumers = {design(other) for other in PLANS.glob("*.md") if other != plan}
+        for index, path in enumerate(files[1:], start=1):
+            if path in consumers:
+                if not retry or digest(current.read_bytes()) != data["before"]:
+                    raise ValueError(f"Design still needed: {path}")
+                defer_from = index
+                break
     proof = receipt(plan)
     moves = []
     for source, expected, checksum in zip(files, data["identities"], data["digests"], strict=True):
@@ -218,21 +246,47 @@ def archive(files: list[Path], dry_run: bool) -> None:
             raise ValueError(f"Destination occupied: {target}")
         if not present and not reserved:
             raise ValueError(f"Missing source and reservation: {source}")
-        print(f"{source.relative_to(ROOT)} -> {target.relative_to(ROOT)}")
+        if len(moves) < defer_from:
+            print(f"{source.relative_to(ROOT)} -> {target.relative_to(ROOT)}")
+        elif not present:
+            raise ValueError(f"Cannot defer missing source: {source}")
+        else:
+            print(f"Deferring {source.relative_to(ROOT)}")
         moves.append((source, target, expected, present, reserved))
     if dry_run:
         return
     proof.parent.mkdir(parents=True, exist_ok=True)
+    if defer_from < len(files):
+        # Release only our own reservations while their active copies still exist.
+        for source, target, expected, present, reserved in moves[defer_from:]:
+            if reserved:
+                if identity(source) != expected or identity(target) != expected:
+                    raise ValueError(f"Reservation changed: {source}")
+                target.unlink()
+        data["deferred"] = data["paths"][defer_from]
+        for name in ("paths", "identities", "digests"):
+            data[name] = data[name][:defer_from]
+        moves = moves[:defer_from]
+        files = files[:defer_from]
+        if len(files) > 1:
+            content = current.read_bytes()
+            if digest(content) != data["before"]:
+                raise ValueError(f"Successor changed: {current}")
+            data["after"] = digest(consume(content, files, data["deferred"]))
+        atomic_write(JOURNAL, json.dumps(data).encode())
     if not retry:
         atomic_write(JOURNAL, json.dumps(data).encode(), exclusive=True)
     for source, target, expected, present, reserved in moves:
         if not reserved:
             target.parent.mkdir(exist_ok=True)
             os.link(source, target, follow_symlinks=False)
-    for source, target, expected, present, reserved in moves:
+    for move, checksum in zip(moves, data["digests"], strict=True):
+        source, target, expected, present, reserved = move
         if present:
             if identity(source) != expected or identity(target) != expected:
                 raise ValueError(f"Reservation changed: {source}")
+            if digest(source.read_bytes()) != checksum:
+                raise ValueError(f"Source changed: {source}")
             source.unlink()
     if len(files) > 1:
         current = ROOT / data["successor"]
@@ -241,7 +295,7 @@ def archive(files: list[Path], dry_run: bool) -> None:
         if digest(content) != data["after"]:
             if digest(content) != data["before"]:
                 raise ValueError(f"Successor changed: {current}")
-            updated = consume(content)
+            updated = consume(content, files, data["deferred"])
             if digest(updated) != data["after"]:
                 raise ValueError("Invalid successor update")
             atomic_write(current, updated)

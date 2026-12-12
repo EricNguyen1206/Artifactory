@@ -132,8 +132,37 @@ runpy.run_path("docs/finish.py", run_name="__main__")
     def test_retry_with_new_consumer(self):
         self.assertIn("second unlink", self.finish(self.first, interrupt=True).stderr)
         self.second.write_text(f"**Spec:** docs/specs/{self.old.name}\n- [ ] work")
-        self.assertNotEqual(self.finish(self.first).returncode, 0)
+        self.success(self.first)
         self.assertTrue(self.old.exists() and self.html.exists())
+        self.assertEqual(self.old.stat().st_nlink, 1)
+        self.assertEqual(self.html.stat().st_nlink, 1)
+        self.second.write_text(self.second.read_text().replace("[ ]", "[x]"))
+        self.success(self.second)
+        self.assertFalse(self.old.exists() or self.html.exists())
+        self.success(self.first)
+
+    def test_three_generations(self):
+        newest = self.specs / "2026-01-03-key-design.md"
+        newest.write_text(f"**Supersedes:** docs/specs/{self.current.name}\n")
+        self.first.write_text(self.completed.replace(self.current.name, newest.name))
+        self.second.write_text(self.completed.replace(self.current.name, self.old.name))
+        self.success(self.first)
+        self.assertFalse(self.current.exists())
+        self.assertTrue(self.old.exists() and self.html.exists())
+        self.assertIn(f"**Supersedes:** docs/specs/{self.old.name}", newest.read_text())
+        self.success(self.second)
+        self.assertFalse(self.old.exists() or self.html.exists())
+        self.assertNotIn("**Supersedes:**", newest.read_text())
+
+    def test_middle_generation_finishes_last(self):
+        newest = self.specs / "2026-01-03-key-design.md"
+        newest.write_text(f"**Supersedes:** docs/specs/{self.current.name}\n")
+        self.first.write_text(self.completed.replace(self.current.name, newest.name))
+        self.success(self.first)
+        self.assertTrue(self.current.exists())
+        self.success(self.second)
+        self.assertFalse(self.current.exists() or self.old.exists() or self.html.exists())
+        self.assertNotIn("**Supersedes:**", newest.read_text())
 
     def test_retry_with_edited_successor(self):
         self.assertIn("second unlink", self.finish(self.first, interrupt=True).stderr)
