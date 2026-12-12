@@ -1,13 +1,19 @@
 """Refresh the embedded catalog with tree-sitter, tree-sitter-rust and tree-sitter-typescript."""
 
+import argparse
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
-import tree_sitter_rust
-import tree_sitter_typescript
-from tree_sitter import Language, Parser, Query, QueryCursor
+try:
+    import tree_sitter_rust
+    import tree_sitter_typescript
+    from tree_sitter import Language, Parser, Query, QueryCursor
+except ImportError as error:
+    print(f"{error}. Install the tree-sitter dependencies in docs/DESIGN.md", file=sys.stderr)
+    sys.exit(2)
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST = Language(tree_sitter_rust.language())
@@ -68,7 +74,7 @@ def entries(path):
         yield [name, path, node.start_point.row + 1, kind]
 
 
-def main():
+def inventory():
     paths = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
          "crates", "extensions", "tooling", "website/src"], cwd=ROOT
@@ -85,14 +91,56 @@ def main():
     catalog.sort(key=lambda item: (item[1], item[2]))
     if not catalog:
         raise ValueError("Empty UI catalog")
+    return catalog
+
+
+def review_exports(catalog):
+    exports = ROOT / "crates/ui/src/components.rs"
+    if not exports.is_file():
+        return
+    modules = set(re.findall(r"^pub use (\w+)::", exports.read_text(), re.MULTILINE))
+    covered = {
+        Path(path).parts[4].removesuffix(".rs")
+        for _, path, _, _ in catalog if path.startswith("crates/ui/src/components/")
+    }
+    if missing := modules - covered:
+        print("Review unclassified shared exports:", ", ".join(sorted(missing)), file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Compare without updating storybook.html")
+    args = parser.parse_args()
+    catalog = inventory()
+    review_exports(catalog)
     page = ROOT / "docs/storybook.html"
-    source = page.read_text()
-    start = source.index('id="inventory">') + len('id="inventory">')
+    source = page.read_bytes().decode()
+    marker = 'id="inventory">'
+    if source.count(marker) != 1:
+        raise ValueError("Expected one inventory in docs/storybook.html")
+    start = source.index(marker) + len(marker)
     end = source.index("</script>", start)
-    rows = [json.dumps(item, ensure_ascii=False).replace("<", r"\u003c") for item in catalog]
-    page.write_text(source[:start] + "[" + ",\n".join(rows) + "]" + source[end:])
     print(f"{len(catalog)} entries in {len({item[1] for item in catalog})} files")
+    if args.check:
+        rows = json.loads(source[start:end])
+        if not isinstance(rows, list) or any(
+            not isinstance(row, list) or len(row) != 4
+            or not all(isinstance(row[i], str) for i in (0, 1, 3))
+            or type(row[2]) is not int for row in rows
+        ):
+            raise ValueError("Invalid inventory in docs/storybook.html")
+        if rows != catalog:
+            print("Stale inventory. Run python3 docs/scan_ui.py to refresh.", file=sys.stderr)
+            return 1
+    else:
+        rows = [json.dumps(item, ensure_ascii=False).replace("<", r"\u003c") for item in catalog]
+        page.write_text(source[:start] + "[" + ",\n".join(rows) + "]" + source[end:])
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"UI catalog error: {error}", file=sys.stderr)
+        sys.exit(2)
