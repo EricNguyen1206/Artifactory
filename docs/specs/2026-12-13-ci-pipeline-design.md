@@ -1,6 +1,6 @@
 # Wu CI and release design
 
-Approved for implementation, including Phase 0, 2026-12-13. Remote writes and integration require separate authorization.
+Approved for implementation, including Phase 0 and two-tier CI, 2026-12-13. Remote writes and integration require separate authorization.
 
 ## Intent and evidence
 
@@ -12,7 +12,7 @@ Every eligible dev push should deliver a Linux x86_64 archive and an Apple Silic
 
 The completed run was cancelled at six hours. Formatting failed 127 seconds into the job. The auto_update test executable started at 16:00:45 UTC and test_auto_update_downloads remained pending until cancellation at 21:45:45. The missing lock directory was observed twice. The obsolete HTTP response fixture was identified in source. Keep updater behavior unchanged, initialize the lock directory and test database, mock the GitHub releases response and bound both waits to 30 seconds. Report the observed state on failure. Keep the formatting-only change separate. The 58 rustfmt paths resolve to 55 distinct files.
 
-Option B retains coverage and fixes the underlying test alongside CI. A timeout-only hotfix would still fail on a clean runner. Deferring broad checks to a second tier would change the agreed coverage. Start with a 90-minute validation budget, 3 minutes for formatting, 15 for check, 30 for Clippy, 20 per test package including compilation, 45 for Linux dev build and 60 for Apple Silicon dev build. End the offending process group, report elapsed time and package, and fail before starting the next package. Reserve time for reporting and distinguish runner cancellation from test failure. Tune from measured evidence. Do not reduce stable bundle budgets without data.
+Option B retains coverage and fixes the underlying test alongside CI. A timeout-only hotfix would still fail on a clean runner. The approved two-tier policy keeps existing dev fallback checks and adds complete validation for nightly and release pushes. Start with a 90-minute validation budget, 3 minutes for formatting, 15 for check, 30 for Clippy, 20 per test package including compilation, 45 for Linux dev build and 60 for Apple Silicon dev build. End the offending process group, report elapsed time and package, and fail before starting the next package. Reserve time for reporting and distinguish runner cancellation from test failure. Tune from measured evidence. Do not reduce stable bundle budgets without data.
 
 ## Approaches
 
@@ -23,6 +23,20 @@ Proposed scheduling after review of runner costs and failure behavior:
 - Serial verification and Linux build maximize reuse but put every test on the build path. A runner per package repeats setup and dependency compilation.
 - Run validation and tests on one Linux runner, then launch Linux and macOS builds in parallel. This delays builds until tests pass but avoids a third concurrent runner, transmitting scope, duplicate test setup and unverified downloads. Prefer this split for the first measurement. Consider overlapping tests with builds only if measured savings justify the extra compilation and a separate artifact gate.
 - Reusing dev binaries for stable releases would change channel, flags, signing and bundle contents. Defer promotion across runs. Reuse successful jobs within a run.
+
+## Two-tier verification
+
+| Event | Validation at the event SHA | Deliverables |
+| --- | --- | --- |
+| Eligible dev push | Affected owners and direct consumers plus mandatory suites. Widen to full on workspace changes or unreliable base. | Linux x86_64 and macOS Apple Silicon after PASS |
+| Nightly on dev | Full workspace, including UI contract, harness, fmt, check, Clippy and tests | Summary and diagnostics only |
+| Push of v* | Version and changelog, then the same full validation on the tag commit | Existing platform bundles and Linux archive, then publication |
+| PR | Read-only UI contract and regression suites | Summary only |
+| Manual | Preserve the explicit dispatch behavior below | Selected artifacts and the existing manual tag exception |
+
+Use one reusable validation workflow. Nightly runs at 19:17 UTC (02:17 Vietnam the following day) with separate concurrency, read access and no signing secrets. Verify the checked-out event SHA even if dev moves while the run queues. Do not treat a targeted success as evidence of full coverage. Initially run every night. Defer skipping identical revisions until successful full validation can be proven for the exact SHA and workflow revision.
+
+For lockfile changes keep full fallback while reliable dependency impact is unavailable. A wrong narrow selection would hide regressions. Measure before batching Cargo invocations or removing cargo check. Run each mandatory package once across verification and packaging. Keep zero-pass required suites PARTIAL and collect evidence on clean runners before enabling a blocking release gate. A failing nightly does not cancel dev, and release must independently validate its own SHA.
 
 ## Events and jobs
 
@@ -41,13 +55,13 @@ Keep script/verify as the single source of selection, command construction, resu
 
 For dev use targeted only for a nonzero 40-hex before SHA that is an ancestor of HEAD. Otherwise select full with an explicit reason. Preserve workspace expansion, diff checks, archive exclusions, harness-only and source-only scanner selection. Classify all touched CI workflow paths as harness inputs. Unknown scope and empty targeted selections retain existing blocking semantics. Run docs/scan_ui.py --check once for catalog, tokens, Storybook and ownership. Report its subchecks in logs. Split catalog and workflow tests into named steps, then run all remaining selected docs/test_*.py modules exactly once. Persist the scanner environment across steps.
 
-Keep ./script/clippy and its release, all-targets, all-features and deny-warnings behavior. Retain per-package selection and workspace-wide fmt/check/Clippy for full scope. Preserve locked tests per selected testable package including component owners and consumers. Partition tests into affected packages, component regressions, db_client and ai_workflow with deterministic precedence for the two mandatory packages. On dev include each mandatory package once even outside scope. Preserve existing tag and manual test policy. No new package matrix or feature unification across tests.
+Keep ./script/clippy and its release, all-targets, all-features and deny-warnings behavior. Retain per-package selection and workspace-wide fmt/check/Clippy for full scope. Preserve locked tests per selected testable package including component owners and consumers. Partition tests into affected packages, component regressions, db_client and ai_workflow with deterministic precedence for the two mandatory packages. On dev include each mandatory package once even outside scope. Full tag verification includes the mandatory packages. Preserve the manual test policy. No new package matrix or feature unification across tests.
 
 ## Outputs and release ownership
 
 Linux keeps ubuntu-24.04, mold, existing release overrides, target/release/wu and artifactory-linux-x86_64.tar.gz containing executable wu-editor. Scope Linux flags to Linux jobs. Verify architecture, dependencies and extracted executable. macOS uses macos-15, lld and script/bundle-mac aarch64-apple-darwin in dev channel. Keep Wu-aarch64.dmg containing Wu Dev.app. Use ad-hoc signing without release secrets. Verify DMG integrity, mount read-only, check bundle identity me.farshed.Wu-Dev, arm64 executable and signature, then detach reliably. Record CI startup smoke evidence on both platforms separately from archive checks. Gatekeeper may prompt or block downloaded ad-hoc builds. No claim of notarization or interactive native acceptance.
 
-For v* pushes make release.yml the sole publisher. Reuse the Linux artifact job via workflow_call in the same run alongside existing stable platform bundles. Preserve the distinct dev-channel single binary and stable Linux distribution, both Mac architectures, Windows, ARM, remote servers, translation checks and symbol exclusions. Validate crate version and changelog before expensive tag builds. Publish only after required jobs pass, with contents: write confined to publication. Restrict downloads to release assets and exclude plans and reports. Keep release.yml dispatch build-only. For manual build-linux.yml dispatch on a v* tag preserve Linux asset publication via the same guarded publishing logic, validate version and serialize against tag publication. Keep manual branch runs artifact-only. Never create a tag for verification.
+For v* pushes make release.yml the sole publisher. Reuse the Linux artifact job via workflow_call in the same run alongside existing stable platform bundles. Preserve the distinct dev-channel single binary and stable Linux distribution, both Mac architectures, Windows, ARM, remote servers, translation checks and symbol exclusions. Require version, changelog and full validation PASS before expensive tag builds. Disable supplemental Linux unit tests on this route because full validation ran them. Publish only after required jobs pass, with contents: write confined to publication. Restrict downloads to release assets and exclude plans and reports. Keep release.yml dispatch build-only. For manual build-linux.yml dispatch on a v* tag preserve Linux asset publication via the same guarded publishing logic, validate version and serialize against tag publication. Keep manual branch runs artifact-only. Never create a tag for verification.
 
 Manual tag dispatch retains the existing create-or-update behavior for the Linux asset as an explicit exception to the multiplatform push gate. Use the same release owner and tag lock. The manual path must preserve existing assets and release notes. Show Linux-only scope prominently. The alternative of requiring an existing release would change dispatch behavior.
 
@@ -63,6 +77,7 @@ Use rust-cache for registry and compatible target dependencies by OS, target, to
 
 ## Acceptance
 
+- Scheduled validation runs independently of dev, produces no installable artifacts and has no publication access. A failed or partial full tag check blocks every bundle and publisher.
 - Actions exercises targeted, fallback, workspace-wide, UI-only, mixed, ignored push, PR, manual skip and tag routing with fixtures and authorized runs. Regression tests cover CLI compatibility, plan integrity, deduplication and result precedence.
 - An injected wu_shell Clippy failure identifies the package, skips builds and packaging and leaves a readable failing summary. A failing test prevents verified downloads. A missing report cannot turn a run green. A failed platform rerun preserves the other successful build.
 - A green eligible dev run provides both verified downloads, checksums and CI startup evidence. Release checks prove version mismatch blocks publication and only eligible refs can publish. Use fixtures for publication until an authorized real tag exists.

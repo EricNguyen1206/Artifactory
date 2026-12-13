@@ -4,7 +4,7 @@
 
 **Goal:** Deliver validated Linux x86_64 and Apple Silicon downloads on every eligible dev push and measure time saved without reducing coverage.
 
-**Architecture:** Keep planning, checks and tests on one Linux validation runner. After PASS, two independent platform jobs run concurrently and report to an always-run summary. Reuse Linux packaging across dev, manual and tag runs and share a single guarded publisher.
+**Architecture:** Share one Linux validation workflow across targeted dev pushes, full nightly runs and full release checks. After PASS, two independent platform jobs run concurrently and report to an always-run summary. Reuse Linux packaging across dev, manual and tag runs and share a single guarded publisher.
 
 **Tech Stack:** GitHub Actions, Python 3.10+ standard library, Git, pinned Rust, Bash, rust-cache, macos-15 and ubuntu-24.04.
 
@@ -29,7 +29,7 @@
 
 ## File map and verification cycle
 
-Modify script/verify for selection, execution and reports, docs/scan_ui.py for progress, docs/test_scope.py, docs/test_report.py and docs/test_workflow.py for regressions. Modify .github/workflows/{build-linux,ui-contract,release}.yml for orchestration. Create .github/workflows/{linux-artifact,publish-release}.yml only for jobs shared across entry points. Add script/ci-linux-deps for the shared apt list including rsync and script/ci-smoke for isolated platform probes. Reuse script/bundle-mac with opt-in Cargo timing reports. Update docs/README.md once behavior is observed.
+Modify script/verify for selection, execution and reports, docs/scan_ui.py for progress, docs/test_scope.py, docs/test_report.py and docs/test_workflow.py for regressions. Modify .github/workflows/{build-linux,ui-contract,release}.yml for orchestration. Create .github/workflows/{validate,linux-artifact,publish-release}.yml only for jobs shared across entry points. Add script/ci-linux-deps for the shared apt list including rsync and script/ci-smoke for isolated platform probes. Reuse script/bundle-mac with opt-in Cargo timing reports. Update docs/README.md once behavior is observed.
 
 Use the PR UI contract job for Python fixtures. First add a named CI test step running `python3 -m unittest -v docs.test_scope docs.test_report docs.test_workflow` with the existing scanner dependencies, keeping catalog coverage. Replace this temporary wiring with T3. Run the named modules for each RED and GREEN revision on an authorized CI branch. Where live dev routing cannot be exercised on a PR, use an isolated CI fixture with the same job definitions and no publishing rights. Never broaden production triggers for a test. Record run URLs, SHAs and counts beside each task. Each commit below includes only that task's files and is separate from push authorization.
 
@@ -49,8 +49,9 @@ Use the PR UI contract job for Python fixtures. First add a named CI test step r
 
 **Files:** script/verify, docs/test_scope.py, docs/test_report.py, .github/workflows/ui-contract.yml.
 
-**Interfaces:** `ci_plan(before: str) -> dict`, `load_plan(path: Path) -> dict`, `phase_commands(plan: dict, phase: str) -> list[list[str]]`. Add `./script/verify ci-plan` reading BEFORE and writing RUNNER_TEMP/wu-plan.json. Keep existing commands intact.
+**Interfaces:** `ci_plan(before: str, *, full: bool = False) -> dict`, `load_plan(path: Path) -> dict`, `phase_commands(plan: dict, phase: str) -> list[list[str]]`. Add `./script/verify ci-plan` reading BEFORE, accepting --full for nightly and tags, and writing RUNNER_TEMP/wu-plan.json. Keep existing commands intact.
 
+- [ ] Add test_forced_full for a valid unchanged base. Assert explicit full takes precedence, schedules workspace checks and every mandatory package once, and reports the selection reason. Keep the ordinary empty dev diff PARTIAL.
 - [ ] Add test_ci_base using the Git fixture from docs/test_workflow.py. Assert a valid ancestor selects targeted and empty, all-zero, malformed, missing and divergent before values select full with a recorded reason.
 - [ ] Add test_plan_integrity and test_partition. Reject invalid JSON, wrong HEAD and unknown phases. Assert nested components, direct consumers, workspace triggers, harness-only changes, source-only scanner, unknown paths, empty diff and no-test targets match existing decisions. Count db_client and ai_workflow exactly once even as component owners.
 - [ ] RED on Actions with docs.test_scope and docs.test_report must show missing plan behavior.
@@ -73,12 +74,14 @@ Use the PR UI contract job for Python fixtures. First add a named CI test step r
 
 ### Task 3 — Wire validation and PR steps
 
-**Files:** .github/workflows/build-linux.yml, .github/workflows/ui-contract.yml, docs/test_workflow.py, script/verify.
+**Files:** .github/workflows/build-linux.yml, .github/workflows/validate.yml, .github/workflows/ui-contract.yml, docs/test_workflow.py, script/verify.
 
 **Interfaces:** `validate` exposes status and a job link. Dev builds require `needs.validate.result == 'success'` and status PASS. Manual builds use their separate event branch. Preserve manual and tag Linux functionality during extraction.
 
+- [ ] Cover nightly in test_nightly_is_validation_only. Check the cron, isolated concurrency, schedule-only full mode, no artifact build, no publication, and an always-run summary on failure. Confirm dev and manual routes still match the event table.
 - [ ] Replace brittle shell slicing in test_matrix with event fixtures and step assertions. Add test_validation_order and test_pr_read_only for fetch-depth 0, before propagation, ignored paths, cancellation groups, step conditions, credentials, pins and every selected Python module exactly once.
 - [ ] RED on Actions with docs.test_workflow must show missing named steps.
+- [ ] Extract .github/workflows/validate.yml with workflow_call inputs full (required boolean) and before (optional string). Export status and job URL. Call it from build-linux.yml with full false and event.before on dev push. Schedule the same entry at `17 19 * * *` UTC with full true and independent concurrency. Guard both platform jobs against schedule, including after PASS. Pass the event SHA to checkout. Keep write access and secrets out of validation.
 - [ ] In validate install pinned Rust before planning. Run ci-plan, diff, selected scanner dependencies via GITHUB_PATH, scanner, catalog, workflow and remaining harness modules. Install Linux packages before compilation. Restore registry and target dependencies via Swatinem/rust-cache@v2. Keep the existing Linux flags local to Linux jobs.
 - [ ] Wire each Rust phase from T1 as a named step using success and its plan flag. Add always-run test totals and ci-summary. Propagate nonzero results without continue-on-error. Provide inline fallback reporting on checkout failure.
 - [ ] Keep all PRs on Python 3.12, pinned tree-sitter versions, rustup and read-only checkout. Name scanner, catalog and workflow regression steps separately. Include T1/T2 regressions in a separate named step. Cancel stale runs by PR number.
@@ -108,7 +111,7 @@ Use the PR UI contract job for Python fixtures. First add a named CI test step r
 
 - [ ] Add test_release_routes and test_publish_collision with mocked release commands. Cover version and changelog mismatch, manual branch, manual tag with and without existing release, skipped platform, failed bundle, concurrent publication and disallowed assets.
 - [ ] RED on Actions must show duplicate tag owners and missing guards.
-- [ ] Move push tag ownership exclusively to release.yml. After prepare validation invoke linux-artifact.yml with run_unit_tests true alongside existing stable bundles. Keep manual release platform selectors build-only. Preserve stable signing, notarization, translations and symbols. Restore appropriate Rust caches on stable runners without changing their profiles.
+- [ ] Move push tag ownership exclusively to release.yml. After prepare call validate.yml with full true on tag push. Require success and explicit PASS for all tag bundles, including linux-artifact.yml with run_unit_tests false. Preserve the manual selectors when tag validation is skipped by design. Test skipped, failed, partial and passing dependencies separately. Keep manual release platform selectors build-only. Preserve stable signing, notarization, translations and symbols. Restore appropriate Rust caches on stable runners without changing their profiles.
 - [ ] Call publish-release.yml after all required tag jobs succeed. Preserve release body generation for full publication. Download only expected platform assets, remote servers and checksums. Exclude dSYM, plans and reports. Preserve Linux-only manual tag create/update without rewriting notes or deleting other files. Limit elevated caller permissions to publisher call sites. Use read-only final summaries on both routes.
 - [ ] GREEN on Actions requires all routing fixtures with no live writes. Record real tag evidence only when separately authorized. Commit `Unify guarded release publication`.
 
@@ -119,7 +122,7 @@ Use the PR UI contract job for Python fixtures. First add a named CI test step r
 **Interfaces:** record run URL, attempt, SHA, runner, workload, cache state, queue, time to first failure, time to both downloads, total runner minutes, disk and count evidence. Use existing compare mode with host, profile, workload, units and samples.
 
 - [ ] Add test_rerun_summary for successful prior-attempt Linux and retried Mac. RED on Actions must detect attribution to the wrong attempt or missing links. Export artifact ID and producing attempt alongside each URL, pass them to ci-final and require GREEN.
-- [ ] On authorized CI run all docs/test_*.py modules and the final targeted verifier against the actual integration base. Reuse matching phased evidence where available. Check full fallback, workflow-only, mixed, components, ignored push, mandatory tests, manual skip and tag fixtures. Compare selected commands and omissions with the original verifier. Record actual counts and gaps.
+- [ ] On authorized CI run all docs/test_*.py modules and the final targeted verifier against the actual integration base. Reuse matching phased evidence where available. Check nightly-only validation, tag SHA selection, blocked release on PARTIAL, full fallback, workflow-only, mixed, components, ignored push, mandatory tests, manual skip and tag fixtures. Compare selected commands and omissions with the original verifier. Record actual counts and gaps.
 - [ ] Exercise a failing test, missing report and single-platform retry on CI. Confirm no publication, accurate annotations, readable summaries and no rebuild of a successful sibling. Confirm a real green dev push and a read-only PR.
 - [ ] Compare at least three matched samples per revision, workload and cache state with `./script/verify compare before.json after.json` on Actions. Separate cold migration, warm small edits and tags. Review cache save/restore cost, duplicate dependency builds and peak disk. Report unknowns and avoid speedup claims without comparable evidence.
 - [ ] Update docs/README.md for observed behavior only. Review the scoped diff, record outstanding risks and keep unchecked items active. Commit `Document verified Wu CI behavior and measurements`. Leave T11/T12 and all archival decisions separate.
