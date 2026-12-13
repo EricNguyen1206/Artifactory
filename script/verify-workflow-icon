@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Check the shipped Wu app mark. Requires Pillow."""
+import hashlib
+from pathlib import Path
+import unittest
+import xml.etree.ElementTree as ET
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGES = ROOT / "assets/images"
+RESOURCES = ROOT / "crates/wu/resources"
+MINT = (125, 225, 197, 255)
+INK = (17, 51, 46, 255)
+
+
+class IconAssets(unittest.TestCase):
+    def check_mark(self, image, size):
+        self.assertEqual(image.size, (size, size))
+        self.assertEqual(image.mode, "RGBA")
+        for x in (0, size - 1):
+            for y in (0, size - 1):
+                self.assertEqual(image.getpixel((x, y))[3], 0)
+
+        # Sample both crossbars and the negative space inside each loop.
+        for right in (False, True):
+            for bottom in (False, True):
+                for x, y, color in (
+                    (17, 17, MINT), (32, 32, MINT), (32, 4, MINT),
+                    (10, 17, INK), (17, 10, INK), (24, 32, INK), (32, 24, INK),
+                ):
+                    column = x * size // 64
+                    row = y * size // 64
+                    pixel = image.getpixel((
+                        size - 1 - column if right else column,
+                        size - 1 - row if bottom else row,
+                    ))
+                    # At 16px the 5-unit stroke covers only 1.25 pixels.
+                    tolerance = 70 if size == 16 and 24 in (x, y) else 0
+                    self.assertEqual(pixel[3], 255)
+                    self.assertLessEqual(max(abs(a - b) for a, b in zip(pixel, color)),
+                                         tolerance, (x, y, pixel, color))
+
+    def test_png_variants(self):
+        for size, scale in ((512, ""), (1024, "@2x")):
+            paths = [RESOURCES / f"app-icon{channel}{scale}.png" for channel in ("", "-dev")]
+            if size == 512:
+                paths.append(IMAGES / "wu_icon.png")
+            for path in paths:
+                with self.subTest(path=path), Image.open(path) as image:
+                    self.assertEqual(image.format, "PNG")
+                    self.check_mark(image, size)
+                    self.assertEqual(path.read_bytes(), paths[0].read_bytes())
+
+    def test_ico_variants(self):
+        sizes = {(size, size) for size in (16, 32, 48, 64, 128, 256)}
+        for channel in ("", "-dev"):
+            path = RESOURCES / "windows" / f"app-icon{channel}.ico"
+            with Image.open(path) as icon:
+                self.assertEqual(icon.ico.sizes(), sizes)
+                for dimensions in sorted(sizes):
+                    with self.subTest(path=path, dimensions=dimensions):
+                        self.check_mark(icon.ico.getimage(dimensions), dimensions[0])
+
+    def test_svg(self):
+        path = IMAGES / "wu_app.svg"
+        self.assertTrue(path.is_file(), path)
+        svg = ET.parse(path).getroot()
+        self.assertEqual(svg.get("viewBox"), "0 0 64 64")
+        square, command = svg
+        self.assertEqual(square.get("fill"), "#7de1c5")
+        self.assertEqual(square.get("rx"), "17")
+        self.assertEqual(command.get("stroke"), "#11332e")
+        self.assertEqual(command.get("stroke-width"), "5")
+        self.assertEqual(command.get("d"),
+                         "M24 24H17a7 7 0 1 1 7-7v30a7 7 0 1 1-7-7h30a7 7 0 1 1-7 7V17a7 7 0 1 1 7 7Z")
+
+    def test_document_icon_unchanged(self):
+        self.assertEqual(hashlib.sha256((RESOURCES / "Document.icns").read_bytes()).hexdigest(),
+                         "d6b74f8e90dac85a7429e94b27c59d57c94d6455b876a99a09e83ba5fe1a3040")
+
+
+if __name__ == "__main__":
+    unittest.main()
