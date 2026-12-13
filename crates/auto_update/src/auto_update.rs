@@ -1412,6 +1412,7 @@ pub async fn finalize_auto_update_on_quit() {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
     use client::Client;
     use futures::channel::oneshot;
     use gpui::TestAppContext;
@@ -1451,8 +1452,32 @@ mod tests {
         });
     }
 
+    async fn wait_for_update(
+        cx: &mut TestAppContext,
+        updater: &Entity<AutoUpdater>,
+        ready: impl Fn(&AutoUpdateStatus) -> bool,
+    ) -> AutoUpdateStatus {
+        // The simulated clock can stay parked while the installer waits on real file I/O.
+        let started = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            let (status, pending) = updater.read_with(cx, |updater, _| {
+                (updater.status(), updater.pending_poll.is_some())
+            });
+            if ready(&status) || !pending {
+                return status;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "update timed out in {status:?}"
+            );
+            cx.background_executor.timer(Duration::ZERO).await;
+        }
+    }
+
     #[gpui::test]
     async fn test_auto_update_downloads(cx: &mut TestAppContext) {
+        std::fs::create_dir_all(paths::temp_dir()).expect("create update lock directory");
         cx.background_executor.allow_parking();
         zlog::init_test();
         let release_available = Arc::new(AtomicBool::new(false));
@@ -1468,26 +1493,32 @@ mod tests {
             let release_available = Arc::clone(&release_available);
             let dmg_rx = Arc::new(parking_lot::Mutex::new(Some(dmg_rx)));
             let fake_client_http = FakeHttpClient::create(move |req| {
-                let release_available = release_available.load(atomic::Ordering::Relaxed);
+                let release_available = release_available.load(atomic::Ordering::SeqCst);
                 let dmg_rx = dmg_rx.clone();
                 async move {
-                if req.uri().path() == "/releases/stable/latest/asset" {
-                    if release_available {
-                        return Ok(Response::builder().status(200).body(
-                            r#"{"version":"0.100.1","url":"https://test.example/new-download"}"#.into()
-                        ).unwrap());
-                    } else {
-                        return Ok(Response::builder().status(200).body(
-                            r#"{"version":"0.100.0","url":"https://test.example/old-download"}"#.into()
-                        ).unwrap());
-                    }
-                } else if req.uri().path() == "/new-download" {
-                    return Ok(Response::builder().status(200).body({
-                        let dmg_rx = dmg_rx.lock().take().unwrap();
-                        dmg_rx.await.unwrap().into()
-                    }).unwrap());
-                }
-                Ok(Response::builder().status(404).body("".into()).unwrap())
+                    let body = match req.uri().path() {
+                        "/repos/dstrml/wu/releases/latest" => {
+                            let (tag, download) = if release_available {
+                                ("v0.100.1", "new-download")
+                            } else {
+                                ("v0.100.0", "old-download")
+                            };
+                            serde_json::json!({
+                                "tag_name": tag,
+                                "assets": [{
+                                    "name": github_asset_name("zed", OS, ARCH)?,
+                                    "browser_download_url": format!("https://test.example/{download}"),
+                                }],
+                            })
+                            .to_string()
+                        }
+                        "/new-download" => {
+                            let receiver = dmg_rx.lock().take().context("duplicate download")?;
+                            receiver.await?
+                        }
+                        path => anyhow::bail!("unexpected release request: {path}"),
+                    };
+                    Ok(Response::builder().status(200).body(body.into())?)
                 }
             });
             let client = Client::new(fake_client_http);
@@ -1507,15 +1538,10 @@ mod tests {
         cx.background_executor.advance_clock(POLL_INTERVAL);
         cx.background_executor.run_until_parked();
 
-        loop {
-            cx.background_executor.timer(Duration::from_millis(0)).await;
-            cx.run_until_parked();
-            let status = auto_updater.read_with(cx, |updater, _| updater.status());
-            if !matches!(status, AutoUpdateStatus::Idle) {
-                break;
-            }
-        }
-        let status = auto_updater.read_with(cx, |updater, _| updater.status());
+        let status = wait_for_update(cx, &auto_updater, |status| {
+            matches!(status, AutoUpdateStatus::Downloading { .. })
+        })
+        .await;
         assert_eq!(
             status,
             AutoUpdateStatus::Downloading {
@@ -1524,9 +1550,7 @@ mod tests {
             }
         );
 
-        dmg_tx.send("<fake-zed-update>".to_owned()).unwrap();
-
-        let tmp_dir = Arc::new(tempdir().unwrap());
+        let tmp_dir = Arc::new(tempdir().expect("create install directory"));
 
         cx.update(|cx| {
             let tmp_dir = tmp_dir.clone();
@@ -1538,15 +1562,13 @@ mod tests {
             })));
         });
 
-        loop {
-            cx.background_executor.timer(Duration::from_millis(0)).await;
-            cx.run_until_parked();
-            let status = auto_updater.read_with(cx, |updater, _| updater.status());
-            if !matches!(status, AutoUpdateStatus::Downloading { .. }) {
-                break;
-            }
-        }
-        let status = auto_updater.read_with(cx, |updater, _| updater.status());
+        dmg_tx
+            .send("<fake-zed-update>".to_owned())
+            .expect("updater dropped download");
+        let status = wait_for_update(cx, &auto_updater, |status| {
+            matches!(status, AutoUpdateStatus::Updated { .. })
+        })
+        .await;
         assert_eq!(
             status,
             AutoUpdateStatus::Updated {
@@ -1555,11 +1577,14 @@ mod tests {
         );
         let will_restart = cx.expect_restart();
         cx.update(|cx| cx.restart()).expect("restart was rejected");
-        let (path, arguments) = will_restart.await.unwrap();
+        let (path, arguments) = will_restart.await.expect("receive restart request");
         assert!(arguments.is_empty());
-        let path = path.unwrap();
+        let path = path.expect("restart path");
         assert_eq!(path, tmp_dir.path().join("zed"));
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "<fake-zed-update>");
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read installed binary"),
+            "<fake-zed-update>"
+        );
     }
 
     #[gpui::test]
