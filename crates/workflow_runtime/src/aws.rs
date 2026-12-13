@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -106,13 +106,20 @@ impl Release {
                         "authorization",
                         "bearer",
                         "akia",
-                        "asiaaccess",
                         "privatekey",
                         "skproj",
                         "ghp"
                     ]
                     .iter()
                     .any(|marker| compact.contains(marker))
+                    && !compact
+                        .as_bytes()
+                        .windows(20)
+                        .any(|window| window.starts_with(b"asia")
+                            && window.iter().all(u8::is_ascii_alphanumeric))
+                    && !value.as_bytes().windows(40).any(|window| window
+                        .iter()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(byte)))
                     && !crate::contains_s3_credentials(value),
                 WorkerError::Denied
             );
@@ -293,15 +300,54 @@ impl Drop for DevEnvironment {
     }
 }
 
-struct Sandbox(String);
+struct Sandbox {
+    binary: PathBuf,
+    name: String,
+    active: bool,
+}
+
+impl Sandbox {
+    async fn remove(binary: &Path, name: &str) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if docker(binary)
+                    .args(["rm", "-f", name])
+                    .status()
+                    .await
+                    .is_ok_and(|status| status.success())
+                {
+                    return;
+                }
+                // A failed create may have left no container to remove.
+                let result = docker(binary)
+                    .args(["ps", "-aq", "--filter", &format!("name=^/{name}$")])
+                    .stdout(Stdio::piped())
+                    .output()
+                    .await;
+                if result.is_ok_and(|output| output.status.success() && output.stdout.is_empty()) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .map_err(|_| WorkerError::Uncertain.into())
+    }
+
+    async fn close(mut self) -> Result<()> {
+        Self::remove(&self.binary, &self.name).await?;
+        self.active = false;
+        Ok(())
+    }
+}
+
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        if !self.0.is_empty() {
-            let name = std::mem::take(&mut self.0);
+        if self.active {
+            let binary = std::mem::take(&mut self.binary);
+            let name = std::mem::take(&mut self.name);
             tokio::spawn(async move {
-                if let Ok(binary) = docker_path()
-                    && !matches!(tokio::time::timeout(Duration::from_secs(5),docker(binary).args(["rm","-f",&name]).status()).await,Ok(Ok(status)) if status.success())
-                {
+                if Self::remove(&binary, &name).await.is_err() {
                     eprintln!("Development container cleanup unconfirmed for {name}");
                 }
             });
@@ -310,17 +356,29 @@ impl Drop for Sandbox {
 }
 
 async fn run_script(stack: Option<&DevEnvironment>, script: &[u8]) -> Result<()> {
+    run_script_with(docker_path()?, stack, script).await
+}
+
+async fn run_script_with(
+    binary: &Path,
+    stack: Option<&DevEnvironment>,
+    script: &[u8],
+) -> Result<()> {
     let network = stack
         .map(|stack| format!("container:{}", stack.container()))
         .unwrap_or_else(|| "none".to_owned());
-    let mut sandbox = Sandbox(format!("wu-{}", Uuid::new_v4()));
-    let mut process = docker(docker_path()?);
+    let sandbox = Sandbox {
+        name: format!("wu-{}", Uuid::new_v4()),
+        binary: binary.to_owned(),
+        active: true,
+    };
+    let mut process = docker(binary);
     process.args([
-        "run",
+        "create",
         "--rm",
         "-i",
         "--name",
-        &sandbox.0,
+        &sandbox.name,
         "--pull=never",
         "--network",
         &network,
@@ -356,14 +414,27 @@ async fn run_script(stack: Option<&DevEnvironment>, script: &[u8]) -> Result<()>
         "/usr/local/bin/bun",
         "-",
     ]);
-    let mut child = process.stdin(Stdio::piped()).spawn()?;
-    let mut input = child.stdin.take().ok_or(WorkerError::Failed)?;
-    input.write_all(script).await?;
-    drop(input);
-    let status = child.wait().await?;
-    sandbox.0.clear();
-    ensure!(status.success(), WorkerError::Failed);
-    Ok(())
+    // Keep the creation request and its owner alive together if dispatch is canceled.
+    let (sandbox, created) = tokio::spawn(async move {
+        let status = process.status().await;
+        (sandbox, status)
+    })
+    .await?;
+    let result = async {
+        ensure!(created?.success(), WorkerError::Failed);
+        let mut child = docker(binary)
+            .args(["start", "-ai", &sandbox.name])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut input = child.stdin.take().ok_or(WorkerError::Failed)?;
+        input.write_all(script).await?;
+        drop(input);
+        ensure!(child.wait().await?.success(), WorkerError::Failed);
+        Ok(())
+    }
+    .await;
+    sandbox.close().await?;
+    result
 }
 
 impl Worker {
@@ -559,5 +630,93 @@ impl Worker {
                 .write(bytes.as_slice(), "text/plain", limit)
                 .await?,
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn launcher(root: &Path) -> Result<PathBuf> {
+        let binary = root.join("docker");
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+cd "${0%/*}" || exit 1
+case "$1" in
+  create|run)
+    operation=$1
+    while [ "$1" != "--name" ]; do shift || exit 1; done
+    printf %s "$2" > name
+    (
+      count=0
+      while [ ! -f release ] && [ "$count" -lt 300 ]; do count=$((count+1)); /bin/sleep 0.01; done
+      touch present settled
+    ) </dev/null >/dev/null 2>&1 &
+    wait
+    if [ "$operation" = run ]; then touch started; exit 125; fi
+    ;;
+  start) cat >/dev/null; touch started; exit 125 ;;
+  rm)
+    [ "$3" = "$(cat name)" ] && [ -f present ] || exit 1
+    if [ ! -e retry ]; then touch retry; exit 1; fi
+    rm present && touch removed
+    ;;
+  ps) if [ -e present ]; then cat name; fi ;;
+  *) exit 1 ;;
+esac
+"#,
+        )?;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+        Ok(binary)
+    }
+
+    async fn wait_for(path: &Path) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn floci_boundary_cancel_during_bun_creation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let binary = launcher(root)?;
+        let execution = tokio::spawn(async move { run_script_with(&binary, None, b"").await });
+        wait_for(&root.join("name")).await?;
+        execution.abort();
+        assert!(execution.await.expect_err("abort").is_cancelled());
+        std::fs::write(root.join("release"), "")?;
+        wait_for(&root.join("settled")).await?;
+        wait_for(&root.join("removed")).await?;
+        assert!(!root.join("started").exists() && !root.join("present").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn floci_boundary_bun_start_failure_waits_for_cleanup() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let binary = launcher(root)?;
+        std::fs::write(root.join("release"), "")?;
+        assert!(run_script_with(&binary, None, b"").await.is_err());
+        assert!(root.join("started").exists() && root.join("removed").exists());
+        assert!(!root.join("present").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Docker with the pinned Bun image"]
+    async fn floci_boundary_bun_failure_is_not_success() -> Result<()> {
+        let error = run_script(None, b"process.exit(42)")
+            .await
+            .expect_err("failing feature");
+        assert_eq!(error.downcast_ref(), Some(&WorkerError::Failed));
+        Ok(())
     }
 }

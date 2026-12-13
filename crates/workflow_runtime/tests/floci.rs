@@ -350,6 +350,22 @@ async fn fullstack(stop_before_tests: bool) -> Result<()> {
 
 #[test]
 fn floci_boundary_credentials_never_enter_preview() -> Result<()> {
+    for field in ["command", "changes", "environment", "region", "account"] {
+        for value in [
+            format!("ASIA{}", "0".repeat(16)),
+            format!("AKIA{}", "0".repeat(16)),
+            format!("asia{}", "0".repeat(16)),
+            "a1B2".repeat(10),
+        ] {
+            let mut fields = json!({"account":"123456789012","region":"us-east-1","environment":"asia-pacific","command":"./ship --dry-run","changes":"replace web"});
+            fields[field] = json!(value);
+            let release: workflow_runtime::worker::aws::Release = serde_json::from_value(fields)?;
+            assert_eq!(
+                release.validate().expect_err(field).downcast_ref(),
+                Some(&WorkerError::Denied)
+            );
+        }
+    }
     for command in [
         "./ship --token=fixture",
         "./ship --secret fixture",
