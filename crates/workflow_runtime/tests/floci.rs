@@ -1,12 +1,15 @@
 #![cfg(unix)]
 #[path = "media/fixtures.rs"]
 mod fixtures;
+#[path = "journeys/floci.rs"]
+mod support;
 use agent_harness::CancellationToken;
 use anyhow::{Context, Result, ensure};
 use fixtures::{registration, scope, worker};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::time::Duration;
+use support::*;
 use uuid::Uuid;
 use workflow_core::{
     Command, CoordinatorRef, Edge, EdgeBranch, EdgeKind, Endpoint, ExecutionPolicy, GraphV2,
@@ -18,54 +21,6 @@ use workflow_runtime::{
     store::{Decision, Repair},
     worker::{WorkerError, runtime_catalog},
 };
-
-const FEATURE: &str = r#"
-async function frontend() { return "hello" }
-async function backend() { return "world" }
-async function integration() {
- if ((await frontend()) + " " + (await backend()) !== "hello world") throw Error();
- if (Bun.env.AWS_PROFILE || Bun.env.AWS_EC2_METADATA_DISABLED !== 'true' || Bun.env.AWS_ACCESS_KEY_ID !== 'test' || await Bun.file('/root/.aws/credentials').exists()) throw Error();
- const routes=await Bun.file('/proc/net/route').text();
- if(routes.trim().split('\n').length !== 1) throw Error();
- if(Bun.env.AWS_ENDPOINT_URL !== 'http://127.0.0.1:4566') throw Error();
- const result=await fetch(Bun.env.AWS_ENDPOINT_URL + '/', {redirect:'error'});
- if(!(await result.text()).includes("ListAllMyBucketsResult")) throw Error();
- const counters=(await Bun.file('/proc/net/dev').text()).trim().split('\n').slice(2);
- let externalPackets=0;
- for(const row of counters){
-   const [iface,stats]=row.trim().split(':');
-   if(iface!=='lo') externalPackets+=Number(stats.trim().split(/\s+/)[9]);
- }
- if(!counters.some(row=>row.includes("lo:")) || externalPackets!==0) throw Error();
-
-}
-"#;
-fn commit(root: &Path) -> Result<()> {
-    for args in [
-        &["init", "-q"][..],
-        &["add", "wu.feature.ts"],
-        &[
-            "-c",
-            "user.name=fixture",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "-qm",
-            "feature",
-            "--allow-empty",
-        ],
-    ] {
-        ensure!(
-            std::process::Command::new("/usr/bin/git")
-                .env_clear()
-                .current_dir(root)
-                .args(args)
-                .status()?
-                .success()
-        );
-    }
-    Ok(())
-}
 
 fn floci(borrowed: Option<&str>, operation: &str) -> Value {
     json!({"Floci":{"borrowed":borrowed,"operations":[operation]}})
@@ -133,7 +88,7 @@ async fn fullstack(stop_before_tests: bool) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
     std::fs::write(root.join("wu.feature.ts"), FEATURE)?;
-    commit(root)?;
+    commit(root, "wu.feature.ts")?;
     let scope = scope();
     let store = Store::open(&root.join("store")).await?;
     let release = json!({"account":"123456789012","region":"us-east-1","environment":"staging","command":"./ship --dry-run","changes":"replace web"});
@@ -316,7 +271,7 @@ async fn fullstack(stop_before_tests: bool) -> Result<()> {
         Some(&WorkerError::Retest)
     );
     std::fs::write(root.join("wu.feature.ts"), FEATURE)?;
-    commit(root)?;
+    commit(root, "wu.feature.ts")?;
     assert_eq!(
         dispatch(run, attempt.clone(), false)
             .await

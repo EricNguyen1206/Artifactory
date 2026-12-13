@@ -127,7 +127,7 @@ async fn resolve(_: ProviderRef) -> Result<Registration> {
 pub(crate) enum ProviderSource {
     System,
     #[cfg(feature = "test-support")]
-    Disposable(ProviderRef, PathBuf),
+    Disposable(ProviderRef, PathBuf, Arc<Vec<serde_json::Value>>),
 }
 
 pub(crate) async fn service(
@@ -146,7 +146,7 @@ pub(crate) async fn service(
     let registration = match source {
         ProviderSource::System => resolve(reference).await?,
         #[cfg(feature = "test-support")]
-        ProviderSource::Disposable(approved, executable) => {
+        ProviderSource::Disposable(approved, executable, _) => {
             let registration = Registration {
                 reference: *approved,
                 executable: executable.clone(),

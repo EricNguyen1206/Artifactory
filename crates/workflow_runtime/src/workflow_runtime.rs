@@ -1,3 +1,6 @@
+#[cfg(all(unix, feature = "test-support"))]
+#[path = "../tests/journeys/fixtures.rs"]
+pub mod journeys;
 pub mod store;
 pub use store::{Effect, Store, StoreError};
 

@@ -870,7 +870,19 @@ async fn dispatch(
                     && reference.credential == grant.credential,
                 WorkerError::Denied
             );
-            (adapters::resolve(reference).await?, None)
+            let service = match provider {
+                ProviderSource::System => adapters::resolve(reference).await?,
+                #[cfg(feature = "test-support")]
+                ProviderSource::Disposable(_, _, registrations) => {
+                    let expected = serde_json::to_value(&reference)?;
+                    let record = registrations
+                        .iter()
+                        .find(|value| value["reference"] == expected)
+                        .ok_or(WorkerError::Denied)?;
+                    Service::External(serde_json::from_value(record.clone())?)
+                }
+            };
+            (service, None)
         }
         _ => (Service::None, None),
     };
@@ -980,7 +992,21 @@ pub async fn serve_with_test_provider(
     reference: crate::providers::ProviderRef,
     executable: PathBuf,
 ) -> Result<()> {
-    serve_with(root, ProviderSource::Disposable(reference, executable)).await
+    serve_with_fixtures(root, reference, executable, Vec::new()).await
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) async fn serve_with_fixtures(
+    root: &Path,
+    reference: crate::providers::ProviderRef,
+    executable: PathBuf,
+    registrations: Vec<serde_json::Value>,
+) -> Result<()> {
+    serve_with(
+        root,
+        ProviderSource::Disposable(reference, executable, registrations.into()),
+    )
+    .await
 }
 
 async fn serve_with(root: &Path, provider: ProviderSource) -> Result<()> {

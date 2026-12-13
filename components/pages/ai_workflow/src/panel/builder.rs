@@ -2873,30 +2873,8 @@ mod builder_canvas {
         use gpui_tokio::Tokio;
         use workflow_runtime::{remote::coordinator_ownership::Fixture, worker::WorkerError};
         cx.executor().allow_parking();
-        let files = ::fs::FakeFs::new(cx.executor());
         let (root, panel, _view, window) = native_fixture(cx);
-        let store = window.update(|_, cx| {
-            release_channel::init(semver::Version::new(0, 0, 0), cx);
-            extension::init(cx);
-            gpui_tokio::init(cx);
-            extension_host::init(
-                extension::ExtensionHostProxy::global(cx),
-                files.clone(),
-                ::client::Client::new(http_client::FakeHttpClient::with_200_response()),
-                node_runtime::NodeRuntime::unavailable(),
-                cx,
-            );
-            ExtensionStore::global(cx)
-        });
-        files.insert_tree("/builder",serde_json::json!({
-            "extension.toml":include_str!("../../../../../extensions/workflow-builder/extension.toml"),
-            "workflow.json":include_str!("../../../../../extensions/workflow-builder/workflow.json")
-        })).await;
-        store
-            .update(window, |store, cx| {
-                store.install_workflow("/builder".into(), cx)
-            })
-            .await?;
+        install_builder(window).await?;
         let fixture = window
             .update(|_, cx| Tokio::spawn_result(cx, Fixture::start()))
             .await?;
@@ -3308,7 +3286,34 @@ mod builder_canvas {
         assert!(state.launch().is_err());
         Ok(())
     }
-    fn native_fixture(
+    pub(super) async fn install_builder(window: &mut gpui::VisualTestContext) -> Result<()> {
+        let files = ::fs::FakeFs::new(window.executor());
+        let store = window.update(|_, cx| {
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            extension::init(cx);
+            gpui_tokio::init(cx);
+            extension_host::init(
+                extension::ExtensionHostProxy::global(cx),
+                files.clone(),
+                ::client::Client::new(http_client::FakeHttpClient::with_200_response()),
+                node_runtime::NodeRuntime::unavailable(),
+                cx,
+            );
+            ExtensionStore::global(cx)
+        });
+        files.insert_tree("/builder",serde_json::json!({
+            "extension.toml":include_str!("../../../../../extensions/workflow-builder/extension.toml"),
+            "workflow.json":include_str!("../../../../../extensions/workflow-builder/workflow.json")
+        })).await;
+        store
+            .update(window, |store, cx| {
+                store.install_workflow("/builder".into(), cx)
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub(super) fn native_fixture(
         cx: &mut gpui::TestAppContext,
     ) -> (
         tempfile::TempDir,

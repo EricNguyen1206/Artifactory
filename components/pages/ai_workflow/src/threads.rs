@@ -654,3 +654,335 @@ async fn comfy_recovery_video_launch_failure_blocks_approval() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod workflow_journeys {
+    use super::*;
+    use workflow_runtime::{
+        journeys::{Providers, server_files},
+        remote::coordinator_ownership::Fixture,
+    };
+
+    #[gpui::test]
+    async fn youtube(cx: &mut gpui::TestAppContext) {
+        exercise("youtube", cx).await.expect("YouTube");
+    }
+
+    #[gpui::test]
+    #[ignore = "requires Docker with pinned Floci and Bun images"]
+    async fn fullstack(cx: &mut gpui::TestAppContext) {
+        exercise("fullstack", cx).await.expect("Fullstack");
+    }
+
+    async fn wait_for_gate(
+        client: Coordinator,
+        run: Uuid,
+        expected: String,
+        server: Option<Arc<Fixture>>,
+    ) -> Result<Gate> {
+        tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let state = client.supervision(run).await?;
+                if let Some(gate) = state.waiting.into_iter().find(|gate| gate.node == expected) {
+                    return Ok(gate);
+                }
+                ensure!(
+                    client.status(run).await?.is_none(),
+                    "run ended before {expected}: {:?}",
+                    client.failure(run).await?
+                );
+                if let Some(worker) = &server {
+                    worker.poll(false).await?;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?
+    }
+
+    async fn exercise(domain: &'static str, cx: &mut gpui::TestAppContext) -> Result<()> {
+        cx.executor().allow_parking();
+        let (root, panel, view, window) = builder_canvas::native_fixture(cx);
+        builder_canvas::install_builder(window).await?;
+        let path = root.path().to_owned();
+        let (providers, server) = window
+            .update(|_, cx| {
+                Tokio::spawn_result(cx, async move {
+                    let server = Fixture::start().await?;
+                    let graph = &server.launch.revision;
+                    let scope = Scope {
+                        profile: graph.profile,
+                        workspace: graph.workspace.context("workspace")?,
+                    };
+                    Ok((Providers::start(&path, domain, scope).await?, server))
+                })
+            })
+            .await?;
+        let mut library = TemplateStore::bind(
+            root.path(),
+            &providers.project(),
+            if domain == "youtube" {
+                Profile::Personal
+            } else {
+                Profile::Company
+            },
+        )?;
+        library.profile = providers.scope.profile;
+        library.workspace = providers.scope.workspace;
+        let original = panel.update(window, |panel, cx| -> Result<_> {
+            panel.project_root = Some(providers.project());
+            let package = ExtensionStore::global(cx)
+                .read(cx)
+                .workflow_contribution()
+                .context("installed package")?;
+            let recipe = package
+                .configuration
+                .templates
+                .iter()
+                .find(|template| template.id == domain)
+                .context("template")?
+                .nodes
+                .clone();
+            let state = &mut panel.builder;
+            state.package = Some(package);
+            state.library = Some(library);
+            state.provider = (domain == "youtube").then_some(providers.provider);
+            state.document = None;
+            state.start(domain, &recipe)?;
+            providers.configure(state.document.as_mut().context("draft")?)?;
+            state.saved = state.document.clone();
+            cx.notify();
+            state.launch()
+        })?;
+        let launch =
+            |window: &mut gpui::VisualTestContext, client: Coordinator, repair: Option<Repair>| {
+                window.update(|window, cx| {
+                    panel.update(cx, |panel, cx| -> Result<_> {
+                        panel.launch_scoped(
+                            move |approved| async move {
+                                let run = approved.submit(&client).await?;
+                                Ok((client, run))
+                            },
+                            repair,
+                            window,
+                            cx,
+                        )?;
+                        panel.builder.run.task.take().context("launch")
+                    })
+                })
+            };
+        let server = Arc::new(server);
+        window.run_until_parked();
+        view.update_in(window, |view, window, cx| {
+            view.builder
+                .as_mut()
+                .context("canvas")?
+                .action(ActionKind::Threads, window, cx)
+        })?;
+        let decide = |window: &mut gpui::VisualTestContext, action| {
+            view.update_in(window, |view, window, cx| {
+                view.builder.as_mut().context("canvas")?.action(
+                    ActionKind::Thread(action),
+                    window,
+                    cx,
+                )
+            })
+        };
+        let mut previous: Option<Uuid> = None;
+        let branch = if domain == "youtube" {
+            "comfyui"
+        } else {
+            "backend"
+        };
+        let node = |kind: &str| {
+            original
+                .revision
+                .nodes
+                .iter()
+                .find(|node| node.node_type == kind)
+                .context("stage")
+        };
+        enum Scenario {
+            Local,
+            Repair,
+            ServerFiles,
+        }
+        for placement in [Scenario::Local, Scenario::Repair, Scenario::ServerFiles] {
+            let remote = matches!(placement, Scenario::ServerFiles);
+            let repairing = matches!(placement, Scenario::Repair);
+            let client = if remote {
+                server.client.clone()
+            } else {
+                providers.client.clone()
+            };
+            let task = if remote {
+                panel.update(window, |panel, _| -> Result<()> {
+                    let state = &mut panel.builder;
+                    let graph = state.document.as_mut().context("document")?;
+                    graph.coordinator = server.launch.owner.clone();
+                    for node in &mut graph.nodes {
+                        node.worker = server
+                            .launch
+                            .revision
+                            .nodes
+                            .first()
+                            .context("worker")?
+                            .worker;
+                    }
+                    state.saved = Some(graph.clone());
+                    Ok(())
+                })?;
+                launch(window, client.clone(), None)?.await;
+                panel.read_with(window, |panel, _| -> Result<()> {
+                    let controls = &panel.builder.run;
+                    ensure!(
+                        controls.active.is_none()
+                            && controls.message.contains("Server supports file"),
+                        "{}",
+                        controls.message
+                    );
+                    Ok(())
+                })?;
+                let files = server_files(&server, original.clone())?;
+                panel.update(window, |panel, _| -> Result<()> {
+                    panel.project_root = Some(
+                        files
+                            .revision
+                            .cwd
+                            .as_deref()
+                            .context("remote files")?
+                            .into(),
+                    );
+                    panel.builder.document = Some(files.revision.clone());
+                    panel.builder.saved = panel.builder.document.clone();
+                    Ok(())
+                })?;
+                let task = launch(window, client.clone(), None)?;
+                window
+                    .condition(&panel, |panel, _| {
+                        panel.builder.run.message == "Review file transfer"
+                            || panel.builder.run.active.is_none()
+                    })
+                    .await;
+                window.simulate_prompt_answer("Transfer and run");
+                task
+            } else {
+                let repair = if repairing {
+                    Some(Repair {
+                        parent: previous.context("parent")?,
+                        node: Uuid::parse_str(&node(branch)?.id)?,
+                    })
+                } else {
+                    None
+                };
+                let task = launch(window, providers.client.clone(), repair)?;
+                if repairing {
+                    let (_, summary) = window.pending_prompt().context("repair confirmation")?;
+                    let selected = node(branch)?;
+                    ensure!(
+                        summary.contains(&format!("• {} · {}", selected.label, selected.id)),
+                        "missing selected branch"
+                    );
+                }
+                window.simulate_prompt_answer("Grant and run");
+                task
+            };
+            window
+                .condition(&panel, |panel, _| {
+                    panel
+                        .builder
+                        .run
+                        .threads
+                        .connection
+                        .as_ref()
+                        .is_some_and(|(_, run, scope)| {
+                            *scope == providers.scope && Some(*run) != previous
+                        })
+                        && panel.builder.run.threads.document == Some(original.revision.id)
+                        && !panel.builder.run.threads.terminal
+                        || panel.builder.run.active.is_none()
+                })
+                .await;
+            let (run, approved) = panel.read_with(window, |panel, _| -> Result<_> {
+                let controls = &panel.builder.run;
+                let approved = controls
+                    .active
+                    .as_ref()
+                    .with_context(|| controls.message.clone())?
+                    .0
+                    .clone();
+                Ok((
+                    controls.threads.connection.as_ref().context("run")?.1,
+                    approved,
+                ))
+            })?;
+            previous = Some(run);
+            for stage in if domain == "youtube" && !repairing {
+                &["harness_step", "publish"][..]
+            } else if domain == "youtube" {
+                &["publish"][..]
+            } else {
+                &["aws-deploy"][..]
+            } {
+                let expected = node(stage)?.id.clone();
+                let gate = window
+                    .update(|_, cx| {
+                        Tokio::spawn_result(
+                            cx,
+                            wait_for_gate(
+                                client.clone(),
+                                run,
+                                expected,
+                                remote.then(|| server.clone()),
+                            ),
+                        )
+                    })
+                    .await?;
+                panel.update(window, |panel, cx| {
+                    panel.builder.selected = Some(gate.node.clone());
+                    panel.observe_run(client.clone(), run, &approved.launch, cx)
+                });
+                window
+                    .condition(&panel, |panel, _| {
+                        panel.builder.run.threads.waiting() == std::slice::from_ref(&gate)
+                    })
+                    .await;
+                window.run_until_parked();
+                assert!(
+                    window.debug_bounds("workflow-threads").is_some(),
+                    "{domain} {stage} remote={remote}"
+                );
+                if *stage == "harness_step" {
+                    decide(window, Action::Approve(gate.intent.attempt))?;
+                } else {
+                    assert_eq!(gate.preview.is_some(), !remote && domain == "youtube");
+                    decide(window, Action::Reject(gate.intent.attempt))?;
+                }
+            }
+            task.await;
+            let result = panel.read_with(window, |panel, _| panel.builder.run.message.clone());
+            ensure!(result.starts_with("Rejected"), "{result}");
+            if repairing {
+                let activity = window
+                    .update(|_, cx| {
+                        Tokio::spawn_result(cx, async move { client.activity(run).await })
+                    })
+                    .await?;
+                let steps = activity
+                    .iter()
+                    .map(|(_, node, _)| node.as_str())
+                    .collect::<Vec<_>>();
+                let join = if domain == "youtube" {
+                    "render"
+                } else {
+                    "dev-tests"
+                };
+                assert_eq!(steps, [node(branch)?.id.as_str(), node(join)?.id.as_str()]);
+            }
+        }
+        if domain == "youtube" {
+            assert!(providers.media_calls()?.1.is_empty());
+        }
+        Ok(())
+    }
+}

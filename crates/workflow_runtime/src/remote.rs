@@ -1462,6 +1462,21 @@ pub mod coordinator_ownership {
     }
 
     impl Fixture {
+        pub async fn restart(&mut self) -> Result<()> {
+            self.server.abort();
+            ensure!(
+                (&mut self.server)
+                    .await
+                    .is_err_and(|error| error.is_cancelled()),
+                "Unexpected server exit"
+            );
+            let server = Server::open(&self._temporary.path().join("server")).await?;
+            let listener = TcpListener::bind(&server.policy.address).await?;
+            self.server = tokio::spawn(server.listen(listener));
+            self.client = Coordinator::remote(self._temporary.path(), &self.launch)?;
+            Ok(())
+        }
+
         pub fn stale_client(&self) -> Result<Coordinator> {
             let mut client = self.client.clone();
             client.remote.as_mut().context("remote")?.certificate =
