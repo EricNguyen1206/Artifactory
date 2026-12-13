@@ -197,11 +197,13 @@ Evidence — 57c556f4 and f3230d82. Four viewport tests passed. Native GPUI rend
 
 **Interfaces:** Consume CoordinatorRef, Launch, Worker and Store. Add `select_worker(job: &Job, candidates: &[WorkerOffer]) -> Result<Option<Uuid>>` and async `preflight(launch: &Launch) -> Result<TransferPreview>`.
 
-- [ ] Add failing `coordinator_ownership` assertions → `runs_after_lost_ack == 1; fallback_launch_count == 0; offline_remote_progresses; laptop_only_waits; denied_snapshot_bytes == 0`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime coordinator_ownership`. Confirm failure on the missing behavior.
-- [ ] Use the same binary in local, server and outbound worker roles. Authenticate with mutually verified TLS, enroll per profile and advertise tools, CPU, RAM, GPU and storage. Reserve capacity before issuing a lease. Present exact snapshot files before authorized transfer. Pin owner and key across reconnect. Use two independent stores and disconnect one client during a server run. Test stale credentials, quota exhaustion and unapproved placement.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime coordinator_ownership`. Require PASS.
-- [ ] Commit `Place jobs on local and always-on coordinators`.
+- [x] Add failing `coordinator_ownership` assertions → `runs_after_lost_ack == 1; fallback_launch_count == 0; offline_remote_progresses; laptop_only_waits; denied_snapshot_bytes == 0`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime coordinator_ownership`. Confirm failure on the missing behavior.
+- [x] Use the same binary in local, server and outbound worker roles. Authenticate with mutually verified TLS, enroll per profile and advertise tools, CPU, RAM, GPU and storage. Reserve capacity before issuing a lease. Present exact snapshot files before authorized transfer. Pin owner and key across reconnect. Use two independent stores and disconnect one client during a server run. Test stale credentials, quota exhaustion and unapproved placement.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime coordinator_ownership`. Require PASS.
+- [x] Commit `Place jobs on local and always-on coordinators`.
+
+Evidence — 190b0b0c and 1eca8d3a. 125 tests passed including Docker and 11 focused ownership cases. Separate mTLS loopback smoke ran real server and worker binaries after client disconnect. Verified lost acknowledgement, changed saved owner, post-commit denial, capacity and queue progress. Use matching binaries and manually provisioned enrollment. Remote scope covers context files, conditions and isolated Bun. No live server, GPU, Linux or entire app restart validation.
 
 ### Task 13. Supervise approvals and focused repairs
 
@@ -209,11 +211,13 @@ Evidence — 57c556f4 and f3230d82. Four viewport tests passed. Native GPUI rend
 
 **Interfaces:** Consume ExecutionPlan and RunEvent. Add `authorize(grant: &Approval, request: &WriteIntent) -> Result<()>` and `repair_scope(plan: &ExecutionPlan, changed: &[Uuid]) -> Result<Vec<Uuid>>`.
 
-- [ ] Add failing `approval_revision` assertions → `changed_target_denied; changed_digest_requires_tests; revoked_approval_denied; unaffected_artifacts_reused; old_revision_unchanged`.
-- [ ] Run `rtk cargo test --locked -p workflow_core approval_revision`. Confirm failure on the missing behavior.
-- [ ] Define Approval and WriteIntent in C/scheduler.rs. Bind approval to profile, revision, attempt, target and digest. Persist decisions and prevent double consumption. Fork at a checkpoint, preview transitive invalidation and require confirmation. Implement Threads, per-node conversation, manual start, pause, rejection, cancellation and previews for media, logs and diffs. Test a repair suggestion without auto-applying it. Add ai_workflow GPUI test threads_repair for reconnect, waiting and retry.
-- [ ] Repeat `rtk cargo test --locked -p workflow_core approval_revision`. Require PASS and run `rtk cargo test --locked -p ai_workflow threads_repair`.
-- [ ] Commit `Supervise approvals and focused repairs`.
+- [x] Add failing `approval_revision` assertions → `changed_target_denied; changed_digest_requires_tests; revoked_approval_denied; unaffected_artifacts_reused; old_revision_unchanged`.
+- [x] Run `rtk cargo test --locked -p workflow_core approval_revision`. Confirm failure on the missing behavior.
+- [x] Define Approval and WriteIntent in C/scheduler.rs. Bind approval to profile, revision, attempt, target and digest. Persist decisions and prevent double consumption. Fork at a checkpoint, preview transitive invalidation and require confirmation. Implement Threads, per-node conversation, manual start, pause, rejection, cancellation and previews for media, logs and diffs. Test a repair suggestion without auto-applying it. Add ai_workflow GPUI test threads_repair for reconnect, waiting and retry.
+- [x] Repeat `rtk cargo test --locked -p workflow_core approval_revision`. Require PASS and run `rtk cargo test --locked -p ai_workflow threads_repair`.
+- [x] Commit `Supervise approvals and focused repairs`.
+
+Evidence — bf75f0c8, ebd11a8f, 94f590a8. 285 passed after first fixes including agent chat. 132 passed after scheduler regression fix including both Threads tests, Docker, lease expiry and forked repair. Confirmed canceled prerequisites block repair and unrelated branches remain excluded. Earlier Bun timeout fixture intermittently failed. Session history, terminal local repair checkpoints and text/image previews only. Previous forks stored as skipped cannot reconstruct exclusion.
 
 ### Task 14. Bound external integrations
 
@@ -221,11 +225,13 @@ Evidence — 57c556f4 and f3230d82. Four viewport tests passed. Native GPUI rend
 
 **Interfaces:** Consume Job and ArtifactRef. Define async `invoke_adapter(job: Job, cancel: CancellationToken) -> Result<Vec<ArtifactRef>>`.
 
-- [ ] Add failing `adapter_contract` assertions → `n8n_unavailable_native_ok; webhook_timeout_visible; bad_auth_redacted; undeclared_tool_denied; oversized_response_rejected`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime adapter_contract`. Confirm failure on the missing behavior.
-- [ ] Register typed HTTP, n8n webhook, MCP, CLI, Python, URL and S3 adapters. Reuse credential references, scoped execution, cancellation and output limits. Resolve bucket, document, task, thread, prior result and iteration bindings with provenance. Verify against loopback doubles, including redirects outside scope.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime adapter_contract`. Require PASS.
-- [ ] Commit `Bound external integrations`.
+- [x] Add failing `adapter_contract` assertions → `n8n_unavailable_native_ok; webhook_timeout_visible; bad_auth_redacted; undeclared_tool_denied; oversized_response_rejected`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime adapter_contract`. Confirm failure on the missing behavior.
+- [x] Register typed HTTP, n8n webhook, MCP, CLI, Python, URL and S3 adapters. Reuse credential references, scoped execution, cancellation and output limits. Resolve bucket, document, task, thread, prior result and iteration bindings with provenance. Verify against loopback doubles, including redirects outside scope.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime adapter_contract`. Require PASS.
+- [x] Commit `Bound external integrations`.
+
+Evidence — cef3eb7a, 069a53d1, 9b7850ae. 150 passed with Docker after lifecycle and signed URL fixes. 63 runtime and helper cases passed after escaped MCP echoes fix including 16 adapter cases. Local doubles only. macOS Keychain references, presigned GET, trusted tools. Older placeholder bucket nodes require re-adding.
 
 ### Task 15. Produce a reviewable ComfyUI video
 
