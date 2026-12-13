@@ -169,11 +169,13 @@ Evidence — 59 core/runtime tests with two real Docker smoke tests passed. Bun 
 
 **Interfaces:** Consume try_connect, TemplateStore::instantiate and Coordinator::submit. Add `WorkflowView::apply_edit(&mut self, edit: GraphEdit, cx: &mut Context<Self>) -> Result<()>` and Viewport::screen_to_world(&self, point: Point<Pixels>) -> Point<Pixels>.
 
-- [ ] Add failing `builder_canvas` assertions → `failed_rewire_keeps_original; undo_delete_restores_ports; keyboard_and_drag_create_equal_graphs; reopening_preserves_positions; launch_uses_one_revision`.
-- [ ] Run `rtk cargo test --locked -p ai_workflow builder_canvas`. Confirm failure on the missing behavior.
-- [ ] Implement V9 shapes, typed handles, curved arrows, labeled branches, wire toolbar, selection and focus. Support Escape, keyboard movement, undo and accessible worker settings. Connect Run and Stop to the daemon client. Verify install → create → save → reopen → run agent and Bun → disable → reopen fallback using a disposable profile.
-- [ ] Repeat `rtk cargo test --locked -p ai_workflow builder_canvas`. Require PASS.
-- [ ] Commit `Edit the approved graph on the native canvas`.
+- [x] Add failing `builder_canvas` assertions → `failed_rewire_keeps_original; undo_delete_restores_ports; keyboard_and_drag_create_equal_graphs; reopening_preserves_positions; launch_uses_one_revision`.
+- [x] Run `rtk cargo test --locked -p ai_workflow builder_canvas`. Confirm failure on the missing behavior.
+- [x] Implement V9 shapes, typed handles, curved arrows, labeled branches, wire toolbar, selection and focus. Support Escape, keyboard movement, undo and accessible worker settings. Connect Run and Stop to the daemon client. Verify install → create → save → reopen → run agent and Bun → disable → reopen fallback using a disposable profile.
+- [x] Repeat `rtk cargo test --locked -p ai_workflow builder_canvas`. Require PASS.
+- [x] Commit `Edit the approved graph on the native canvas`.
+
+Evidence — e67f70d5 and 982904fe. Native macOS dev launch confirmed Single agent and Node Palette. GPUI simulated port drag, keyboard, undo, toolbar, compatible conversions and position after drop. Real extension host install, save, reopen, daemon IPC, disposable Claude service, real Docker Bun, disable and read-only reopen. 110 tests passed with Docker enabled on rerun after one Bun timeout fixture error. No live provider or Keychain access. Manual installer picker opened and canceled, app preview used a seeded profile.
 
 ### Task 11. Navigate and monitor large graphs
 
@@ -181,11 +183,13 @@ Evidence — 59 core/runtime tests with two real Docker smoke tests passed. Bun 
 
 **Interfaces:** Consume Viewport and RunEvent. Add Minimap::visible_rect(&self, viewport: &Viewport) -> Bounds<Pixels> and WorkflowView::apply_events(&mut self, events: &[RunEvent], cx: &mut Context<Self>).
 
-- [ ] Add failing `viewport_roundtrip` assertions → `world_error_px < 1.0; active_markers_match_after_pan; idle_animation_count == 0; reduced_motion_has_static_status`.
-- [ ] Run `rtk cargo test --locked -p ai_workflow viewport_roundtrip`. Confirm failure on the missing behavior.
-- [ ] Share transforms for fit, zoom, pan, click, drag, arrows and minimap resize. Freeze bounds during minimap drag. Batch ordered deltas, cull offscreen nodes and animate only active paths in transfer direction. Test empty bounds, resize and two-way edges. Compare Fullstack, YouTube and 60-node samples to V9.
-- [ ] Repeat `rtk cargo test --locked -p ai_workflow viewport_roundtrip`. Require PASS.
-- [ ] Commit `Navigate and monitor large graphs`.
+- [x] Add failing `viewport_roundtrip` assertions → `world_error_px < 1.0; active_markers_match_after_pan; idle_animation_count == 0; reduced_motion_has_static_status`.
+- [x] Run `rtk cargo test --locked -p ai_workflow viewport_roundtrip`. Confirm failure on the missing behavior.
+- [x] Share transforms for fit, zoom, pan, click, drag, arrows and minimap resize. Freeze bounds during minimap drag. Batch ordered deltas, cull offscreen nodes and animate only active paths in transfer direction. Test empty bounds, resize and two-way edges. Compare Fullstack, YouTube and 60-node samples to V9.
+- [x] Repeat `rtk cargo test --locked -p ai_workflow viewport_roundtrip`. Require PASS.
+- [x] Commit `Navigate and monitor large graphs`.
+
+Evidence — 57c556f4 and f3230d82. Four viewport tests passed. Native GPUI rendered 10, 10 and 60 markers matching V9 samples. Checked drag, resize, culling, static reduced motion, bounded-loop exit, lost response recovery and Docker Bun. 114 tests passed including opt-in integrations. Full application dev build at 57c556f4 passed. Profiling remains in task 18. Known zoom floor after Fit below 8% pending review.
 
 ### Task 12. Place jobs on local and always-on coordinators
 
