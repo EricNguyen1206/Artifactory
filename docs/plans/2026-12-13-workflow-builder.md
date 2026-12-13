@@ -43,11 +43,13 @@ At each commit stage only the task files and necessary module, dependency and lo
 
 **Interfaces:** Consume load_workflows and save_workflow. Add `read_document(bytes: &[u8]) -> Result<Document>` with Legacy, V2 and Unsupported variants. Add `upgrade(path: &Path, profile: Uuid) -> Result<GraphV2>`.
 
-- [ ] Add failing `workflow_versions` assertions → `save(rename(v1)).uuid == original.uuid; restored_bytes == original_bytes; save(future).is_err(); count(list_mixed()) == 3`.
-- [ ] Run `rtk cargo test --locked -p ai_workflow workflow_versions`. Confirm failure on the missing behavior.
-- [ ] Move reusable graph records out of GPUI with re-exports. Define CoordinatorRef as Local or Server with a profile-scoped server UUID. Give GraphV2 version 2, UUID, profile, workspace and coordinator references, revision, typed nodes, bindings, ports and edges. Keep legacy decoding separate. Preview upgrades, back up and atomically replace only on confirmation. Simulate write failure. Show V2 read-only in fallback and never overwrite unknown versions.
-- [ ] Repeat `rtk cargo test --locked -p ai_workflow workflow_versions`. Require PASS.
-- [ ] Commit `Protect legacy graphs and introduce V2`.
+- [x] Add failing `workflow_versions` assertions → `save(rename(v1)).uuid == original.uuid; restored_bytes == original_bytes; save(future).is_err(); count(list_mixed()) == 3`.
+- [x] Run `rtk cargo test --locked -p ai_workflow workflow_versions`. Confirm failure on the missing behavior.
+- [x] Move reusable graph records out of GPUI with re-exports. Define CoordinatorRef as Local or Server with a profile-scoped server UUID. Give GraphV2 version 2, UUID, profile, workspace and coordinator references, revision, typed nodes, bindings, ports and edges. Keep legacy decoding separate. Preview upgrades, back up and atomically replace only on confirmation. Simulate write failure. Show V2 read-only in fallback and never overwrite unknown versions.
+- [x] Repeat `rtk cargo test --locked -p ai_workflow workflow_versions`. Require PASS.
+- [x] Commit `Protect legacy graphs and introduce V2`.
+
+Evidence — 10 focused and 17 package tests passed on macOS. Two rounds reviewed. Native notification and Windows checks pending.
 
 ### Task 2. Validate typed workflow connections
 
@@ -55,11 +57,13 @@ At each commit stage only the task files and necessary module, dependency and lo
 
 **Interfaces:** Consume GraphV2. Add `validate(graph: &GraphV2, catalog: &Catalog) -> Result<ExecutionPlan>` and `try_connect(graph: &mut GraphV2, edge: Edge, catalog: &Catalog) -> Result<()>`.
 
-- [ ] Add failing `validate_connections` assertions → `valid(flow, data, asynchronous, bidi); reject(duplicate, incompatible, free_cycle, missing_input, ambiguous_initiator); original == after_failed_edit`.
-- [ ] Run `rtk cargo test --locked -p workflow_core validate_connections`. Confirm failure on the missing behavior.
-- [ ] Resolve versioned node schemas and required inputs. Distinguish static context from producer dependencies. Compile bounded Bidi as one exchange. Allow cycles only through explicit loop gates. Validate a candidate before replacing the graph. Report node, port and corrective action.
-- [ ] Repeat `rtk cargo test --locked -p workflow_core validate_connections`. Require PASS.
-- [ ] Commit `Validate typed workflow connections`.
+- [x] Add failing `validate_connections` assertions → `valid(flow, data, asynchronous, bidi); reject(duplicate, incompatible, free_cycle, missing_input, ambiguous_initiator); original == after_failed_edit`.
+- [x] Run `rtk cargo test --locked -p workflow_core validate_connections`. Confirm failure on the missing behavior.
+- [x] Resolve versioned node schemas and required inputs. Distinguish static context from producer dependencies. Compile bounded Bidi as one exchange. Allow cycles only through explicit loop gates. Validate a candidate before replacing the graph. Report node, port and corrective action.
+- [x] Repeat `rtk cargo test --locked -p workflow_core validate_connections`. Require PASS.
+- [x] Commit `Validate typed workflow connections`.
+
+Evidence — 5 core and 17 ai_workflow tests passed. Reviewed, mirrored exchange ambiguity tracked.
 
 ### Task 3. Schedule parallel work deterministically
 
@@ -67,11 +71,13 @@ At each commit stage only the task files and necessary module, dependency and lo
 
 **Interfaces:** Consume ExecutionPlan. Add `Scheduler::advance(&mut self, event: RunEvent, capacity: usize) -> Result<Vec<Command>>`. Commands include Dispatch, AwaitApproval, Cancel and Finish.
 
-- [ ] Add failing `schedule_branches` assertions → `dispatches_at_capacity(2) == 2; joins_after_taken_inputs == 1; true_counts([0, 3]) == [0, 3]; async_failure_fails_parent; bidi_stops_at_cap`.
-- [ ] Run `rtk cargo test --locked -p workflow_core schedule_branches`. Confirm failure on the missing behavior.
-- [ ] Define RunEvent and Command in C/scheduler.rs. Use ready counts per node and nested iteration. Skip untaken branches, block missing data, track async children and bound exchanges by turns and timeout. Cover manual start, pause, rejection, nested loop reset and true-limit exit. Retain run_workflow for v1.
-- [ ] Repeat `rtk cargo test --locked -p workflow_core schedule_branches`. Require PASS.
-- [ ] Commit `Schedule parallel work deterministically`.
+- [x] Add failing `schedule_branches` assertions → `dispatches_at_capacity(2) == 2; joins_after_taken_inputs == 1; true_counts([0, 3]) == [0, 3]; async_failure_fails_parent; bidi_stops_at_cap`.
+- [x] Run `rtk cargo test --locked -p workflow_core schedule_branches`. Confirm failure on the missing behavior.
+- [x] Define RunEvent and Command in C/scheduler.rs. Use ready counts per node and nested iteration. Skip untaken branches, block missing data, track async children and bound exchanges by turns and timeout. Cover manual start, pause, rejection, nested loop reset and true-limit exit. Retain run_workflow for v1.
+- [x] Repeat `rtk cargo test --locked -p workflow_core schedule_branches`. Require PASS.
+- [x] Commit `Schedule parallel work deterministically`.
+
+Evidence — 14 scheduler, 19 core total and 17 legacy passed. Two fix reviews.
 
 ### Task 4. Persist attempts and reconcile recovery
 
@@ -79,11 +85,13 @@ At each commit stage only the task files and necessary module, dependency and lo
 
 **Interfaces:** Consume RunEvent and Command. Add `Store::apply(&self, run: Uuid, expected_sequence: u64, event: RunEvent) -> Result<Vec<Command>>` and `Store::recover(&self) -> Result<Vec<Uuid>>`, both async.
 
-- [ ] Add failing `recover_attempts` assertions → `replay_after(2) == [3, 4]; accepted_late_completions == 0; replayed_writes == 0; recovered_ready_tasks == 1`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime recover_attempts`. Confirm failure on the missing behavior.
-- [ ] Enable SQLx SQLite in the runtime. Transactionally store snapshots, ordered events, iteration, lease, attempt and pending dispatch. Fence stale attempts. Reopen after simulated crashes before and after dispatch. Bound idempotent retries and mark ambiguous writes for reconciliation.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime recover_attempts`. Require PASS.
-- [ ] Commit `Persist attempts and reconcile recovery`.
+- [x] Add failing `recover_attempts` assertions → `replay_after(2) == [3, 4]; accepted_late_completions == 0; replayed_writes == 0; recovered_ready_tasks == 1`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime recover_attempts`. Confirm failure on the missing behavior.
+- [x] Enable SQLx SQLite in the runtime. Transactionally store snapshots, ordered events, iteration, lease, attempt and pending dispatch. Fence stale attempts. Reopen after simulated crashes before and after dispatch. Bound idempotent retries and mark ambiguous writes for reconciliation.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime recover_attempts`. Require PASS.
+- [x] Commit `Persist attempts and reconcile recovery`.
+
+Evidence — 6 runtime and 19 core passed. Scope grants and secret filtering belong to the coordinator and worker.
 
 ### Task 5. Launch and reconnect to the local daemon
 
@@ -91,11 +99,13 @@ At each commit stage only the task files and necessary module, dependency and lo
 
 **Interfaces:** Consume Store and CoordinatorRef. Define Launch with key, revision, owner and package digest. Add async `Coordinator::submit(&self, request: Launch) -> Result<Uuid>` and `events(&self, run: Uuid, after: u64) -> Result<Vec<RunEvent>>`.
 
-- [ ] Add failing `local_reconnect` assertions → `launch_twice_with_same_key_returns_one_run; conflicting_digest_is_rejected; events_after_reconnect_are_ordered; unauthenticated_clients_denied`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime local_reconnect`. Confirm failure on the missing behavior.
-- [ ] Use versioned, length-limited messages on a user-only authenticated Unix socket. Package the signed helper alongside Wu and resolve it relative to the bundle. Start a single daemon outside window lifetime. Verify the packaged binary reports the expected protocol version and surface missing or incompatible helpers in Wu. Persist the launch key before submission. Reconnect with backoff and replay after the last applied event. Test closing the client, suspending dispatch and restarting the process.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime local_reconnect`. Require PASS.
-- [ ] Commit `Launch and reconnect to the local daemon`.
+- [x] Add failing `local_reconnect` assertions → `launch_twice_with_same_key_returns_one_run; conflicting_digest_is_rejected; events_after_reconnect_are_ordered; unauthenticated_clients_denied`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime local_reconnect`. Confirm failure on the missing behavior.
+- [x] Use versioned, length-limited messages on a user-only authenticated Unix socket. Package the signed helper alongside Wu and resolve it relative to the bundle. Start a single daemon outside window lifetime. Verify the packaged binary reports the expected protocol version and surface missing or incompatible helpers in Wu. Persist the launch key before submission. Reconnect with backoff and replay after the last applied event. Test closing the client, suspending dispatch and restarting the process.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime local_reconnect`. Require PASS.
+- [x] Commit `Launch and reconnect to the local daemon`.
+
+Evidence — 56 tests passed including 12 IPC and helper tests. Ad hoc macOS helper verified. Full packaging and Linux pending.
 
 ### Task 6. Run authorized native steps
 
