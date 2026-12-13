@@ -166,6 +166,7 @@ impl ApprovedRun {
         let run = client.submit(self.launch.clone()).await?;
         let mut failure = None;
         let mut cursor = 0;
+        let mut forced_exit = None;
         let mut diffs = Vec::new();
         while client.status(run).await?.is_none() {
             if cancel.is_cancelled() {
@@ -179,7 +180,7 @@ impl ApprovedRun {
                 }
                 bail!("No ready step. Verify the last attempt before retrying")
             };
-            let events = client.events(run, cursor).await?;
+            let events = monitor_events(client.events(run, cursor).await?, forced_exit.take());
             cursor += events.len() as u64;
             collect_diffs(&events, &mut diffs);
             progress(RunDelta {
@@ -188,6 +189,13 @@ impl ApprovedRun {
             });
             let result = async {
                 let grant = self.grant(run, client.local_worker_id(), &attempt.node)?;
+                if grant.node.node_type == "condition_loop" {
+                    let limit =
+                        serde_json::from_value(grant.node.configuration["max_iterations"].clone())?;
+                    if attempt.iteration_limit_reached(limit) {
+                        forced_exit = Some(attempt.id);
+                    }
+                }
                 client
                     .dispatch_trusted(
                         &grant,
@@ -208,7 +216,7 @@ impl ApprovedRun {
             }
         }
         let status = client.status(run).await?.context("Run has not stopped")?;
-        let events = client.events(run, cursor).await?;
+        let events = monitor_events(client.events(run, cursor).await?, forced_exit.take());
         collect_diffs(&events, &mut diffs);
         progress(RunDelta {
             events,
@@ -221,6 +229,22 @@ impl ApprovedRun {
             failure,
         })
     }
+}
+
+// The journal retains the worker response. Only the monitor needs the scheduler's effective branch.
+fn monitor_events(mut events: Vec<RunEvent>, forced_exit: Option<Uuid>) -> Vec<RunEvent> {
+    if let Some(gate) = forced_exit {
+        for event in &mut events {
+            if let RunEvent::Succeeded {
+                attempt, condition, ..
+            } = event
+                && *attempt == gate
+            {
+                *condition = Some(false);
+            }
+        }
+    }
+    events
 }
 
 fn collect_diffs(events: &[RunEvent], diffs: &mut Vec<Uuid>) {

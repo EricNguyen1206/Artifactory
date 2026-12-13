@@ -215,6 +215,7 @@ struct Monitor {
     key: Uuid,
     document: GraphV2,
     sequence: usize,
+    checkpoint_events: usize,
     // Keep a checkpoint before the latest batch so a reopened tab can catch up without replaying the run.
     previous: Activity,
     latest: client::RunDelta,
@@ -223,7 +224,16 @@ struct Monitor {
 
 #[cfg(unix)]
 impl Monitor {
+    fn finish(&mut self, status: workflow_core::RunStatus) {
+        self.finished = Some(if status == workflow_core::RunStatus::Succeeded {
+            Status::Skipped
+        } else {
+            Status::Canceled
+        });
+    }
+
     fn advance(&mut self, delta: client::RunDelta) {
+        self.checkpoint_events += self.latest.events.len();
         self.previous.apply(&self.latest.events);
         if let Some((id, node)) = self.latest.dispatch.take() {
             self.previous.dispatch(id, node);
@@ -331,6 +341,7 @@ impl WorkflowPanel {
                         document,
                         previous,
                         sequence: 0,
+                        checkpoint_events: 0,
                         latest: Default::default(),
                         finished: None,
                     });
@@ -418,15 +429,11 @@ impl WorkflowPanel {
                     .as_mut()
                     .filter(|monitor| monitor.key == key)
                 {
-                    monitor.finished = Some(match &result {
-                        Ok(Some(report))
-                            if report.status == workflow_core::RunStatus::Succeeded =>
-                        {
-                            Status::Skipped
-                        }
-                        Err(_) => Status::Waiting,
-                        _ => Status::Canceled,
-                    });
+                    match &result {
+                        Ok(Some(report)) => monitor.finish(report.status),
+                        Err(_) => monitor.finished = Some(Status::Waiting),
+                        Ok(None) => monitor.finished = Some(Status::Canceled),
+                    }
                 }
                 controls.message = match result {
                     Ok(Some(report)) => {
@@ -462,6 +469,17 @@ impl WorkflowPanel {
     }
 
     fn stop_builder(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        self.stop_builder_with(client::connect_local, cx)
+    }
+
+    fn stop_builder_with<F>(
+        &mut self,
+        connect: impl FnOnce(Uuid) -> F + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = Result<client::Coordinator>> + Send + 'static,
+    {
         let controls = &mut self.builder.run;
         let (approved, cancel) = controls.active.clone().context("No active run")?;
         cancel.cancel();
@@ -470,8 +488,12 @@ impl WorkflowPanel {
             let store = ExtensionStore::try_global(cx).context("Extension host unavailable")?;
             let key = approved.launch.key;
             let task = gpui_tokio::Tokio::spawn_result(cx, async move {
-                let client = client::connect_local(approved.scope.profile).await?;
-                approved.execute(client, cancel, |_| {}).await
+                let client = connect(approved.scope.profile).await?;
+                let mut replay = Vec::new();
+                let report = approved
+                    .execute(client, cancel, |delta| replay.extend(delta.events))
+                    .await?;
+                Ok((report, replay))
             });
             controls.task = Some(cx.spawn(async move |this, cx| {
                 let result = task.await;
@@ -493,11 +515,21 @@ impl WorkflowPanel {
                     }
                     controls.task = None;
                     controls.message = match result {
-                        Ok(report) => {
+                        Ok((report, replay)) => {
                             controls.active = None;
                             controls.diffs = report.diffs;
-                            if let Some(monitor) = controls.monitor.as_mut() {
-                                monitor.finished = Some(Status::Canceled);
+                            if let Some(monitor) = controls
+                                .monitor
+                                .as_mut()
+                                .filter(|monitor| monitor.key == key)
+                            {
+                                let received =
+                                    monitor.checkpoint_events + monitor.latest.events.len();
+                                monitor.advance(client::RunDelta {
+                                    events: replay.into_iter().skip(received).collect(),
+                                    dispatch: None,
+                                });
+                                monitor.finish(report.status);
                             }
                             format!("{:?} · {}", report.status, report.run)
                         }
@@ -2768,6 +2800,7 @@ mod builder_canvas {
                 document,
                 previous: Activity::default(),
                 sequence: 0,
+                checkpoint_events: 0,
                 latest: Default::default(),
                 finished: None,
             };
@@ -3354,6 +3387,37 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
                 assert_eq!(canvas.activity.status(&node.id), Some(Status::Completed));
             }
         });
+        // Model the last reply being lost after the daemon committed it.
+        let recovery = panel.update(window, |panel, cx| -> Result<_> {
+            let controls = &mut panel.builder.run;
+            let monitor = controls.monitor.as_mut().context("monitor")?;
+            assert!(matches!(
+                monitor.latest.events.last(),
+                Some(RunEvent::Succeeded { .. })
+            ));
+            monitor.latest.events.clear();
+            monitor.finished = Some(Status::Waiting);
+            controls.active = Some((
+                ApprovedRun::new(launch.clone(), project.clone(), Some(provider))?,
+                CancellationToken::new(),
+            ));
+            let client = client.clone();
+            panel.stop_builder_with(move |_| async move { Ok(client) }, cx)?;
+            panel.builder.run.task.take().context("recovery")
+        })?;
+        recovery.await;
+        window.run_until_parked();
+        view.read_with(window, |view, _| {
+            let canvas = view.builder.as_ref().expect("canvas");
+            for node in &launch.revision.nodes {
+                assert_eq!(
+                    canvas.activity.status(&node.id),
+                    Some(Status::Completed),
+                    "recovered {}",
+                    node.label
+                );
+            }
+        });
         let launch_key = launch.key;
         let diff = panel.read_with(window, |panel, _| -> Result<_> {
             let controls = &panel.builder.run;
@@ -3421,6 +3485,111 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
             assert!(panel.builder.edit(panel.builder.nudge(16., 0.)?).is_err());
             Ok(())
         })
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn viewport_roundtrip_loop_limit() -> Result<()> {
+        use workflow_core::{ConditionOperator, NodeKind, WorkflowEdge, WorkflowNode};
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("input.txt"), "hello")?;
+        let mut state = fixture(root.path())?;
+        state.saved = state.document.clone();
+        let mut launch = state.launch()?;
+        let mut graph = WorkflowGraph {
+            id: Uuid::new_v4(),
+            name: "Loop".into(),
+            description: String::new(),
+            cwd: None,
+            nodes: ["body", "gate", "exit"]
+                .into_iter()
+                .map(|id| WorkflowNode {
+                    id: id.into(),
+                    label: id.into(),
+                    x: 0.,
+                    y: 0.,
+                    kind: if id == "gate" {
+                        NodeKind::ConditionLoop {
+                            operator: ConditionOperator::Always,
+                            pattern: String::new(),
+                            max_iterations: 1,
+                        }
+                    } else {
+                        NodeKind::ContextFile {
+                            path: "input.txt".into(),
+                        }
+                    },
+                })
+                .collect(),
+            edges: [
+                ("body", "gate", EdgeBranch::Always),
+                ("gate", "body", EdgeBranch::OnTrue),
+                ("gate", "exit", EdgeBranch::OnFalse),
+            ]
+            .into_iter()
+            .map(|(from, to, branch)| WorkflowEdge {
+                id: to.into(),
+                from: from.into(),
+                to: to.into(),
+                branch,
+            })
+            .collect(),
+        }
+        .to_v2(launch.revision.profile)?;
+        graph.workspace = launch.revision.workspace;
+        let exit = graph.edges.last().context("exit")?.clone();
+        let repeat = graph
+            .edges
+            .iter()
+            .find(|edge| edge.branch == EdgeBranch::OnTrue)
+            .context("repeat")?
+            .clone();
+        launch.revision = graph;
+        let path = root.path().join("runtime");
+        let client = client::Coordinator::new(&path, launch.revision.profile)?;
+        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let approved = ApprovedRun::new(launch, root.path().to_owned(), None)?;
+        let mut activity = Activity::default();
+        let mut packets = Vec::new();
+        let report = approved
+            .execute(client.clone(), CancellationToken::new(), |delta| {
+                activity.apply(&delta.events);
+                if let Some((id, node)) = delta.dispatch {
+                    activity.dispatch(id, node.clone());
+                    packets.push((
+                        node,
+                        activity.packets(&repeat, false),
+                        activity.packets(&exit, false),
+                    ));
+                }
+            })
+            .await?;
+        let events = client.events(report.run, 0).await?;
+        server.abort();
+        assert_eq!(report.status, workflow_core::RunStatus::Succeeded);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    RunEvent::Succeeded {
+                        condition: Some(true),
+                        ..
+                    }
+                ))
+                .count(),
+            2
+        );
+        assert_eq!(
+            packets,
+            vec![
+                ("body".into(), 0, 0),
+                ("gate".into(), 0, 0),
+                ("body".into(), 1, 0),
+                ("gate".into(), 0, 0),
+                ("exit".into(), 0, 1)
+            ]
+        );
+        Ok(())
     }
     #[cfg(unix)]
     #[tokio::test]

@@ -17,6 +17,12 @@ pub struct Attempt {
     pub async_parents: Vec<Uuid>,
 }
 
+impl Attempt {
+    pub fn iteration_limit_reached(&self, limit: u32) -> bool {
+        self.iteration.get(&self.node).copied().unwrap_or_default() >= limit
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
     pub caller: Uuid,
@@ -455,7 +461,7 @@ impl Scheduler {
                 if let Some(limit) = step.limit {
                     condition = Some(
                         condition.context("Missing gate condition")?
-                            && count.unwrap_or_default() < limit,
+                            && !step.attempt.iteration_limit_reached(limit),
                     );
                 }
                 for exchange in &step.attempt.exchanges {
