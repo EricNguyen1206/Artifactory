@@ -149,17 +149,19 @@ struct Execution<'a> {
     store: Option<&'a Store>,
     job: &'a Job,
     phase: Phase,
+    reservation: Option<(Uuid, u16, u16)>,
 }
 
 impl Execution<'_> {
     async fn claim(&mut self, effect: Effect) -> Result<()> {
         if let Some(store) = self.store {
             store
-                .claim(
+                .claim_reserved(
                     self.job.run,
                     self.job.attempt.id,
                     effect,
                     i64::try_from(self.job.deadline.duration_since(UNIX_EPOCH)?.as_millis())?,
+                    self.reservation,
                 )
                 .await?;
         }
@@ -201,6 +203,7 @@ pub struct Worker {
     service: Service,
     artifacts: Artifacts,
     revoked: CancellationToken,
+    reservation: Option<(Uuid, u16, u16)>,
 }
 
 impl Worker {
@@ -225,11 +228,20 @@ impl Worker {
             service,
             artifacts,
             revoked: CancellationToken::new(),
+            reservation: None,
         })
+    }
+
+    pub(crate) fn reserve_on_server(&mut self, concurrency: u16) {
+        self.reservation = Some((self.grant.worker, concurrency, concurrency));
     }
 
     pub fn revoke(&self) {
         self.revoked.cancel();
+    }
+
+    pub(crate) fn check_authorization(&self) -> Result<()> {
+        self.authorize().map(|_| ())
     }
 
     fn authorize(&self) -> Result<Adapter> {
@@ -415,6 +427,7 @@ impl Worker {
             store: Some(store),
             job: &job,
             phase: Phase::Preparing,
+            reservation: self.reservation,
         };
         let result = self.execute_tracking(&mut execution, cancel.clone()).await;
         let event = match result {
@@ -453,7 +466,16 @@ impl Worker {
                 !self.revoked.is_cancelled() && !cancel.is_cancelled(),
                 WorkerError::Canceled
             );
-            match store.apply(run, sequence, event.clone()).await {
+            let failure = result.as_ref().err().map(|error| {
+                error
+                    .downcast_ref::<WorkerError>()
+                    .copied()
+                    .unwrap_or(WorkerError::Failed)
+            });
+            match store
+                .apply_with_failure(run, sequence, event.clone(), failure)
+                .await
+            {
                 Err(error) if error.downcast_ref() == Some(&StoreError::Conflict) => continue,
                 outcome => {
                     let commands = outcome?;
@@ -485,6 +507,7 @@ impl Worker {
             store: None,
             job: &job,
             phase: Phase::Preparing,
+            reservation: self.reservation,
         };
         self.execute_tracking(&mut execution, cancel).await
     }

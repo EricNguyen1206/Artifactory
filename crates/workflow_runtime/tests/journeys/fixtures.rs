@@ -124,6 +124,14 @@ echo '{"type":"result","subtype":"success","result":"A lighthouse near the sea",
         })
     }
 
+    pub(crate) fn source(&self) -> crate::providers::ProviderSource {
+        crate::providers::ProviderSource::Disposable(
+            self.provider,
+            self.executable.clone(),
+            Arc::new(self.records.clone()),
+        )
+    }
+
     pub fn project(&self) -> PathBuf {
         self.root.join("project")
     }

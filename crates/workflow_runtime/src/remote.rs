@@ -2,7 +2,8 @@ use crate::{
     Coordinator, CoordinatorError, Effect, Launch, Store, StoreError,
     artifacts::{Artifacts, Scope, scoped_file},
     coordinator::{PROTOCOL, Reply, Request, Response, handle, private_directory, receive, send},
-    worker::{Grant, Service, Trust, Worker, WorkerError},
+    providers::{ProviderRef, ProviderSource},
+    worker::{Grant, Service, Trust, Worker, WorkerError, adapters, media},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -169,6 +170,24 @@ fn file_path(node: &Node) -> Result<Option<&str>> {
     Ok(Some(path))
 }
 
+fn resident_step(node: &Node) -> bool {
+    matches!(
+        node.node_type.as_str(),
+        "document"
+            | "harness_step"
+            | "comfyui"
+            | "voiceover"
+            | "music"
+            | "render"
+            | "publish"
+            | "frontend"
+            | "backend"
+            | "floci-docker"
+            | "dev-tests"
+            | "aws-deploy"
+    )
+}
+
 pub async fn preflight(launch: &Launch) -> Result<TransferPreview> {
     let destination = Destination::from_launch(launch)?;
     launch.validate_plan(destination.scope.profile, &launch.owner)?;
@@ -180,9 +199,17 @@ pub async fn preflight(launch: &Launch) -> Result<TransferPreview> {
             .context("Select the project root")?,
     );
     ensure!(root.is_absolute(), CoordinatorError::Denied);
+    let resident = launch.revision.nodes.iter().any(resident_step);
     let mut files = Files::new();
     let mut remaining = LIMIT;
     for node in &launch.revision.nodes {
+        if resident {
+            ensure!(
+                resident_step(node) && node.worker.is_some_and(|id| !id.is_nil()),
+                "Assign the recipe to an enrolled server worker"
+            );
+            continue;
+        }
         placement(destination.scope, node)?;
         if let Some(path) = file_path(node)?
             && !files.contains_key(path)
@@ -217,6 +244,57 @@ struct Policy {
     address: String,
     workers: BTreeMap<Uuid, Vec<String>>,
     concurrency: u16,
+    resident: Option<Resident>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Resident {
+    worker: Uuid,
+    project: PathBuf,
+    revision: workflow_core::GraphV2,
+    package_digest: String,
+    provider: Option<ProviderRef>,
+}
+
+impl Resident {
+    fn digest(&self) -> Result<String> {
+        Ok(format!(
+            "resident:{:x}",
+            Sha256::digest(serde_json::to_vec(self)?)
+        ))
+    }
+
+    fn grant(&self, scope: Scope, run: Uuid, node: &Node) -> Result<Grant> {
+        ensure!(
+            node.worker == Some(self.worker) && resident_step(node),
+            CoordinatorError::Denied
+        );
+        let (endpoint, credential) = if node.node_type == "harness_step" {
+            let provider = self.provider.ok_or(CoordinatorError::Denied)?;
+            ensure!(provider.profile == scope.profile, CoordinatorError::Denied);
+            (Some(provider.endpoint), Some(provider.credential))
+        } else if let Some(reference) = adapters::validate(node, scope)? {
+            (Some(reference.endpoint), reference.credential)
+        } else {
+            (None, None)
+        };
+        Ok(Grant {
+            trust: Trust::Trusted,
+            id: Uuid::new_v4(),
+            run,
+            worker: self.worker,
+            scope,
+            root: self.project.clone(),
+            node: node.clone(),
+            endpoint,
+            credential,
+            quota: if media::supports(&node.node_type) {
+                media::MEDIA_LIMIT
+            } else {
+                LIMIT
+            },
+        })
+    }
 }
 
 fn roots(root: &Path) -> Result<RootCertStore> {
@@ -454,6 +532,7 @@ struct Output {
 
 struct Server {
     policy: Policy,
+    provider: ProviderSource,
     root: PathBuf,
     store: Store,
     editor: CertificateDer<'static>,
@@ -489,6 +568,29 @@ impl Server {
         lock.try_lock()?;
         let policy: Policy = serde_json::from_slice(&fs::read(root.join("server.json"))?)?;
         ensure!(policy.concurrency > 0, CoordinatorError::Invalid);
+        if let Some(resident) = &policy.resident {
+            let destination = policy.destination;
+            ensure!(
+                !resident.worker.is_nil()
+                    && !policy.workers.contains_key(&resident.worker)
+                    && resident.project.is_dir()
+                    && resident.project.canonicalize()? == resident.project
+                    && resident.revision.cwd.is_none()
+                    && resident.revision.profile == destination.scope.profile
+                    && resident.revision.workspace == Some(destination.scope.workspace)
+                    && resident.revision.coordinator
+                        == CoordinatorRef::Server {
+                            profile: destination.scope.profile,
+                            server: destination.server
+                        }
+                    && resident
+                        .revision
+                        .nodes
+                        .iter()
+                        .all(|node| resident_step(node) && node.worker == Some(resident.worker)),
+                CoordinatorError::Denied
+            );
+        }
         let (certs, key) = identity(root)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier =
@@ -517,6 +619,7 @@ impl Server {
         store.recover().await?;
         Ok(Self {
             policy,
+            provider: ProviderSource::System,
             root: root.to_owned(),
             store,
             editor,
@@ -539,7 +642,23 @@ impl Server {
             CoordinatorError::Denied
         );
         let plan = launch.validate_plan(destination.scope.profile, &launch.owner)?;
-        let digest = format!("{}:{}", launch.package_digest, STANDARD.encode(hash));
+        let resident = launch.revision.nodes.iter().any(resident_step);
+        let digest = if resident {
+            let approved = self
+                .policy
+                .resident
+                .as_ref()
+                .ok_or(CoordinatorError::Denied)?;
+            ensure!(
+                approved.revision == launch.revision
+                    && approved.package_digest == launch.package_digest
+                    && hash == <[u8; 32]>::from(Sha256::digest(b"{}")),
+                CoordinatorError::Denied
+            );
+            approved.digest()?
+        } else {
+            format!("{}:{}", launch.package_digest, STANDARD.encode(hash))
+        };
         if let Some(run) = self
             .store
             .resolve_launch(launch.key, &launch.revision, &digest, cancel)
@@ -555,6 +674,10 @@ impl Server {
         }
         let mut required = std::collections::BTreeSet::new();
         for node in &launch.revision.nodes {
+            if resident {
+                self.resident_worker(Uuid::new_v4(), node).await?;
+                continue;
+            }
             let job = placement(destination.scope, node)?;
             ensure!(
                 self.policy
@@ -641,6 +764,9 @@ impl Server {
             .ok_or(CoordinatorError::Denied)?;
         ensure!(offer.scope == scope, CoordinatorError::Denied);
         for (run, key, digest) in self.store.queued_runs().await? {
+            if digest.starts_with("resident:") {
+                continue;
+            }
             let graph = self.store.graph(run).await?;
             ensure!(
                 graph.profile == scope.profile
@@ -868,19 +994,136 @@ impl Server {
         send(&mut stream, &serde_json::to_vec(&response)?).await
     }
 
+    async fn resident_worker(
+        &self,
+        run: Uuid,
+        node: &Node,
+    ) -> Result<(Worker, Option<tempfile::TempDir>)> {
+        let resident = self
+            .policy
+            .resident
+            .as_ref()
+            .ok_or(CoordinatorError::Denied)?;
+        ensure!(
+            resident.project.canonicalize()? == resident.project,
+            CoordinatorError::Denied
+        );
+        let grant = resident.grant(self.policy.destination.scope, run, node)?;
+        let (service, home) =
+            crate::coordinator::registered_service(&grant, &self.provider).await?;
+        let mut worker = Worker::trusted(grant, self.root.join("artifacts"), service)?;
+        worker.check_authorization()?;
+        worker.reserve_on_server(self.policy.concurrency);
+        Ok((worker, home))
+    }
+
+    async fn dispatch_resident(
+        &self,
+        resident: &Resident,
+        run: Uuid,
+        attempt: Attempt,
+    ) -> Result<()> {
+        let id = attempt.id;
+        let node = resident
+            .revision
+            .nodes
+            .iter()
+            .find(|node| node.id == attempt.node)
+            .ok_or(CoordinatorError::Invalid)?;
+        let result = async {
+            let (worker, _provider_home) = self.resident_worker(run, node).await?;
+            worker
+                .dispatch(
+                    &self.store,
+                    &workflow_core::Command::Dispatch(attempt),
+                    Duration::from_secs(300),
+                    agent_harness::CancellationToken::new(),
+                )
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            if matches!(
+                error.downcast_ref(),
+                Some(StoreError::Conflict | StoreError::Stale)
+            ) {
+                return Ok(());
+            }
+            // Only a preparation error can still own a pending attempt. Never settle an ambiguous write.
+            if self
+                .store
+                .pending(run)
+                .await?
+                .iter()
+                .any(|attempt| attempt.id == id)
+            {
+                let expiry =
+                    i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?
+                        + 30000;
+                self.store
+                    .claim(run, id, Effect::Idempotent, expiry)
+                    .await?;
+                let reason = error
+                    .downcast::<WorkerError>()
+                    .unwrap_or(WorkerError::Failed);
+                self.record(run, RunEvent::Failed(id), Some(reason)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn serve_resident(&self) -> Result<()> {
+        use futures::{StreamExt, stream};
+        let Some(resident) = &self.policy.resident else {
+            return std::future::pending().await;
+        };
+        let expected = resident.digest()?;
+        loop {
+            for (run, _, digest) in self.store.queued_runs().await? {
+                if digest != expected || self.store.graph(run).await? != resident.revision {
+                    continue;
+                }
+                stream::iter(self.store.pending(run).await?)
+                    .for_each_concurrent(
+                        usize::from(self.policy.concurrency),
+                        |attempt| async move {
+                            if self
+                                .dispatch_resident(resident, run, attempt)
+                                .await
+                                .is_err()
+                            {
+                                eprintln!("Workflow server dispatch failed");
+                            }
+                        },
+                    )
+                    .await;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     async fn listen(self, listener: TcpListener) -> Result<()> {
         let server = Arc::new(self);
+        // The store has one connection. Lease sweeps must not suspend the future holding it.
+        tokio::try_join!(
+            server.serve_resident(),
+            server.clone().accept_sessions(listener)
+        )?;
+        Ok(())
+    }
+
+    async fn accept_sessions(self: Arc<Self>, listener: TcpListener) -> Result<()> {
         let connections = Arc::new(Semaphore::new(64));
         let mut sweep = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 _ = sweep.tick() => {
-                    server.store.expire_leases().await?;
+                    self.store.expire_leases().await?;
                 }
                 connection = listener.accept() => {
                     let (stream, _) = connection?;
                     let Ok(permit) = connections.clone().try_acquire_owned() else { continue };
-                    let server = server.clone();
+                    let server = self.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
                         let session = timeout(Duration::from_secs(35), server.session(stream)).await;
@@ -1221,6 +1464,7 @@ pub mod coordinator_ownership {
     }
     pub struct Fixture {
         _temporary: tempfile::TempDir,
+        provider: ProviderSource,
         #[cfg(test)]
         root: PathBuf,
         pub launch: Launch,
@@ -1358,6 +1602,7 @@ pub mod coordinator_ownership {
                 destination,
                 workers: Default::default(),
                 concurrency: 1,
+                resident: None,
             };
             let mut workers = Vec::new();
             let worker = Uuid::new_v4();
@@ -1404,6 +1649,7 @@ pub mod coordinator_ownership {
                 #[cfg(test)]
                 root: server_root.clone(),
                 _temporary: temporary,
+                provider: ProviderSource::System,
                 launch,
                 client,
                 #[cfg(test)]
@@ -1462,6 +1708,37 @@ pub mod coordinator_ownership {
     }
 
     impl Fixture {
+        #[cfg(feature = "test-support")]
+        pub async fn enroll(
+            &mut self,
+            providers: &crate::journeys::Providers,
+            launch: &Launch,
+        ) -> Result<()> {
+            let path = self._temporary.path().join("server/server.json");
+            let mut policy: Policy = serde_json::from_slice(&fs::read(&path)?)?;
+            ensure!(
+                providers.scope == policy.destination.scope
+                    && Destination::from_launch(launch)? == policy.destination
+            );
+            let mut revision = launch.revision.clone();
+            revision.cwd = None;
+            policy.concurrency = 3;
+            policy.resident = Some(Resident {
+                worker: revision
+                    .nodes
+                    .first()
+                    .and_then(|node| node.worker)
+                    .context("worker")?,
+                project: providers.project().canonicalize()?,
+                revision,
+                package_digest: launch.package_digest.clone(),
+                provider: Some(providers.provider),
+            });
+            self.provider = providers.source();
+            fs::write(path, serde_json::to_vec(&policy)?)?;
+            self.restart().await
+        }
+
         pub async fn restart(&mut self) -> Result<()> {
             self.server.abort();
             ensure!(
@@ -1470,7 +1747,8 @@ pub mod coordinator_ownership {
                     .is_err_and(|error| error.is_cancelled()),
                 "Unexpected server exit"
             );
-            let server = Server::open(&self._temporary.path().join("server")).await?;
+            let mut server = Server::open(&self._temporary.path().join("server")).await?;
+            server.provider = self.provider.clone();
             let listener = TcpListener::bind(&server.policy.address).await?;
             self.server = tokio::spawn(server.listen(listener));
             self.client = Coordinator::remote(self._temporary.path(), &self.launch)?;

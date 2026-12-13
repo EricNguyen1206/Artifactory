@@ -658,10 +658,7 @@ async fn comfy_recovery_video_launch_failure_blocks_approval() -> Result<()> {
 #[cfg(test)]
 mod workflow_journeys {
     use super::*;
-    use workflow_runtime::{
-        journeys::{Providers, server_files},
-        remote::coordinator_ownership::Fixture,
-    };
+    use workflow_runtime::{journeys::Providers, remote::coordinator_ownership::Fixture};
 
     #[gpui::test]
     async fn youtube(cx: &mut gpui::TestAppContext) {
@@ -674,12 +671,7 @@ mod workflow_journeys {
         exercise("fullstack", cx).await.expect("Fullstack");
     }
 
-    async fn wait_for_gate(
-        client: Coordinator,
-        run: Uuid,
-        expected: String,
-        server: Option<Arc<Fixture>>,
-    ) -> Result<Gate> {
+    async fn wait_for_gate(client: Coordinator, run: Uuid, expected: String) -> Result<Gate> {
         tokio::time::timeout(Duration::from_secs(45), async {
             loop {
                 let state = client.supervision(run).await?;
@@ -691,9 +683,7 @@ mod workflow_journeys {
                     "run ended before {expected}: {:?}",
                     client.failure(run).await?
                 );
-                if let Some(worker) = &server {
-                    worker.poll(false).await?;
-                }
+
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
@@ -771,7 +761,22 @@ mod workflow_journeys {
                     })
                 })
             };
-        let server = Arc::new(server);
+        let worker = Uuid::new_v4();
+        let mut enrollment = original.clone();
+        enrollment.owner = server.launch.owner.clone();
+        enrollment.revision.coordinator = enrollment.owner.clone();
+        for node in &mut enrollment.revision.nodes {
+            node.worker = Some(worker);
+        }
+        let (providers, server) = window
+            .update(|_, cx| {
+                Tokio::spawn_result(cx, async move {
+                    let mut server = server;
+                    server.enroll(&providers, &enrollment).await?;
+                    Ok((providers, server))
+                })
+            })
+            .await?;
         window.run_until_parked();
         view.update_in(window, |view, window, cx| {
             view.builder
@@ -805,10 +810,10 @@ mod workflow_journeys {
         enum Scenario {
             Local,
             Repair,
-            ServerFiles,
+            Server,
         }
-        for placement in [Scenario::Local, Scenario::Repair, Scenario::ServerFiles] {
-            let remote = matches!(placement, Scenario::ServerFiles);
+        for placement in [Scenario::Local, Scenario::Repair, Scenario::Server] {
+            let remote = matches!(placement, Scenario::Server);
             let repairing = matches!(placement, Scenario::Repair);
             let client = if remote {
                 server.client.clone()
@@ -821,40 +826,9 @@ mod workflow_journeys {
                     let graph = state.document.as_mut().context("document")?;
                     graph.coordinator = server.launch.owner.clone();
                     for node in &mut graph.nodes {
-                        node.worker = server
-                            .launch
-                            .revision
-                            .nodes
-                            .first()
-                            .context("worker")?
-                            .worker;
+                        node.worker = Some(worker);
                     }
                     state.saved = Some(graph.clone());
-                    Ok(())
-                })?;
-                launch(window, client.clone(), None)?.await;
-                panel.read_with(window, |panel, _| -> Result<()> {
-                    let controls = &panel.builder.run;
-                    ensure!(
-                        controls.active.is_none()
-                            && controls.message.contains("Server supports file"),
-                        "{}",
-                        controls.message
-                    );
-                    Ok(())
-                })?;
-                let files = server_files(&server, original.clone())?;
-                panel.update(window, |panel, _| -> Result<()> {
-                    panel.project_root = Some(
-                        files
-                            .revision
-                            .cwd
-                            .as_deref()
-                            .context("remote files")?
-                            .into(),
-                    );
-                    panel.builder.document = Some(files.revision.clone());
-                    panel.builder.saved = panel.builder.document.clone();
                     Ok(())
                 })?;
                 let task = launch(window, client.clone(), None)?;
@@ -927,15 +901,7 @@ mod workflow_journeys {
                 let expected = node(stage)?.id.clone();
                 let gate = window
                     .update(|_, cx| {
-                        Tokio::spawn_result(
-                            cx,
-                            wait_for_gate(
-                                client.clone(),
-                                run,
-                                expected,
-                                remote.then(|| server.clone()),
-                            ),
-                        )
+                        Tokio::spawn_result(cx, wait_for_gate(client.clone(), run, expected))
                     })
                     .await?;
                 panel.update(window, |panel, cx| {
@@ -955,7 +921,7 @@ mod workflow_journeys {
                 if *stage == "harness_step" {
                     decide(window, Action::Approve(gate.intent.attempt))?;
                 } else {
-                    assert_eq!(gate.preview.is_some(), !remote && domain == "youtube");
+                    assert_eq!(gate.preview.is_some(), domain == "youtube");
                     decide(window, Action::Reject(gate.intent.attempt))?;
                 }
             }

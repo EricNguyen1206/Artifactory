@@ -844,47 +844,15 @@ async fn dispatch(
             && graph.nodes.contains(&grant.node),
         WorkerError::Denied
     );
-    let provider_home;
-    let (service, mut host) = match grant.node.node_type.as_str() {
-        "harness_step" | "skill" => {
-            let kind: NodeKind = serde_json::from_value(grant.node.configuration.clone())?;
-            let (NodeKind::HarnessStep { harness, .. } | NodeKind::Skill { harness, .. }) = kind
-            else {
-                return Err(WorkerError::Denied.into());
-            };
-            provider_home = tempfile::tempdir()?;
-            (
-                crate::providers::service(provider, &grant, harness, provider_home.path()).await?,
-                None,
-            )
-        }
+    let (service, mut host, _provider_home) = match grant.node.node_type.as_str() {
         "db_query" if database => {
             let (service, receiver) = Service::database(grant.endpoint.ok_or(WorkerError::Denied)?);
-            (service, Some(receiver))
+            (service, Some(receiver), None)
         }
-        kind if adapters::EXTERNAL.contains(&kind) => {
-            let reference =
-                adapters::validate(&grant.node, grant.scope)?.ok_or(WorkerError::Denied)?;
-            ensure!(
-                Some(reference.endpoint) == grant.endpoint
-                    && reference.credential == grant.credential,
-                WorkerError::Denied
-            );
-            let service = match provider {
-                ProviderSource::System => adapters::resolve(reference).await?,
-                #[cfg(feature = "test-support")]
-                ProviderSource::Disposable(_, _, registrations) => {
-                    let expected = serde_json::to_value(&reference)?;
-                    let record = registrations
-                        .iter()
-                        .find(|value| value["reference"] == expected)
-                        .ok_or(WorkerError::Denied)?;
-                    Service::External(serde_json::from_value(record.clone())?)
-                }
-            };
-            (service, None)
+        _ => {
+            let (service, home) = registered_service(&grant, provider).await?;
+            (service, None, home)
         }
-        _ => (Service::None, None),
     };
     let worker = Worker::trusted(grant, root.join("artifacts"), service)?;
     let command = workflow_core::Command::Dispatch(attempt);
@@ -912,6 +880,47 @@ async fn dispatch(
         result = exchange => result,
         result = run => result.map(|_|()),
     }
+}
+
+pub(crate) async fn registered_service(
+    grant: &Grant,
+    provider: &ProviderSource,
+) -> Result<(Service, Option<tempfile::TempDir>)> {
+    let mut home = None;
+    let service = match grant.node.node_type.as_str() {
+        "harness_step" | "skill" => {
+            let kind: NodeKind = serde_json::from_value(grant.node.configuration.clone())?;
+            let (NodeKind::HarnessStep { harness, .. } | NodeKind::Skill { harness, .. }) = kind
+            else {
+                return Err(WorkerError::Denied.into());
+            };
+            let directory = home.insert(tempfile::tempdir()?);
+            crate::providers::service(provider, grant, harness, directory.path()).await?
+        }
+        kind if adapters::EXTERNAL.contains(&kind) => {
+            let reference =
+                adapters::validate(&grant.node, grant.scope)?.ok_or(WorkerError::Denied)?;
+            ensure!(
+                Some(reference.endpoint) == grant.endpoint
+                    && reference.credential == grant.credential,
+                WorkerError::Denied
+            );
+            match provider {
+                ProviderSource::System => adapters::resolve(reference).await?,
+                #[cfg(feature = "test-support")]
+                ProviderSource::Disposable(_, _, registrations) => {
+                    let expected = serde_json::to_value(&reference)?;
+                    let record = registrations
+                        .iter()
+                        .find(|value| value["reference"] == expected)
+                        .ok_or(WorkerError::Denied)?;
+                    Service::External(serde_json::from_value(record.clone())?)
+                }
+            }
+        }
+        _ => Service::None,
+    };
+    Ok((service, home))
 }
 
 async fn handshake(stream: &mut UnixStream, token: Uuid) -> Result<Option<(Uuid, Request)>> {

@@ -470,3 +470,99 @@ async fn workflow_journeys_server_restart_replays_once_pending_approval_survives
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn workflow_journeys_resident_requires_enrollment_and_pins_endpoints() -> Result<()> {
+    let mut server = Fixture::start().await?;
+    let graph = &server.launch.revision;
+    let scope = Scope {
+        profile: graph.profile,
+        workspace: graph.workspace.context("workspace")?,
+    };
+    let root = tempfile::tempdir()?;
+    let providers = Providers::start(root.path(), "youtube", scope).await?;
+    let mut launch = template("youtube", scope)?;
+    providers.configure(&mut launch.revision)?;
+    launch.owner = server.launch.owner.clone();
+    launch.revision.coordinator = launch.owner.clone();
+    launch.revision.cwd = server.launch.revision.cwd.clone();
+    let worker = Uuid::new_v4();
+    for node in &mut launch.revision.nodes {
+        node.worker = Some(worker);
+    }
+    let preview = preflight(&launch).await?;
+    assert_eq!(preview.files().count(), 0);
+    assert_eq!(
+        server
+            .client
+            .submit_approved(&launch, &preview)
+            .await
+            .expect_err("unapproved enrollment")
+            .downcast::<workflow_runtime::CoordinatorError>()?,
+        workflow_runtime::CoordinatorError::Denied
+    );
+    server.enroll(&providers, &launch).await?;
+    let mut changed = launch.clone();
+    changed.key = Uuid::new_v4();
+    changed
+        .revision
+        .nodes
+        .iter_mut()
+        .find(|node| node.node_type == "comfyui")
+        .context("adapter")?
+        .configuration["endpoint"] = json!(Uuid::new_v4());
+    assert_eq!(
+        server
+            .client
+            .submit_approved(&changed, &preflight(&changed).await?)
+            .await
+            .expect_err("unapproved enrollment")
+            .downcast::<workflow_runtime::CoordinatorError>()?,
+        workflow_runtime::CoordinatorError::Denied
+    );
+    let mut newer = launch.clone();
+    newer.key = Uuid::new_v4();
+    newer.revision.revision += 1;
+    assert_eq!(
+        server
+            .client
+            .submit_approved(&newer, &preflight(&newer).await?)
+            .await
+            .expect_err("unapproved enrollment")
+            .downcast::<workflow_runtime::CoordinatorError>()?,
+        workflow_runtime::CoordinatorError::Denied
+    );
+    let run = server.client.submit_approved(&launch, &preview).await?;
+    tokio::time::timeout(Duration::from_secs(8), server.poll(false)).await??;
+    let script = wait_for_review(&server.client, run).await?;
+    decide(&server.client, run, Decision::Approve(script.intent)).await?;
+    let review = wait_for_review(&server.client, run).await?;
+    let video = review.preview.context("rendered video")?;
+    server.restart().await?;
+    assert_eq!(server.client.submit_approved(&launch, &preview).await?, run);
+    assert_eq!(gate(&server.client, run).await?, review);
+    decide(&server.client, run, Decision::Reject(review.intent.attempt)).await?;
+    assert_eq!(server.client.status(run).await?, Some(RunStatus::Rejected));
+    let (media, bytes) = server.client.preview(scope, run, video).await?;
+    assert_eq!(media, "video/mp4");
+    assert_eq!(
+        review.intent.digest,
+        <[u8; 32]>::from(Sha256::digest(bytes))
+    );
+    let (prompts, uploads) = providers.media_calls()?;
+    assert_eq!(prompts.len(), 1);
+    assert!(uploads.is_empty());
+    Ok(())
+}
+
+async fn wait_for_review(client: &Coordinator, run: Uuid) -> Result<Gate> {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(review) = client.supervision(run).await?.waiting.into_iter().next() {
+                return Ok::<_, anyhow::Error>(review);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?
+}
