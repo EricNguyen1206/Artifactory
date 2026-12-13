@@ -48,6 +48,7 @@ impl WorkflowPanel {
 
     pub fn new(workspace: WeakEntity<Workspace>, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut panel = Self {
+            persistence: WorkflowIo::new(workspace.clone()),
             workspace,
             focus_handle: cx.focus_handle(),
             position: DockPosition::Left,
@@ -55,7 +56,6 @@ impl WorkflowPanel {
             workflows: Vec::new(),
             discovered_context_files: Vec::new(),
             status_message: None,
-            persistence: WorkflowIo::default(),
         };
         panel.load_directory(Some(cwd), cx);
         panel

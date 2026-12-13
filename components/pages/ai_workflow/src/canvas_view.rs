@@ -1642,6 +1642,15 @@ impl Focusable for WorkflowView {
 impl Item for WorkflowView {
     type Event = ItemEvent;
 
+    fn added_to_workspace(
+        &mut self,
+        workspace: &mut workspace::Workspace,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.persistence = WorkflowIo::new(workspace.weak_handle());
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         SharedString::from(self.workflow.name.clone())
     }

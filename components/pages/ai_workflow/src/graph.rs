@@ -5,20 +5,36 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 pub use workflow_core::*;
 
+// All legacy panels and tabs share the workflow directory. Accepted writes must
+// outlive their originating tab and finish before a later delete in another view.
 #[derive(Default)]
-pub(crate) struct WorkflowIo {
+struct WorkflowQueue {
     pending: Option<gpui::Task<()>>,
 }
 
+impl gpui::Global for WorkflowQueue {}
+
+#[derive(Default)]
+pub(crate) struct WorkflowIo {
+    workspace: Option<gpui::WeakEntity<workspace::Workspace>>,
+}
+
 impl WorkflowIo {
+    pub(crate) fn new(workspace: gpui::WeakEntity<workspace::Workspace>) -> Self {
+        Self {
+            workspace: Some(workspace),
+        }
+    }
+
     pub(crate) fn submit<T: 'static, R: Send + 'static>(
         &mut self,
         cx: &mut gpui::Context<T>,
         operation: impl FnOnce() -> Result<R> + Send + 'static,
         complete: impl FnOnce(&mut T, Result<R>, &mut gpui::Context<T>) + 'static,
     ) {
-        let previous = self.pending.take();
-        self.pending = Some(cx.spawn(async move |this, cx| {
+        let workspace = self.workspace.clone();
+        let previous = cx.default_global::<WorkflowQueue>().pending.take();
+        let task = cx.spawn(async move |this, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
@@ -26,13 +42,22 @@ impl WorkflowIo {
                 .background_executor()
                 .spawn(async move { operation() })
                 .await;
-            if let Err(error) = this.update(cx, |view, cx| {
-                complete(view, result, cx);
-                cx.notify();
-            }) {
-                log::warn!("Failed to update workflow view: {error:#}");
+            if let Some(view) = this.upgrade() {
+                view.update(cx, |view, cx| {
+                    complete(view, result, cx);
+                    cx.notify();
+                });
+            } else if let Err(error) = result {
+                let message =
+                    format!("Workflow operation failed after closing the view: {error:#}");
+                if let Some(workspace) = workspace.and_then(|handle| handle.upgrade()) {
+                    workspace.update(cx, |workspace, cx| workspace.show_error(message, cx));
+                } else {
+                    log::error!("{message}");
+                }
             }
-        }));
+        });
+        cx.default_global::<WorkflowQueue>().pending = Some(task);
     }
 }
 
@@ -441,5 +466,69 @@ mod tests {
             vec![Document::Legacy(workflow)]
         );
         Ok(())
+    }
+
+    #[gpui::test]
+    async fn workflow_versions_save_survives_tab_close(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let root = tempfile::tempdir().expect("test directory");
+        let directory = root.path().to_owned();
+        let graph = WorkflowGraph::template_db_to_ai_graph();
+        let snapshot = graph.clone();
+        let tab = cx.new(|_| WorkflowIo::default());
+        tab.update(cx, |io, cx| {
+            io.submit(
+                cx,
+                move || save_workflow(&directory, &snapshot),
+                |_, _, _| {},
+            );
+        });
+        let closed = tab.downgrade();
+        cx.update(|_| drop(tab));
+        assert!(closed.upgrade().is_none());
+        cx.run_until_parked();
+        assert_eq!(
+            load_workflows(root.path()).expect("saved workflow"),
+            vec![Document::Legacy(graph)]
+        );
+    }
+
+    #[gpui::test]
+    async fn workflow_versions_delete_follows_queued_editor_save(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let root = tempfile::tempdir().expect("test directory");
+        let mut graph = WorkflowGraph::template_db_to_ai_graph();
+        let path = save_workflow(root.path(), &graph).expect("initial workflow");
+        let tab = cx.new(|_| WorkflowIo::default());
+        let panel = cx.new(|_| WorkflowIo::default());
+        for name in ["Earlier", "Latest"] {
+            graph.name = name.to_owned();
+            let snapshot = graph.clone();
+            let directory = root.path().to_owned();
+            tab.update(cx, |io, cx| {
+                io.submit(
+                    cx,
+                    move || save_workflow(&directory, &snapshot),
+                    |_, result, _| {
+                        result.expect("save before deletion");
+                    },
+                );
+            });
+        }
+        let directory = root.path().to_owned();
+        panel.update(cx, |io, cx| {
+            io.submit(
+                cx,
+                move || delete_workflow(&directory, graph.id),
+                |_, result, _| result.expect("delete after saves"),
+            );
+        });
+        cx.run_until_parked();
+        assert!(
+            !path.exists(),
+            "an earlier queued save resurrected the deleted workflow"
+        );
     }
 }
