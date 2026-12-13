@@ -1,3 +1,4 @@
+pub(crate) mod builder;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
@@ -31,6 +32,13 @@ use workflow_core::{
 
 #[derive(Default)]
 pub(crate) struct BuilderState {
+    #[cfg(unix)]
+    run: builder::RunControls,
+    #[cfg(unix)]
+    provider: Option<workflow_runtime::providers::ProviderRef>,
+    #[cfg(unix)]
+    review: Option<gpui::Task<()>>,
+    undo: std::collections::VecDeque<(GraphV2, Option<String>)>,
     pub enabled: bool,
     pub package: Option<WorkflowContribution>,
     pub library: Option<TemplateStore>,
@@ -135,6 +143,7 @@ impl BuilderState {
                 .is_some_and(|library| library.owns(&graph)),
             "Choose a workflow in this workspace"
         );
+        self.undo.clear();
         self.selected = graph.nodes.first().map(|node| node.id.clone());
         self.proposal = None;
         self.saved = saved.then(|| graph.clone());
@@ -196,6 +205,7 @@ impl BuilderState {
         if self.document.is_none() {
             self.start("New workflow", &[])?;
         }
+        self.checkpoint();
         let graph = self.document.as_mut().context("Open a workflow")?;
         node.x = graph.nodes.len() as f32 * 260.;
         self.proposal = None;
@@ -359,6 +369,9 @@ impl WorkflowPanel {
                 .start("New workflow", &[])
                 .err()
                 .map(|error| (error.to_string().into(), true));
+            if self.status_message.is_none() {
+                self.open_builder(window, cx);
+            }
             cx.notify();
         }
     }
@@ -498,7 +511,22 @@ impl WorkflowPanel {
                                 return;
                             }
                             panel.status_message = None;
+                            let before = panel
+                                .builder
+                                .document
+                                .as_ref()
+                                .map(|graph| (graph.id, graph.nodes.len()));
                             let result: Result<()> = handler(panel, window, cx);
+                            if result.is_ok()
+                                && panel
+                                    .builder
+                                    .document
+                                    .as_ref()
+                                    .map(|graph| (graph.id, graph.nodes.len()))
+                                    != before
+                            {
+                                panel.open_builder(window, cx);
+                            }
                             if let Err(error) = result {
                                 panel.status_message = Some((error.to_string().into(), true));
                             }
@@ -648,6 +676,14 @@ impl WorkflowPanel {
         }
         if let Some(graph) = &builder.document {
             label!(format!("{} · {} nodes", graph.name, graph.nodes.len()));
+            action!(
+                "builder-canvas",
+                "Open canvas",
+                |panel: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    panel.open_builder(window, cx);
+                    Ok(())
+                }
+            );
             if builder.document != builder.saved {
                 action!(
                     "save-draft",
@@ -704,6 +740,7 @@ impl WorkflowPanel {
                                     .proposal
                                     .take()
                                     .context("Preview the upgrade")?;
+                                panel.builder.checkpoint();
                                 let current = panel
                                     .builder
                                     .document
@@ -1261,18 +1298,29 @@ impl Render for WorkflowPanel {
                             )
                             .into_any_element();
                     }
-                    Document::V2(graph) if self.builder.enabled && !self.builder.busy => {
+                    Document::V2(graph) if graph.workspace.is_some() && !self.builder.busy => {
                         let graph = graph.clone();
                         return Button::new(
                             SharedString::from(format!("wf-open-{}", graph.id)),
-                            format!("V2 · {}", graph.name),
+                            format!(
+                                "V2 · {}{}",
+                                if self.builder.enabled {
+                                    ""
+                                } else {
+                                    "Read only · "
+                                },
+                                graph.name
+                            ),
                         )
-                        .on_click(cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(move |panel, _, window, cx| {
                             panel.status_message = panel
                                 .builder
                                 .open(graph.clone(), true)
                                 .err()
                                 .map(|error| (error.to_string().into(), true));
+                            if panel.status_message.is_none() {
+                                panel.open_builder(window, cx);
+                            }
                             cx.notify();
                         }))
                         .into_any_element();

@@ -45,6 +45,173 @@ fn present_launch(
     task.prompt_err("Could not launch workflow", window, cx, |_, _, _| None)
 }
 
+use agent_harness::{CancellationToken, HarnessId};
+use anyhow::{bail, ensure};
+use std::{path::PathBuf, time::Duration};
+use workflow_core::{NodeKind, RunEvent, RunStatus};
+use workflow_runtime::{
+    artifacts::Scope,
+    providers::ProviderRef,
+    worker::{Grant, Trust},
+};
+
+pub(crate) const QUOTA: u64 = 1024 * 1024;
+#[derive(Clone)]
+pub(crate) struct ApprovedRun {
+    pub launch: Launch,
+    pub scope: Scope,
+    root: PathBuf,
+    provider: Option<ProviderRef>,
+}
+pub(crate) struct RunReport {
+    pub run: Uuid,
+    pub status: RunStatus,
+    pub diffs: Vec<Uuid>,
+    pub failure: Option<String>,
+}
+impl ApprovedRun {
+    pub fn new(launch: Launch, root: PathBuf, provider: Option<ProviderRef>) -> Result<Self> {
+        let scope = Scope {
+            profile: launch.revision.profile,
+            workspace: launch.revision.workspace.context("Assign this workspace")?,
+        };
+        for node in &launch.revision.nodes {
+            ensure!(
+                node.policy == workflow_core::ExecutionPolicy::Automatic,
+                "{} requires a manual start or approval. Choose an automatic local step.",
+                node.label
+            );
+            match node.node_type.as_str() {
+                "context_file" | "condition_loop" | "bun" => {}
+                "harness_step" | "skill" => {
+                    let kind: NodeKind = serde_json::from_value(node.configuration.clone())?;
+                    let (NodeKind::HarnessStep { harness, .. } | NodeKind::Skill { harness, .. }) =
+                        kind
+                    else {
+                        bail!("Invalid actor")
+                    };
+                    ensure!(
+                        harness == HarnessId::ClaudeCode,
+                        "Choose Claude Code in worker settings for {}",
+                        node.label
+                    );
+                    let reference = provider
+                        .context("Enter a registered provider reference in Worker settings")?;
+                    ensure!(
+                        scope.profile == reference.profile
+                            && reference.harness == harness
+                            && !reference.endpoint.is_nil()
+                            && !reference.credential.is_nil(),
+                        "Choose a provider registered for this profile"
+                    );
+                }
+                _ => bail!("{} needs a different adapter or host approval", node.label),
+            }
+        }
+        Ok(Self {
+            launch,
+            scope,
+            root,
+            provider,
+        })
+    }
+
+    pub(crate) fn grant(&self, run: Uuid, worker: Uuid, id: &str) -> Result<Grant> {
+        let node = self
+            .launch
+            .revision
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .context("Attempt is outside the approved revision")?
+            .clone();
+        ensure!(
+            node.worker.is_none_or(|assigned| assigned == worker),
+            "Choose the local worker for {}",
+            node.label
+        );
+        let provider = self
+            .provider
+            .filter(|_| matches!(node.node_type.as_str(), "harness_step" | "skill"));
+        Ok(Grant {
+            trust: if node.node_type == "bun" {
+                Trust::RequiresIsolation
+            } else {
+                Trust::Trusted
+            },
+            id: Uuid::new_v4(),
+            worker,
+            root: self.root.clone(),
+            run,
+            scope: self.scope,
+            node,
+            endpoint: provider.map(|reference| reference.endpoint),
+            credential: provider.map(|reference| reference.credential),
+            quota: QUOTA,
+        })
+    }
+
+    pub async fn execute(
+        &self,
+        client: Coordinator,
+        cancel: CancellationToken,
+    ) -> Result<RunReport> {
+        let run = client.submit(self.launch.clone()).await?;
+        let mut failure = None;
+        while client.status(run).await?.is_none() {
+            if cancel.is_cancelled() {
+                client.cancel(run).await?;
+                break;
+            }
+            let attempt = client.pending(run).await?.into_iter().next();
+            let Some(attempt) = attempt else {
+                if client.status(run).await?.is_some() {
+                    break;
+                }
+                bail!("No ready step. Verify the last attempt before retrying")
+            };
+            let result = async {
+                let grant = self.grant(run, client.local_worker_id(), &attempt.node)?;
+                client
+                    .dispatch_trusted(
+                        &grant,
+                        attempt.id,
+                        Duration::from_secs(300),
+                        cancel.clone(),
+                        None,
+                    )
+                    .await
+            }
+            .await;
+            if let Err(error) = result {
+                if !cancel.is_cancelled() {
+                    failure = Some(error.to_string());
+                }
+                client.cancel(run).await?;
+                break;
+            }
+        }
+        let status = client.status(run).await?.context("Run has not stopped")?;
+        let mut diffs = Vec::new();
+        for event in client.events(run, 0).await? {
+            if let RunEvent::Succeeded { outputs, .. } = event {
+                diffs.extend(
+                    outputs
+                        .into_iter()
+                        .filter(|output| output.port == "diff")
+                        .map(|output| output.id),
+                );
+            }
+        }
+        Ok(RunReport {
+            run,
+            status,
+            diffs,
+            failure,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

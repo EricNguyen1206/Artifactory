@@ -127,7 +127,7 @@ impl Template {
         Ok(draft)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             !self.name.trim().is_empty() && self.name.chars().count() <= 40,
             "Use a name of 1–40 characters"

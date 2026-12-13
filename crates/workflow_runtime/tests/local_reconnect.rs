@@ -36,6 +36,36 @@ mod local_reconnect {
         })
     }
 
+    #[tokio::test]
+    async fn builder_canvas_stop_fences_dispatch_and_checks_profile() -> Result<()> {
+        let root = private_root()?;
+        let profile = Uuid::new_v4();
+        let mut child = start(root.path())?;
+        let client = Coordinator::new(root.path(), profile)?;
+        let run = client.submit(launch(profile)?).await?;
+        assert!(
+            Coordinator::new(root.path(), Uuid::new_v4())?
+                .cancel(run)
+                .await
+                .is_err()
+        );
+        assert_eq!(client.pending(run).await?.len(), 1);
+        assert_eq!(client.status(run).await?, None);
+        client.cancel(run).await?;
+        client.cancel(run).await?;
+        assert!(client.pending(run).await?.is_empty());
+        assert_eq!(
+            client.status(run).await?,
+            Some(workflow_core::RunStatus::Canceled)
+        );
+        assert_eq!(
+            client.events(run, 0).await?,
+            vec![RunEvent::Start, RunEvent::Cancel]
+        );
+        child.kill().await?;
+        Ok(())
+    }
+
     async fn raw_submit(
         root: &Path,
         profile: Uuid,

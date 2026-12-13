@@ -39,7 +39,10 @@ struct PaintedEdge {
     color: Hsla,
 }
 
+pub use crate::panel::builder::{GraphEdit, Viewport};
+
 pub struct WorkflowView {
+    pub(crate) builder: Option<crate::panel::builder::BuilderCanvas>,
     workflow: WorkflowGraph,
     workflows_dir: PathBuf,
     cwd: PathBuf,
@@ -53,7 +56,7 @@ pub struct WorkflowView {
     label_editor: Entity<Editor>,
     primary_editor: Entity<Editor>,
     secondary_editor: Entity<Editor>,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
 }
 
 impl WorkflowView {
@@ -84,6 +87,7 @@ impl WorkflowView {
         });
 
         let mut view = Self {
+            builder: None,
             workflow,
             workflows_dir,
             cwd,
@@ -1652,6 +1656,9 @@ impl Item for WorkflowView {
     }
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
+        if self.builder.is_some() {
+            return "Workflow Builder".into();
+        }
         SharedString::from(self.workflow.name.clone())
     }
 
@@ -1669,7 +1676,10 @@ impl Item for WorkflowView {
 }
 
 impl Render for WorkflowView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.builder.is_some() {
+            return self.render_builder(window, cx);
+        }
         let analysis = self.workflow.analyze_topology();
         let editor_bg = cx.theme().colors().editor_background;
         let toolbar_bg = cx.theme().colors().toolbar_background;
@@ -1712,10 +1722,16 @@ impl Render for WorkflowView {
                     .child(self.render_board(&analysis, cx))
                     .child(self.render_inspector(&analysis, cx)),
             )
+            .into_any_element()
     }
 }
 
-fn paint_arrowhead(window: &mut Window, from: Point<Pixels>, tip: Point<Pixels>, color: Hsla) {
+pub(crate) fn paint_arrowhead(
+    window: &mut Window,
+    from: Point<Pixels>,
+    tip: Point<Pixels>,
+    color: Hsla,
+) {
     let delta_x = f32::from(tip.x - from.x);
     let delta_y = f32::from(tip.y - from.y);
     let length = (delta_x * delta_x + delta_y * delta_y).sqrt();

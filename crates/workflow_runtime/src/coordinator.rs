@@ -24,7 +24,7 @@ use tokio::{
 };
 use uuid::Uuid;
 use workflow_core::{
-    Binding, CoordinatorRef, ExecutionPlan, GraphV2, Node, NodeKind, RunEvent, validate,
+    Binding, CoordinatorRef, ExecutionPlan, GraphV2, Node, NodeKind, RunEvent, RunStatus, validate,
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -57,6 +57,8 @@ const DEADLINE: Duration = Duration::from_secs(5);
 enum Request {
     Ping,
     Pending { run: Uuid },
+    Status { run: Uuid },
+    Cancel { run: Uuid },
     Dispatch(Box<Dispatch>),
     Submit(Box<Launch>),
     Events { run: Uuid, after: u64 },
@@ -65,6 +67,7 @@ enum Request {
 #[derive(Serialize, Deserialize)]
 enum Reply {
     Ready,
+    Status(Option<RunStatus>),
     Pending(Vec<workflow_core::Attempt>),
     Run(Uuid),
     Events {
@@ -368,6 +371,20 @@ impl Coordinator {
         local_worker_id(&self.root, self.profile)
     }
 
+    pub async fn status(&self, run: Uuid) -> Result<Option<RunStatus>> {
+        match self.call(Request::Status { run }).await? {
+            Reply::Status(status) => Ok(status),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
+    pub async fn cancel(&self, run: Uuid) -> Result<()> {
+        match self.call(Request::Cancel { run }).await? {
+            Reply::Ready => Ok(()),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
     pub async fn pending(&self, run: Uuid) -> Result<Vec<workflow_core::Attempt>> {
         match self.call(Request::Pending { run }).await? {
             Reply::Pending(attempts) => Ok(attempts),
@@ -493,6 +510,39 @@ async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply>
     match request {
         Request::Ping => Ok(Reply::Ready),
         Request::Dispatch(_) => Err(CoordinatorError::Denied.into()),
+        Request::Status { run } | Request::Cancel { run } => {
+            ensure!(
+                store.owns_run(profile, run).await?,
+                CoordinatorError::Denied
+            );
+            loop {
+                let sequence = store.sequence(run).await?;
+                let status = store
+                    .commands(run, sequence)
+                    .await?
+                    .into_iter()
+                    .find_map(|command| {
+                        if let workflow_core::Command::Finish(status) = command {
+                            Some(status)
+                        } else {
+                            None
+                        }
+                    });
+                if matches!(request, Request::Status { .. }) {
+                    return Ok(Reply::Status(status));
+                }
+                if status.is_some() {
+                    return Ok(Reply::Ready);
+                }
+                match store.apply(run, sequence, RunEvent::Cancel).await {
+                    Ok(_) => return Ok(Reply::Ready),
+                    Err(error) if matches!(error.downcast_ref(), Some(StoreError::Conflict)) => {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         Request::Pending { run } => {
             ensure!(
                 store.owns_run(profile, run).await?,
