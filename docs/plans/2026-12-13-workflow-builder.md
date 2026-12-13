@@ -113,11 +113,13 @@ Evidence — 56 tests passed including 12 IPC and helper tests. Ad hoc macOS hel
 
 **Interfaces:** Consume Command::Dispatch. Use agent_harness::CancellationToken. Define Job with immutable inputs, grant, attempt and deadlines, ArtifactRef with scoped locator, hash, size and media type and async `Worker::execute(&self, job: Job, cancel: CancellationToken) -> Result<Vec<ArtifactRef>>`.
 
-- [ ] Add failing `worker_scope` assertions → `sibling_profile_read_denied; secret_absent_from_events; checksum_mismatch_rejected; revoked_grant_cancels; context_and_skill_reach_fake_harness`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime worker_scope`. Confirm failure on the missing behavior.
-- [ ] Extract context, harness, model and skill behavior from execute_node using agent_harness. Stream files and redact events. Bind grants to profile, path, tool and endpoint. Use disposable worktrees and show diffs before applying. Bridge saved DB queries via db_client only with a connected authorized host. Report missing host as waiting. Test symlink escape, quota and disconnect.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime worker_scope`. Require PASS.
-- [ ] Commit `Run authorized native steps`.
+- [x] Add failing `worker_scope` assertions → `sibling_profile_read_denied; secret_absent_from_events; checksum_mismatch_rejected; revoked_grant_cancels; context_and_skill_reach_fake_harness`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime worker_scope`. Confirm failure on the missing behavior.
+- [x] Extract context, harness, model and skill behavior from execute_node using agent_harness. Stream files and redact events. Bind grants to profile, path, tool and endpoint. Use disposable worktrees and show diffs before applying. Bridge saved DB queries via db_client only with a connected authorized host. Report missing host as waiting. Test symlink escape, quota and disconnect.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime worker_scope`. Require PASS.
+- [x] Commit `Run authorized native steps`.
+
+Evidence — 74 workflow and 60 Claude tests passed. OpenCode timeout reproduced on baseline. Trusted native execution limited to configured macOS Claude. Manual approval wiring in task 10.
 
 ### Task 7. Install and roll back Builder contributions
 
@@ -125,11 +127,13 @@ Evidence — 56 tests passed including 12 IPC and helper tests. Ad hoc macOS hel
 
 **Interfaces:** Consume ExtensionManifest and ExtensionStore. Add WorkflowContribution with api_version, entry and capabilities and ExtensionStore::workflow_contribution(&self) -> Option<WorkflowContribution>.
 
-- [ ] Add failing `workflow_package` assertions → `failed_upgrade_keeps_old_digest; pinned_run_survives_disable; new_launch_denied; uninstall_preserves_graph; legacy_manifests_parse`.
-- [ ] Run `rtk cargo test --locked -p extension_host workflow_package`. Confirm failure on the missing behavior.
-- [ ] Use host API version 1. Validate package paths, schemas, command bindings and capabilities before atomic activation. Support local install, enable, disable, update and removal. Retain referenced digests until runs finish. Do not load native plugin code.
-- [ ] Repeat `rtk cargo test --locked -p extension_host workflow_package`. Require PASS.
-- [ ] Commit `Install and roll back Builder contributions`.
+- [x] Add failing `workflow_package` assertions → `failed_upgrade_keeps_old_digest; pinned_run_survives_disable; new_launch_denied; uninstall_preserves_graph; legacy_manifests_parse`.
+- [x] Run `rtk cargo test --locked -p extension_host workflow_package`. Confirm failure on the missing behavior.
+- [x] Use host API version 1. Validate package paths, schemas, command bindings and capabilities before atomic activation. Support local install, enable, disable, update and removal. Retain referenced digests until runs finish. Do not load native plugin code.
+- [x] Repeat `rtk cargo test --locked -p extension_host workflow_package`. Require PASS.
+- [x] Commit `Install and roll back Builder contributions`.
+
+Evidence — 9 package cases and 54 host tests passed after delayed-update fix. Native install smoke pending.
 
 ### Task 8. Bind one editor and reusable templates
 
@@ -137,11 +141,13 @@ Evidence — 56 tests passed including 12 IPC and helper tests. Ad hoc macOS hel
 
 **Interfaces:** Consume workflow_contribution and Document. Add WorkflowPanel::set_builder_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) and `TemplateStore::instantiate(&self, id: Uuid, version: u32) -> Result<NodeV2>`.
 
-- [ ] Add failing `builder_activation` assertions → `workspace_action_count == 1; fallback_keeps_unsaved_document; duplicate_template_rejected; copied_prompt_unchanged; exported_secrets == 0; personal_templates_exclude_company`.
-- [ ] Run `rtk cargo test --locked -p ai_workflow builder_activation`. Confirm failure on the missing behavior.
-- [ ] Register once at workspace creation and observe host changes. Require explicit legacy profile assignment. Implement actor, utility and domain palette entries from the spec. Save from scratch or selection with named ports, worker, mode, prompt, icon and color. Validate import, sanitize export, pin instances and preview upgrades. Preserve unresolved node configuration.
-- [ ] Repeat `rtk cargo test --locked -p ai_workflow builder_activation`. Require PASS.
-- [ ] Commit `Bind one editor and reusable templates`.
+- [x] Add failing `builder_activation` assertions → `workspace_action_count == 1; fallback_keeps_unsaved_document; duplicate_template_rejected; copied_prompt_unchanged; exported_secrets == 0; personal_templates_exclude_company`.
+- [x] Run `rtk cargo test --locked -p ai_workflow builder_activation`. Confirm failure on the missing behavior.
+- [x] Register once at workspace creation and observe host changes. Require explicit legacy profile assignment. Implement actor, utility and domain palette entries from the spec. Save from scratch or selection with named ports, worker, mode, prompt, icon and color. Validate import, sanitize export, pin instances and preview upgrades. Preserve unresolved node configuration.
+- [x] Repeat `rtk cargo test --locked -p ai_workflow builder_activation`. Require PASS.
+- [x] Commit `Bind one editor and reusable templates`.
+
+Evidence — 18 focused and 94 combined UI/host tests passed with workspace/test-support. Explicit unlock and interrupted assignment regression covered.
 
 ### Task 9. Execute a packaged Bun node in isolation
 
@@ -149,11 +155,13 @@ Evidence — 56 tests passed including 12 IPC and helper tests. Ad hoc macOS hel
 
 **Interfaces:** Consume Job and ArtifactRef. Add async `run_bun(job: Job, cancel: CancellationToken) -> Result<Vec<ArtifactRef>>`.
 
-- [ ] Add failing `bun_isolation` assertions → `native_graph_starts_without_bun; normalized_output_matches_schema; timeout_kills_child; unscoped_access_denied; missing_isolation_blocks_start`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime bun_isolation`. Confirm failure on the missing behavior.
-- [ ] Use a pinned Bun image in an isolated managed container on supported hosts. Mount only declared inputs read-only and a private output directory. Disable ambient network, credentials and Docker socket. Limit CPU, memory, time and bytes. Validate one JSON request and response. Include a real local sandbox smoke run alongside fake launcher tests.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime bun_isolation`. Require PASS.
-- [ ] Commit `Execute a packaged Bun node in isolation`.
+- [x] Add failing `bun_isolation` assertions → `native_graph_starts_without_bun; normalized_output_matches_schema; timeout_kills_child; unscoped_access_denied; missing_isolation_blocks_start`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime bun_isolation`. Confirm failure on the missing behavior.
+- [x] Use a pinned Bun image in an isolated managed container on supported hosts. Mount only declared inputs read-only and a private output directory. Disable ambient network, credentials and Docker socket. Limit CPU, memory, time and bytes. Validate one JSON request and response. Include a real local sandbox smoke run alongside fake launcher tests.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime bun_isolation`. Require PASS.
+- [x] Commit `Execute a packaged Bun node in isolation`.
+
+Evidence — 59 core/runtime tests with two real Docker smoke tests passed. Bun runs embedded normalize.ts only.
 
 ### Task 10. Edit the approved graph on the native canvas
 
