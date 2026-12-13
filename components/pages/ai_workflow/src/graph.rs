@@ -103,6 +103,31 @@ pub fn save_workflow(dir: &Path, workflow: &WorkflowGraph) -> Result<PathBuf> {
     Ok(file_path)
 }
 
+pub fn save_builder(directory: &Path, previous: Option<&GraphV2>, graph: &GraphV2) -> Result<()> {
+    ensure!(
+        graph.version == 2
+            && !graph.profile.is_nil()
+            && graph.workspace.is_some_and(|id| !id.is_nil()),
+        "Missing Builder profile or workspace"
+    );
+    fs::create_dir_all(directory)?;
+    let path = directory.join(format!("{}.json", graph.id));
+    let _guard = lock_directory(&path)?;
+    if let Some(previous) = previous {
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        ensure!(
+            previous.profile == graph.profile
+                && previous.workspace == graph.workspace
+                && stored
+                    == serde_json::from_slice::<serde_json::Value>(&serde_json::to_vec(previous)?)?,
+            "Workflow changed or has unknown fields. Reopen before saving"
+        );
+    } else {
+        ensure!(!path.try_exists()?, "Workflow already exists");
+    }
+    atomic_write(&path, &serde_json::to_vec_pretty(graph)?)
+}
+
 pub fn delete_workflow(dir: &Path, workflow_id: Uuid) -> Result<()> {
     let file_path = dir.join(format!("{workflow_id}.json"));
     if !dir.try_exists()? {
@@ -171,6 +196,12 @@ pub fn preview_upgrade(path: &Path, profile: Uuid) -> Result<UpgradePreview> {
 }
 
 impl UpgradePreview {
+    pub fn in_workspace(mut self, workspace: Uuid) -> Result<Self> {
+        ensure!(!workspace.is_nil(), "Choose a workspace before upgrading");
+        self.graph.workspace = Some(workspace);
+        Ok(self)
+    }
+
     pub fn graph(&self) -> &GraphV2 {
         &self.graph
     }
@@ -184,6 +215,10 @@ impl UpgradePreview {
         let serialized = serde_json::to_vec_pretty(&self.graph)?;
         let backup = self.path.with_extension("v1.bak");
         atomic_write(&backup, &self.original).context("Failed to back up workflow")?;
+        atomic_write(
+            &self.path.with_extension("v1.scope"),
+            &serde_json::to_vec(&(self.graph.profile, self.graph.workspace))?,
+        )?;
         atomic_write(&self.path, &serialized).context("Failed to replace workflow")?;
         Ok(self.graph)
     }
@@ -202,7 +237,14 @@ pub fn restore_legacy(path: &Path) -> Result<()> {
         anyhow::bail!("Only an upgraded V2 graph can be restored");
     };
     let backup = fs::read(path.with_extension("v1.bak"))?;
-    let expected = require_legacy(path, &backup)?.to_v2(graph.profile)?;
+    let scope = path.with_extension("v1.scope");
+    let (profile, workspace) = if scope.try_exists()? {
+        serde_json::from_slice(&fs::read(&scope)?)?
+    } else {
+        (graph.profile, None)
+    };
+    let mut expected = require_legacy(path, &backup)?.to_v2(profile)?;
+    expected.workspace = workspace;
     ensure!(
         serde_json::to_vec_pretty(&expected)? == current,
         "Workflow changed since upgrade"

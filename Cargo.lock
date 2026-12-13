@@ -255,6 +255,7 @@ dependencies = [
  "anyhow",
  "db_client",
  "editor",
+ "extension_host",
  "futures",
  "gpui",
  "gpui_tokio",

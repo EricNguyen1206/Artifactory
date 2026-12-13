@@ -6,6 +6,7 @@ pub mod graph;
 pub mod local_services;
 pub mod panel;
 pub mod runner;
+pub mod templates;
 
 use gpui::{App, actions};
 use workspace::Workspace;
@@ -26,8 +27,16 @@ actions!(
     ]
 );
 
-pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
+struct WorkflowActions {
+    _registration: gpui::Subscription,
+}
+impl gpui::Global for WorkflowActions {}
+
+pub fn init(cx: &mut App) -> bool {
+    if cx.has_global::<WorkflowActions>() {
+        return false;
+    }
+    let subscription = cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace
             .register_action(|workspace, _: &ToggleFocus, window, cx| {
                 workspace.toggle_panel_focus::<WorkflowPanel>(window, cx);
@@ -36,14 +45,13 @@ pub fn init(cx: &mut App) {
                 workspace.focus_panel::<WorkflowPanel>(window, cx);
                 if let Some(panel) = workspace.panel::<WorkflowPanel>(cx) {
                     panel.update(cx, |panel, cx| {
-                        panel.create_from_template(
-                            WorkflowGraph::template_agents_skill_loop(),
-                            window,
-                            cx,
-                        );
+                        panel.new_workflow(window, cx);
                     });
                 }
             });
-    })
-    .detach();
+    });
+    cx.set_global(WorkflowActions {
+        _registration: subscription,
+    });
+    true
 }

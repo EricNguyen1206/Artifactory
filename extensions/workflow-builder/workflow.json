@@ -7,16 +7,331 @@
   },
   "palette": [
     {
-      "id": "agent",
-      "label": "Agent",
-      "category": "actor",
+      "id": "agent", "label": "Agent", "category": "actor",
       "ports": [
-        { "name": "task", "direction": "input", "kind": "text", "required": true },
-        { "name": "result", "direction": "output", "kind": "text", "required": false }
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "planner", "label": "Planner", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "reviewer", "label": "Reviewer", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "architect", "label": "Architect", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "decider", "label": "Decider", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "true", "direction": "output", "kind": "flow", "required": false},
+        {"name": "false", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "coder", "label": "Coder", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "editor", "label": "Editor", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "critic", "label": "Critic", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "devils-advocate", "label": "Devil’s Advocate", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "moderator", "label": "Moderator", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "deployer", "label": "Deployer", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "custom", "label": "Custom", "category": "actor",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "start", "label": "Start", "category": "utility",
+      "ports": [
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "context-bucket", "label": "Context Bucket", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "document", "label": "Document", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "url", "label": "URL", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "s3", "label": "S3", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "loop-start", "label": "Loop Start", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "loop-end", "label": "Loop End", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "decision", "label": "Decision", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "true", "direction": "output", "kind": "flow", "required": false},
+        {"name": "false", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "router", "label": "Router", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "agent-skill", "label": "Agent Skill", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "database", "label": "Database", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "approval", "label": "Approval", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "true", "direction": "output", "kind": "flow", "required": false},
+        {"name": "false", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "search", "label": "Search", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "revise", "label": "Revise", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "bun", "label": "Bun", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "script", "label": "Script", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "video", "label": "Video", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "voiceover", "label": "Voiceover", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "music", "label": "Music", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "render", "label": "Render", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "publish", "label": "Publish", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "frontend", "label": "Frontend", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "backend", "label": "Backend", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "aws", "label": "AWS", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "comfyui", "label": "ComfyUI", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "floci-docker", "label": "Floci Docker", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "aws-deploy", "label": "AWS Deploy", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "dev-tests", "label": "Dev Tests", "category": "domain",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
       ]
     }
   ],
   "templates": [
-    { "id": "single-agent", "label": "Single agent", "nodes": ["agent"] }
+    {"id": "single-agent", "label": "Single agent", "nodes": ["agent"]},
+    {"id": "youtube", "label": "YouTube", "nodes": ["start", "planner", "script", "comfyui", "video", "voiceover", "music", "render", "approval", "publish"]},
+    {"id": "fullstack", "label": "Fullstack", "nodes": ["start", "planner", "architect", "frontend", "backend", "floci-docker", "dev-tests", "reviewer", "approval", "aws-deploy"]}
   ]
 }

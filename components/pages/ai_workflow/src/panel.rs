@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, ensure};
+use editor::Editor;
+use extension_host::{ExtensionStore, WorkflowContribution};
 use gpui::{
     Action, AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, WeakEntity,
@@ -22,9 +24,239 @@ use crate::graph::{
 };
 use crate::runner::discover_workspace_context_files;
 
+use crate::templates::{Profile, Shape, Template, TemplateStore, preset};
+use workflow_core::{
+    CoordinatorRef, Edge, EdgeBranch, EdgeKind, Endpoint, ExecutionPolicy, GraphV2, Node,
+};
+
+#[derive(Default)]
+pub(crate) struct BuilderState {
+    pub enabled: bool,
+    pub package: Option<WorkflowContribution>,
+    pub library: Option<TemplateStore>,
+    pub document: Option<GraphV2>,
+    pub saved: Option<GraphV2>,
+    pub selected: Option<String>,
+    editing: Option<TemplateForm>,
+    upgrade: Option<crate::graph::UpgradePreview>,
+    proposal: Option<Node>,
+    busy: bool,
+    expanded: bool,
+}
+
+impl BuilderState {
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    pub fn resolved(&self, node: &Node) -> bool {
+        if let Some(id) = node.node_type.strip_prefix("template:") {
+            return Uuid::parse_str(id)
+                .ok()
+                .and_then(|id| self.library.as_ref()?.instantiate(id, node.version).ok())
+                .is_some_and(|pinned| pinned.ports == node.ports);
+        }
+        node.version == 1
+            && (matches!(
+                node.node_type.as_str(),
+                "harness_step" | "skill" | "context_file" | "db_query" | "condition_loop"
+            ) || self.package.as_ref().is_some_and(|package| {
+                package
+                    .configuration
+                    .palette
+                    .iter()
+                    .any(|schema| schema.id == node.node_type && schema.ports == node.ports)
+            }))
+    }
+
+    fn selected(&self) -> Result<&Node> {
+        self.document
+            .as_ref()
+            .and_then(|graph| {
+                graph
+                    .nodes
+                    .iter()
+                    .find(|node| Some(&node.id) == self.selected.as_ref())
+            })
+            .context("Select a node")
+    }
+
+    fn open(&mut self, graph: GraphV2, saved: bool) -> Result<()> {
+        ensure!(!self.busy, "Wait for the current operation to finish");
+        ensure!(self.document == self.saved, "Save the open draft first");
+        ensure!(
+            self.library
+                .as_ref()
+                .is_some_and(|library| library.owns(&graph)),
+            "Choose a workflow in this workspace"
+        );
+        self.selected = graph.nodes.first().map(|node| node.id.clone());
+        self.proposal = None;
+        self.saved = saved.then(|| graph.clone());
+        self.document = Some(graph);
+        Ok(())
+    }
+
+    fn start(&mut self, name: &str, presets: &[String]) -> Result<()> {
+        let library = self.library.as_ref().context("Assign a profile first")?;
+        let mut graph = GraphV2 {
+            version: 2,
+            id: Uuid::new_v4(),
+            name: name.into(),
+            description: String::new(),
+            cwd: None,
+            profile: library.profile,
+            workspace: Some(library.workspace),
+            coordinator: CoordinatorRef::Local,
+            revision: 1,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+        let package = self.package.as_ref().context("Enable Builder")?;
+        for id in presets {
+            let entry = package
+                .configuration
+                .palette
+                .iter()
+                .find(|entry| entry.id == *id)
+                .context("Missing preset")?;
+            let mut node = preset(entry)?;
+            node.x = graph.nodes.len() as f32 * 260.;
+            if let Some(previous) = graph.nodes.last() {
+                let decision = previous.ports.iter().any(|port| port.name == "true");
+                graph.edges.push(Edge {
+                    id: Uuid::new_v4().to_string(),
+                    from: Endpoint {
+                        node: previous.id.clone(),
+                        port: if decision { "true" } else { "out" }.into(),
+                    },
+                    to: Endpoint {
+                        node: node.id.clone(),
+                        port: "in".into(),
+                    },
+                    branch: if decision {
+                        EdgeBranch::OnTrue
+                    } else {
+                        EdgeBranch::Always
+                    },
+                    kind: EdgeKind::Flow,
+                });
+            }
+            graph.nodes.push(node);
+        }
+        self.open(graph, false)
+    }
+
+    fn insert(&mut self, mut node: Node) -> Result<()> {
+        if self.document.is_none() {
+            self.start("New workflow", &[])?;
+        }
+        let graph = self.document.as_mut().context("Open a workflow")?;
+        node.x = graph.nodes.len() as f32 * 260.;
+        self.proposal = None;
+        self.selected = Some(node.id.clone());
+        graph.nodes.push(node);
+        Ok(())
+    }
+}
+
+struct TemplateForm {
+    base: Option<(Uuid, u32)>,
+    name: Entity<Editor>,
+    prompt: Entity<Editor>,
+    worker: Entity<Editor>,
+    ports: Entity<Editor>,
+    icon: Entity<Editor>,
+    color: Entity<Editor>,
+    shape: Shape,
+    mode: ExecutionPolicy,
+    settings: Entity<Editor>,
+}
+
+impl TemplateForm {
+    fn new(
+        base: Option<(Uuid, u32)>,
+        draft: Template,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self> {
+        let mut settings = serde_json::to_value(&draft)?;
+        let fields = settings
+            .as_object_mut()
+            .context("Template settings unavailable")?;
+        for key in [
+            "name", "prompt", "worker", "ports", "icon", "color", "mode", "shape",
+        ] {
+            fields.remove(key);
+        }
+        let mut editor = |text: String, multiline: bool| {
+            cx.new(|cx| {
+                let mut field = if multiline {
+                    Editor::multi_line(window, cx)
+                } else {
+                    Editor::single_line(window, cx)
+                };
+                field.set_text(text, window, cx);
+                field
+            })
+        };
+        Ok(Self {
+            base,
+            icon: editor(draft.icon, false),
+            color: editor(draft.color, false),
+            mode: draft.mode,
+            shape: draft.shape,
+            name: editor(draft.name, false),
+            prompt: editor(draft.prompt, true),
+            worker: editor(
+                draft
+                    .worker
+                    .map(|worker| worker.to_string())
+                    .unwrap_or_default(),
+                false,
+            ),
+            ports: editor(serde_json::to_string_pretty(&draft.ports)?, true),
+            settings: editor(serde_json::to_string_pretty(&settings)?, true),
+        })
+    }
+
+    fn read(&self, cx: &App) -> Result<Template> {
+        let worker = self.worker.read(cx).text(cx);
+        let mut value: serde_json::Value = serde_json::from_str(&self.settings.read(cx).text(cx))
+            .map_err(|_| anyhow::anyhow!("Invalid settings JSON"))?;
+        let fields = value
+            .as_object_mut()
+            .context("Use a JSON object for settings")?;
+        fields.insert("icon".into(), self.icon.read(cx).text(cx).into());
+        fields.insert("color".into(), self.color.read(cx).text(cx).into());
+        fields.insert("shape".into(), serde_json::to_value(&self.shape)?);
+        fields.insert("mode".into(), serde_json::to_value(self.mode)?);
+        fields.insert("name".into(), self.name.read(cx).text(cx).into());
+        fields.insert("prompt".into(), self.prompt.read(cx).text(cx).into());
+        fields.insert(
+            "worker".into(),
+            if worker.trim().is_empty() {
+                serde_json::Value::Null
+            } else {
+                worker.trim().into()
+            },
+        );
+        fields.insert(
+            "ports".into(),
+            serde_json::from_str(&self.ports.read(cx).text(cx))
+                .map_err(|_| anyhow::anyhow!("Invalid ports JSON"))?,
+        );
+        serde_json::from_value(value)
+            .map_err(|_| anyhow::anyhow!("Check worker UUID, port schema and settings"))
+    }
+}
+
 const WORKFLOW_PANEL_KEY: &str = "AiWorkflowPanel";
 
 pub struct WorkflowPanel {
+    pub(crate) builder: BuilderState,
+    project_root: Option<PathBuf>,
+    _host: Option<gpui::Subscription>,
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     position: DockPosition,
@@ -36,18 +268,556 @@ pub struct WorkflowPanel {
 }
 
 impl WorkflowPanel {
+    pub fn set_builder_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.builder.set_enabled(enabled);
+        cx.notify();
+    }
+
+    pub fn new_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.builder.busy {
+            self.status_message = Some(("Wait for the current save to finish".into(), true));
+            cx.notify();
+            return;
+        }
+        if !self.builder.enabled {
+            self.create_from_template(WorkflowGraph::template_agents_skill_loop(), window, cx);
+        } else {
+            self.status_message = self
+                .builder
+                .start("New workflow", &[])
+                .err()
+                .map(|error| (error.to_string().into(), true));
+            cx.notify();
+        }
+    }
+
+    fn library_operation(
+        &mut self,
+        cx: &mut Context<Self>,
+        operation: impl FnOnce(&mut TemplateStore) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let mut library = self.builder.library.clone().context("Choose a profile")?;
+        self.builder.busy = true;
+        self.persistence.submit(
+            cx,
+            move || {
+                operation(&mut library)?;
+                Ok(library)
+            },
+            |panel, result, _| {
+                panel.builder.busy = false;
+                match result {
+                    Ok(library) => {
+                        panel.builder.library = Some(library);
+                        panel.builder.editing = None;
+                        panel.status_message = Some(("Saved to My Nodes".into(), false));
+                    }
+                    Err(error) => panel.status_message = Some((error.to_string().into(), true)),
+                }
+            },
+        );
+        Ok(())
+    }
+
+    fn confirm_upgrade(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        ensure!(
+            self.builder.document == self.builder.saved,
+            "Save the open draft first"
+        );
+        let preview = self.builder.upgrade.take().context("Preview the upgrade")?;
+        self.builder.busy = true;
+        self.persistence.submit(
+            cx,
+            move || preview.confirm(),
+            |panel, result, _| {
+                panel.builder.busy = false;
+                if let Err(error) = result.and_then(|graph| {
+                    let legacy = panel.workflows.iter_mut().find(|document| {
+                        matches!(document, Document::Legacy(legacy) if legacy.id == graph.id)
+                    });
+                    if let Some(document) = legacy {
+                        *document = Document::V2(graph.clone());
+                    }
+                    panel.builder.open(graph, true)
+                }) {
+                    panel.status_message = Some((error.to_string().into(), true));
+                }
+            },
+        );
+        Ok(())
+    }
+
+    fn save_draft(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        let directory = self.workflows_dir.clone();
+        let prior = self.builder.saved.clone();
+        let mut graph = self.builder.document.clone().context("No draft")?;
+        ensure!(
+            self.builder
+                .library
+                .as_ref()
+                .is_some_and(|library| library.owns(&graph)),
+            "Workflow no longer belongs to this workspace"
+        );
+        if prior.is_some() {
+            graph.revision = graph
+                .revision
+                .checked_add(1)
+                .context("Revision limit reached")?;
+        }
+        self.builder.busy = true;
+        self.persistence.submit(
+            cx,
+            move || {
+                crate::graph::save_builder(&directory, prior.as_ref(), &graph)?;
+                Ok(graph)
+            },
+            |panel, result, _| {
+                panel.builder.busy = false;
+                match result {
+                    Ok(graph) => {
+                        panel.workflows.retain(|entry| {
+                            !matches!(entry, Document::V2(existing) if existing.id == graph.id)
+                        });
+                        panel.workflows.push(Document::V2(graph.clone()));
+                        panel.builder.saved = Some(graph.clone());
+                        panel.builder.document = Some(graph);
+                    }
+                    Err(error) => panel.status_message = Some((error.to_string().into(), true)),
+                }
+            },
+        );
+        Ok(())
+    }
+
+    fn builder_controls(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut controls = Vec::new();
+        let builder = &self.builder;
+        if !builder.enabled {
+            return controls;
+        }
+        macro_rules! label {
+            ($text:expr) => {
+                controls.push(
+                    Typography::new($text)
+                        .size(LabelSize::Small)
+                        .into_any_element(),
+                )
+            };
+        }
+        macro_rules! action {
+            ($id:expr,$name:expr,$handler:expr) => {{
+                let control = Button::new(SharedString::from($id), $name);
+                let handler = $handler;
+                controls.push(
+                    control
+                        .on_click(cx.listener(move |panel, _, window, cx| {
+                            panel.status_message = None;
+                            let result: Result<()> = handler(panel, window, cx);
+                            if let Err(error) = result {
+                                panel.status_message = Some((error.to_string().into(), true));
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }};
+        }
+        if builder.busy {
+            label!("Saving…");
+            return controls;
+        }
+        let Some(library) = builder.library.as_ref() else {
+            label!("Assign this project to a profile");
+            for kind in [Profile::Personal, Profile::Company] {
+                action!(
+                    format!("assign-{kind:?}"),
+                    format!("{kind:?}"),
+                    move |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                        let root = panel
+                            .project_root
+                            .clone()
+                            .context("Open a local project first")?;
+                        let directory = panel.workflows_dir.clone();
+                        panel.builder.busy = true;
+                        panel.persistence.submit(
+                            cx,
+                            move || TemplateStore::bind(&directory, &root, kind),
+                            |panel, result, _| {
+                                panel.builder.busy = false;
+                                match result {
+                                    Ok(library) => panel.builder.library = Some(library),
+                                    Err(error) => {
+                                        panel.status_message =
+                                            Some((error.to_string().into(), true))
+                                    }
+                                }
+                            },
+                        );
+                        Ok(())
+                    }
+                );
+            }
+            return controls;
+        };
+        label!(format!("Workflow Builder · {:?}", library.kind));
+        if let Some(form) = &builder.editing {
+            label!("Custom Node · Never paste secrets");
+            action!(
+                "node-shape",
+                format!("Shape · {:?} ↻", form.shape),
+                |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                    let form = panel.builder.editing.as_mut().context("Open Custom Node")?;
+                    form.shape = match form.shape {
+                        Shape::Trigger => Shape::Action,
+                        Shape::Action => Shape::Decision,
+                        Shape::Decision => Shape::Trigger,
+                    };
+                    Ok(())
+                }
+            );
+            action!(
+                "node-mode",
+                format!("Mode · {:?} ↻", form.mode),
+                |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                    let form = panel.builder.editing.as_mut().context("Open Custom Node")?;
+                    form.mode = match form.mode {
+                        ExecutionPolicy::Automatic => ExecutionPolicy::Manual,
+                        ExecutionPolicy::Manual => ExecutionPolicy::Approval,
+                        ExecutionPolicy::Approval => ExecutionPolicy::Automatic,
+                    };
+                    Ok(())
+                }
+            );
+            for (name, field, height) in [
+                ("Name", &form.name, 32.),
+                ("Icon", &form.icon, 32.),
+                ("Color · #RRGGBB", &form.color, 32.),
+                ("Prompt", &form.prompt, 92.),
+                ("Worker UUID · blank for default", &form.worker, 32.),
+                (
+                    "Named ports · flow, text, json, artifact",
+                    &form.ports,
+                    160.,
+                ),
+                ("Harness, model, reasoning and tools", &form.settings, 180.),
+            ] {
+                label!(name);
+                controls.push(
+                    div()
+                        .w_full()
+                        .h(px(height))
+                        .flex_shrink_0()
+                        .child(field.clone())
+                        .into_any_element(),
+                );
+            }
+            action!(
+                "save-node",
+                "Save to My Nodes",
+                |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    let form = panel.builder.editing.as_ref().context("Open Custom Node")?;
+                    let draft = form.read(cx)?;
+                    let base = form.base;
+                    panel.library_operation(cx, move |store| store.save(base, draft).map(|_| ()))
+                }
+            );
+            action!(
+                "cancel-node",
+                "Cancel",
+                |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                    panel.builder.editing = None;
+                    Ok(())
+                }
+            );
+            return controls;
+        }
+        if let Some(preview) = &builder.upgrade {
+            let graph = preview.graph();
+            label!(format!(
+                "Assign {} to {:?} and upgrade {} nodes? A v1 backup will be kept.",
+                graph.name,
+                library.kind,
+                graph.nodes.len()
+            ));
+            action!(
+                "confirm-upgrade",
+                "Confirm assignment",
+                |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    panel.confirm_upgrade(cx)
+                }
+            );
+            action!(
+                "cancel-upgrade",
+                "Cancel",
+                |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                    panel.builder.upgrade = None;
+                    Ok(())
+                }
+            );
+            return controls;
+        }
+        if let Some(graph) = &builder.document {
+            label!(format!("{} · {} nodes", graph.name, graph.nodes.len()));
+            if builder.document != builder.saved {
+                action!(
+                    "save-draft",
+                    "Save workflow",
+                    |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                        panel.save_draft(cx)
+                    }
+                );
+            }
+            for node in &graph.nodes {
+                let id = node.id.clone();
+                let status = if !builder.resolved(node) {
+                    "Unresolved · "
+                } else if builder.selected.as_ref() == Some(&id) {
+                    "✓ "
+                } else {
+                    ""
+                };
+                action!(
+                    format!("select-{id}"),
+                    format!("{status}{}", node.label),
+                    move |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                        panel.builder.selected = Some(id.clone());
+                        panel.builder.proposal = None;
+                        Ok(())
+                    }
+                );
+            }
+            if let Ok(node) = builder.selected() {
+                if builder.resolved(node) && node.configuration["type"] == "harness_step" {
+                    action!(
+                        "from-selection",
+                        "Save selection as Custom Node",
+                        |panel: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            panel.builder.editing = Some(TemplateForm::new(
+                                None,
+                                Template::from_node(panel.builder.selected()?)?,
+                                window,
+                                cx,
+                            )?);
+                            Ok(())
+                        }
+                    );
+                }
+                if node.node_type.starts_with("template:") {
+                    if let Some(proposed) = &builder.proposal {
+                        label!(format!(
+                            "v{} → v{} · {} · {:?} · worker {:?}\n{}",
+                            node.version,
+                            proposed.version,
+                            proposed.label,
+                            proposed.policy,
+                            proposed.worker,
+                            proposed.configuration["prompt"]
+                        ));
+                        action!(
+                            "apply-template",
+                            "Replace instance settings",
+                            |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                                let proposed = panel
+                                    .builder
+                                    .proposal
+                                    .take()
+                                    .context("Preview the upgrade")?;
+                                let current = panel
+                                    .builder
+                                    .document
+                                    .as_mut()
+                                    .and_then(|graph| {
+                                        graph.nodes.iter_mut().find(|node| node.id == proposed.id)
+                                    })
+                                    .context("Node no longer available")?;
+                                *current = proposed;
+                                Ok(())
+                            }
+                        );
+                        action!(
+                            "cancel-preview",
+                            "Cancel",
+                            |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                                panel.builder.proposal = None;
+                                Ok(())
+                            }
+                        );
+                    } else {
+                        action!(
+                            "preview-node",
+                            "Preview template upgrade",
+                            |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                                panel.builder.proposal = Some(
+                                    panel
+                                        .builder
+                                        .library
+                                        .as_ref()
+                                        .context("Missing library")?
+                                        .preview_upgrade(panel.builder.selected()?)?,
+                                );
+                                Ok(())
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        label!("My Nodes");
+        action!(
+            "new-node",
+            "+ Custom Node",
+            |panel: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                panel.builder.editing =
+                    Some(TemplateForm::new(None, Template::default(), window, cx)?);
+                Ok(())
+            }
+        );
+        action!(
+            "import-template",
+            "Import JSON from clipboard",
+            |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .context("Copy a template first")?;
+                panel.library_operation(cx, move |library| library.import(&text).map(|_| ()))
+            }
+        );
+        for (id, version, draft) in library.latest() {
+            action!(
+                format!("insert-{id}"),
+                format!("+ {} {} v{version}", draft.icon, draft.name),
+                move |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                    panel.builder.insert(
+                        panel
+                            .builder
+                            .library
+                            .as_ref()
+                            .context("Missing library")?
+                            .instantiate(id, version)?,
+                    )
+                }
+            );
+            let draft = draft.clone();
+            action!(
+                format!("edit-{id}"),
+                "Edit template",
+                move |panel: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    panel.builder.editing = Some(TemplateForm::new(
+                        Some((id, version)),
+                        draft.clone(),
+                        window,
+                        cx,
+                    )?);
+                    Ok(())
+                }
+            );
+            action!(
+                format!("export-{id}"),
+                "Copy template JSON",
+                move |panel: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    let text = panel
+                        .builder
+                        .library
+                        .as_ref()
+                        .context("Missing library")?
+                        .export(id, version)?;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    panel.status_message = Some(("Copied without worker assignment".into(), false));
+                    Ok(())
+                }
+            );
+        }
+        if let Some(package) = &builder.package {
+            for template in &package.configuration.templates {
+                let label = template.label.clone();
+                let nodes = template.nodes.clone();
+                action!(
+                    format!("recipe-{}", template.id),
+                    format!("New · {label}"),
+                    move |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| panel
+                        .builder
+                        .start(&label, &nodes)
+                );
+            }
+            action!(
+                "toggle-palette",
+                if builder.expanded {
+                    "Hide Node Palette"
+                } else {
+                    "Show Node Palette"
+                },
+                |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                    panel.builder.expanded = !panel.builder.expanded;
+                    Ok(())
+                }
+            );
+            if builder.expanded {
+                for schema in &package.configuration.palette {
+                    let id = schema.id.clone();
+                    action!(
+                        format!("preset-{id}"),
+                        format!("+ {} · {}", schema.category, schema.label),
+                        move |panel: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                            let schema = panel
+                                .builder
+                                .package
+                                .as_ref()
+                                .and_then(|package| {
+                                    package
+                                        .configuration
+                                        .palette
+                                        .iter()
+                                        .find(|schema| schema.id == id)
+                                })
+                                .context("Preset unavailable")?;
+                            panel.builder.insert(preset(schema)?)
+                        }
+                    );
+                }
+            }
+        }
+        label!("Saved workflows");
+        controls
+    }
+
     pub async fn load(
         workspace: WeakEntity<Workspace>,
         mut cx: AsyncWindowContext,
     ) -> Result<Entity<Self>> {
         workspace.update_in(&mut cx, |workspace, _window, cx| {
             let cwd = resolve_workspace_cwd(workspace, cx);
-            cx.new(|cx| Self::new(workspace.weak_handle(), cwd, cx))
+            let project = workspace.project().read(cx);
+            let root = project
+                .visible_worktrees(cx)
+                .next()
+                .filter(|_| project.is_local())
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+            cx.new(|cx| Self::with_root(workspace.weak_handle(), cwd, root, cx))
         })
     }
 
     pub fn new(workspace: WeakEntity<Workspace>, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::with_root(workspace, cwd.clone(), Some(cwd), cx)
+    }
+
+    fn with_root(
+        workspace: WeakEntity<Workspace>,
+        cwd: PathBuf,
+        project_root: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let host = ExtensionStore::try_global(cx);
         let mut panel = Self {
+            project_root,
+            builder: BuilderState::default(),
+            _host: host.as_ref().map(|host| {
+                cx.observe(host, |panel, store, cx| {
+                    let package = store.read(cx).workflow_contribution();
+                    panel.builder.package = package;
+                    panel.set_builder_enabled(panel.builder.package.is_some(), cx);
+                })
+            }),
             persistence: WorkflowIo::new(workspace.clone()),
             workspace,
             focus_handle: cx.focus_handle(),
@@ -57,6 +827,10 @@ impl WorkflowPanel {
             discovered_context_files: Vec::new(),
             status_message: None,
         };
+        if let Some(host) = host {
+            panel.builder.package = host.read(cx).workflow_contribution();
+            panel.set_builder_enabled(panel.builder.package.is_some(), cx);
+        }
         panel.load_directory(Some(cwd), cx);
         panel
     }
@@ -66,6 +840,17 @@ impl WorkflowPanel {
     }
 
     fn load_directory(&mut self, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(root) = self.project_root.clone() {
+            let directory = self.workflows_dir.clone();
+            self.persistence.submit(
+                cx,
+                move || TemplateStore::open(&directory, &root),
+                |panel, result, _| match result {
+                    Ok(library) => panel.builder.library = library,
+                    Err(error) => panel.status_message = Some((error.to_string().into(), true)),
+                },
+            );
+        }
         let directory = self.workflows_dir.clone();
         self.persistence.submit(
             cx,
@@ -80,7 +865,6 @@ impl WorkflowPanel {
                     if let Some(files) = files {
                         panel.discovered_context_files = files;
                     }
-                    panel.status_message = None;
                 }
                 Err(error) => {
                     panel.status_message = Some((
@@ -261,9 +1045,33 @@ impl Render for WorkflowPanel {
             .workflows
             .iter()
             .enumerate()
+            .filter(|(_, document)| match document {
+                Document::V2(graph) => self
+                    .builder
+                    .library
+                    .as_ref()
+                    .is_some_and(|library| library.owns(graph)),
+                _ => true,
+            })
             .map(|(index, document)| {
                 let workflow = match document {
                     Document::Legacy(workflow) => workflow,
+                    Document::V2(graph) if self.builder.enabled => {
+                        let graph = graph.clone();
+                        return Button::new(
+                            SharedString::from(format!("wf-open-{}", graph.id)),
+                            format!("V2 · {}", graph.name),
+                        )
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.status_message = panel
+                                .builder
+                                .open(graph.clone(), true)
+                                .err()
+                                .map(|error| (error.to_string().into(), true));
+                            cx.notify();
+                        }))
+                        .into_any_element();
+                    }
                     Document::V2(_) | Document::Unsupported { .. } => {
                         let badge = match document {
                             Document::Unsupported { version, .. } => {
@@ -303,7 +1111,7 @@ impl Render for WorkflowPanel {
                     TopologyKind::CyclicLoop => Color::Warning,
                 };
 
-                ListItem::new(SharedString::from(format!("wf-item-{workflow_id}")))
+                let original = ListItem::new(SharedString::from(format!("wf-item-{workflow_id}")))
                     .spacing(ListItemSpacing::Dense)
                     .start_slot(
                         Icon::new(IconName::ListTree)
@@ -340,7 +1148,35 @@ impl Render for WorkflowPanel {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_workflow(workflow_for_open.clone(), window, cx);
                     }))
-                    .into_any_element()
+                    .into_any_element();
+                if self.builder.enabled
+                    && let Some(library) = &self.builder.library
+                {
+                    let profile = library.profile;
+                    let workspace = library.workspace;
+                    let preview = Button::new(
+                        SharedString::from(format!("assign-{workflow_id}")),
+                        format!("Preview upgrade · {:?}", library.kind),
+                    )
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        let path = panel.workflows_dir.join(format!("{workflow_id}.json"));
+                        panel.persistence.submit(
+                            cx,
+                            move || {
+                                crate::graph::preview_upgrade(&path, profile)?
+                                    .in_workspace(workspace)
+                            },
+                            |panel, result, _| match result {
+                                Ok(preview) => panel.builder.upgrade = Some(preview),
+                                Err(error) => {
+                                    panel.status_message = Some((error.to_string().into(), true))
+                                }
+                            },
+                        );
+                    }));
+                    return v_flex().child(original).child(preview).into_any_element();
+                }
+                original
             })
             .collect();
 
@@ -373,11 +1209,7 @@ impl Render for WorkflowPanel {
                                 IconButton::new("wf-new-loop", IconName::Plus)
                                     .icon_size(IconSize::Small)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.create_from_template(
-                                            WorkflowGraph::template_agents_skill_loop(),
-                                            window,
-                                            cx,
-                                        );
+                                        this.new_workflow(window,cx);
                                     })),
                             ),
                     ),
@@ -431,6 +1263,7 @@ impl Render for WorkflowPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .children(self.builder_controls(cx))
                     .when(workflow_items.is_empty(), |element| {
                         element.p_3().child(
                             Typography::new("Create a workflow from a template above to visualize AGENTS.md, Skills, Harness steps, and Loops.")
@@ -467,4 +1300,228 @@ impl Render for WorkflowPanel {
                 )
             })
     }
+}
+
+#[cfg(test)]
+mod builder_activation {
+    use super::*;
+
+    use workflow_core::Node;
+
+    #[gpui::test]
+    fn one_workspace_action_owner(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let registered = [crate::init(cx), crate::init(cx)];
+            assert_eq!(registered.into_iter().filter(|added| *added).count(), 1);
+        });
+    }
+
+    #[test]
+    fn fallback_keeps_unsaved_document() -> Result<()> {
+        let mut graph = WorkflowGraph::template_agents_skill_loop().to_v2(Uuid::new_v4())?;
+        let unknown = graph
+            .nodes
+            .first_mut()
+            .ok_or_else(|| anyhow::anyhow!("fixture"))?;
+        unknown.node_type = "absent-plugin".into();
+        unknown.configuration = serde_json::json!({"unrecognized":{"nested":true}});
+        let mut state = BuilderState {
+            document: Some(graph.clone()),
+            ..Default::default()
+        };
+        state.set_enabled(true);
+        assert!(!state.resolved(graph.nodes.first().context("Missing node")?));
+        state.set_enabled(false);
+        assert!(!state.enabled);
+        state.set_enabled(true);
+        assert_eq!(state.document, Some(graph));
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_template_rejected_and_copied_prompt_unchanged() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut store = TemplateStore::bind(root.path(), root.path(), Profile::Company)?;
+        let mut draft = Template {
+            name: "Reviewer".into(),
+            prompt: "Review changes".into(),
+            ..Default::default()
+        };
+        let id = store.save(None, draft.clone())?;
+        draft.name = " reviewer ".into();
+        assert!(store.save(None, draft.clone()).is_err());
+        let instance: Node = store.instantiate(id, 1)?;
+        draft.prompt = "New instructions".into();
+        store.save(Some((id, 1)), draft)?;
+        let preview = store.preview_upgrade(&instance)?;
+        assert_eq!(preview.configuration["prompt"], "New instructions");
+        assert_eq!(preview.id, instance.id);
+        assert_eq!(instance.configuration["prompt"], "Review changes");
+        let store = TemplateStore::bind(root.path(), root.path(), Profile::Company)?;
+        assert_eq!(
+            store.instantiate(id, 1)?.configuration["prompt"],
+            "Review changes"
+        );
+        assert!(store.instantiate(id, 3).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exported_secrets_and_personal_templates_exclude_company() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let mut store = TemplateStore::bind(root.path(), root.path(), Profile::Company)?;
+        let mut source = WorkflowGraph::template_agents_skill_loop().to_v2(store.profile)?;
+        let node = source
+            .nodes
+            .first_mut()
+            .ok_or_else(|| anyhow::anyhow!("fixture"))?;
+        node.configuration = serde_json::json!({"type":"harness_step","prompt":"Review","token":"private-value","secret_ref":{"id":"private-value"}});
+        node.worker = Some(Uuid::new_v4());
+        let id = store.save(None, Template::from_node(node)?)?;
+        let exported = store.export(id, 1)?;
+        assert!(!exported.contains("private-value"));
+        assert!(!exported.contains(&node.worker.context("worker")?.to_string()));
+        assert!(TemplateStore::bind(root.path(), root.path(), Profile::Personal).is_err());
+        let mut personal = TemplateStore::bind(root.path(), other.path(), Profile::Personal)?;
+        assert!(personal.instantiate(id, 1).is_err());
+        assert!(personal.latest().next().is_none());
+        assert!(
+            personal
+                .import(&exported.replace("Review", "Bearer private-value"))
+                .is_err()
+        );
+        personal.import(&exported)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn builder_activation_package_actor_lowers_to_native_role() -> Result<()> {
+    let package: extension_host::WorkflowConfiguration = serde_json::from_str(include_str!(
+        "../../../../extensions/workflow-builder/workflow.json"
+    ))?;
+    let schema = package
+        .palette
+        .iter()
+        .find(|schema| schema.id == "planner")
+        .ok_or_else(|| anyhow::anyhow!("missing planner"))?;
+    let actor = crate::templates::preset(schema)?;
+    let native = crate::templates::native_actor(&actor)?;
+    assert_eq!(native.node_type, "harness_step");
+    assert_eq!(actor.node_type, "planner");
+    assert!(
+        native.configuration["prompt"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains("Planner"))
+    );
+    let mut graph = WorkflowGraph::template_agents_skill_loop().to_v2(Uuid::new_v4())?;
+    graph.edges.clear();
+    graph.nodes = vec![native];
+    workflow_core::validate(&graph, &workflow_core::Catalog::default())?;
+    Ok(())
+}
+
+#[test]
+fn builder_activation_upgrade_is_bound_to_workspace() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = save_workflow(root.path(), &WorkflowGraph::template_agents_skill_loop())?;
+    let backup = std::fs::read(&path)?;
+    let store = TemplateStore::bind(root.path(), root.path(), Profile::Company)?;
+    let mut graph = crate::graph::preview_upgrade(&path, store.profile)?
+        .in_workspace(store.workspace)?
+        .confirm()?;
+    assert!(store.owns(&graph));
+    graph.workspace = Some(Uuid::new_v4());
+    assert!(!store.owns(&graph));
+    let original = std::fs::read(&path)?;
+    std::fs::write(&path, serde_json::to_vec_pretty(&graph)?)?;
+    assert!(crate::graph::restore_legacy(&path).is_err());
+    std::fs::write(&path, original)?;
+    crate::graph::restore_legacy(&path)?;
+    assert_eq!(std::fs::read(&path)?, backup);
+    Ok(())
+}
+
+#[test]
+fn builder_activation_stale_save_preserves_unknown_nodes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut graph = WorkflowGraph::template_agents_skill_loop().to_v2(Uuid::new_v4())?;
+    graph.workspace = Some(Uuid::new_v4());
+    let node = graph.nodes.first_mut().context("Missing node")?;
+    node.x = 123.456;
+    node.node_type = "missing".into();
+    node.configuration = serde_json::json!({"custom":[1,2,3]});
+    crate::graph::save_builder(root.path(), None, &graph)?;
+    let mut changed = graph.clone();
+    changed.name = "Another edit".into();
+    crate::graph::save_builder(root.path(), Some(&graph), &changed)?;
+    assert!(crate::graph::save_builder(root.path(), Some(&graph), &graph).is_err());
+    assert_eq!(load_workflows(root.path())?, vec![Document::V2(changed)]);
+    Ok(())
+}
+
+#[test]
+fn builder_activation_domain_recipes_compile_with_the_installed_palette() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let library = TemplateStore::bind(root.path(), root.path(), Profile::Personal)?;
+    let configuration: std::sync::Arc<extension_host::WorkflowConfiguration> =
+        serde_json::from_str(include_str!(
+            "../../../../extensions/workflow-builder/workflow.json"
+        ))?;
+    let mut catalog = workflow_core::Catalog::default();
+    for schema in &configuration.palette {
+        let node = preset(schema)?;
+        catalog.register(&node.node_type, node.version, node.ports)?;
+    }
+    for id in ["youtube", "fullstack", "single-agent"] {
+        let template = configuration
+            .templates
+            .iter()
+            .find(|template| template.id == id)
+            .context("Missing domain recipe")?;
+        let mut state = BuilderState {
+            library: Some(library.clone()),
+            package: Some(WorkflowContribution {
+                api_version: 1,
+                version: "1.0.0".into(),
+                digest: "0".repeat(64),
+                entry: "workflow.json".into(),
+                capabilities: vec!["editor".into(), "run".into()],
+                configuration: configuration.clone(),
+            }),
+            enabled: true,
+            ..Default::default()
+        };
+        state.start(&template.label, &template.nodes)?;
+        let graph = state.document.as_ref().context("No graph")?;
+        workflow_core::validate(graph, &catalog)?;
+        assert!(graph.nodes.iter().all(|node| state.resolved(node)));
+        assert_eq!(graph.nodes.len(), template.nodes.len());
+    }
+    Ok(())
+}
+
+#[test]
+fn builder_activation_rejects_stale_templates_and_unsafe_imports() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut library = TemplateStore::bind(root.path(), root.path(), Profile::Personal)?;
+    let mut stale = library.clone();
+    let mut draft = Template {
+        name: "Check build".into(),
+        ..Default::default()
+    };
+    library.save(None, draft.clone())?;
+    draft.name = "Other".into();
+    assert!(stale.save(None, draft.clone()).is_err());
+    draft
+        .ports
+        .push(draft.ports.first().context("Missing port")?.clone());
+    assert!(library.import(&serde_json::to_string(&draft)?).is_err());
+    draft.ports.pop();
+    draft.prompt = "ghp_placeholder".into();
+    assert!(library.import(&serde_json::to_string(&draft)?).is_err());
+    draft.prompt = "sk-abcdef1234567890example".into();
+    assert!(library.import(&serde_json::to_string(&draft)?).is_err());
+    Ok(())
 }
