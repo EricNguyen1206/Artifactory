@@ -31,9 +31,7 @@ impl ConditionOperator {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeKind {
     /// Loads a context file such as `AGENTS.md`, rules, or a spec document into downstream context.
-    ContextFile {
-        path: String,
-    },
+    ContextFile { path: String },
     /// Runs a harness step with a specific `SKILL.md` skill attached.
     Skill {
         skill_name: String,
@@ -271,9 +269,7 @@ impl WorkflowGraph {
             let parent_depth = self
                 .edges
                 .iter()
-                .filter(|edge| {
-                    edge.to == *node_id && !analysis.back_edge_ids.contains(&edge.id)
-                })
+                .filter(|edge| edge.to == *node_id && !analysis.back_edge_ids.contains(&edge.id))
                 .filter_map(|edge| depth_by_node.get(&edge.from).copied())
                 .max();
             let depth = parent_depth.map_or(0, |value| value + 1);

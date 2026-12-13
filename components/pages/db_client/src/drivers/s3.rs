@@ -363,9 +363,8 @@ impl DatabaseDriver for S3Driver {
                 let listing = self
                     .list_objects_v2(&bucket, prefix.as_deref(), max_rows.min(1000), Some("/"))
                     .await?;
-                let mut entries = Vec::with_capacity(
-                    listing.common_prefixes.len() + listing.contents.len(),
-                );
+                let mut entries =
+                    Vec::with_capacity(listing.common_prefixes.len() + listing.contents.len());
                 for common_prefix in listing.common_prefixes {
                     entries.push(ObjectEntry {
                         key: common_prefix,
@@ -436,16 +435,14 @@ impl DatabaseDriver for S3Driver {
                 let response = self.send_request(Method::HEAD, &url, &[]).await?;
 
                 let mut object = serde_json::Map::new();
-                object.insert("status".to_string(), serde_json::json!(response.status().as_u16()));
+                object.insert(
+                    "status".to_string(),
+                    serde_json::json!(response.status().as_u16()),
+                );
                 object.insert("bucket".to_string(), serde_json::json!(bucket));
                 object.insert("key".to_string(), serde_json::json!(key));
 
-                let tracked_headers = [
-                    "content-type",
-                    "content-length",
-                    "etag",
-                    "last-modified",
-                ];
+                let tracked_headers = ["content-type", "content-length", "etag", "last-modified"];
                 let mut headers_map = serde_json::Map::new();
                 for header_name in tracked_headers {
                     if let Some(value) = response
@@ -463,7 +460,10 @@ impl DatabaseDriver for S3Driver {
                         }
                     }
                 }
-                object.insert("headers".to_string(), serde_json::Value::Object(headers_map));
+                object.insert(
+                    "headers".to_string(),
+                    serde_json::Value::Object(headers_map),
+                );
 
                 QueryResult::Json(serde_json::Value::Object(object))
             }
@@ -700,7 +700,10 @@ fn parse_bucket_and_key(argument: &str, verb: &str) -> Result<(String, String)> 
     let bucket = bucket.trim();
     let key = key.trim_start_matches('/');
     if bucket.is_empty() || key.is_empty() {
-        bail!("{verb} requires a non-empty '<bucket>/<key>'.\n{}", usage_message());
+        bail!(
+            "{verb} requires a non-empty '<bucket>/<key>'.\n{}",
+            usage_message()
+        );
     }
     Ok((bucket.to_string(), key.to_string()))
 }
@@ -1008,7 +1011,11 @@ fn format_binary_preview(
         "Binary object ({}, {} bytes previewed{})\n",
         format_human_size(total_size),
         bytes.len(),
-        if truncated { ", truncated at 1 MiB" } else { "" }
+        if truncated {
+            ", truncated at 1 MiB"
+        } else {
+            ""
+        }
     ));
     if let Some(mime_type) = content_type {
         output.push_str(&format!("Content-Type: {mime_type}\n"));
@@ -1118,10 +1125,7 @@ mod tests {
         let parsed = parse_list_objects_v2_xml(xml)?;
         assert_eq!(
             parsed.common_prefixes,
-            vec![
-                "logs/2025/".to_string(),
-                "logs/2026 & archive/".to_string(),
-            ]
+            vec!["logs/2025/".to_string(), "logs/2026 & archive/".to_string(),]
         );
         assert_eq!(
             parsed.contents,
@@ -1201,7 +1205,10 @@ mod tests {
         let aws_driver = S3Driver::new(&aws_config)?;
 
         let aws_service_url = aws_driver.build_url(None, None, &[])?;
-        assert_eq!(aws_service_url.as_str(), "https://s3.us-west-2.amazonaws.com/");
+        assert_eq!(
+            aws_service_url.as_str(),
+            "https://s3.us-west-2.amazonaws.com/"
+        );
 
         let aws_list_url = aws_driver.build_url(
             Some("my-bucket"),
@@ -1213,7 +1220,8 @@ mod tests {
             "https://my-bucket.s3.us-west-2.amazonaws.com/?delimiter=%2F&list-type=2&prefix=logs%2F"
         );
 
-        let aws_object_url = aws_driver.build_url(Some("my-bucket"), Some("dir/my file.json"), &[])?;
+        let aws_object_url =
+            aws_driver.build_url(Some("my-bucket"), Some("dir/my file.json"), &[])?;
         assert_eq!(
             aws_object_url.as_str(),
             "https://my-bucket.s3.us-west-2.amazonaws.com/dir/my%20file.json"

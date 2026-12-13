@@ -36,8 +36,8 @@ impl MongoDriver {
                     .map(ToOwned::to_owned)
             });
 
-        let client = mongodb::Client::with_options(options)
-            .context("failed to create MongoDB client")?;
+        let client =
+            mongodb::Client::with_options(options).context("failed to create MongoDB client")?;
 
         let ping_database = default_database.as_deref().unwrap_or("admin");
         client
@@ -148,15 +148,12 @@ impl DatabaseDriver for MongoDriver {
 
         let result = match parsed.mode {
             MongoQueryMode::Command { command } => {
-                let response = database
-                    .run_command(command)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "failed to run MongoDB command on database `{}`",
-                            parsed.database
-                        )
-                    })?;
+                let response = database.run_command(command).await.with_context(|| {
+                    format!(
+                        "failed to run MongoDB command on database `{}`",
+                        parsed.database
+                    )
+                })?;
                 let json_value = serde_json::to_value(&response)
                     .context("failed to serialize MongoDB command response to JSON")?;
                 QueryResult::Json(json_value)
@@ -171,15 +168,12 @@ impl DatabaseDriver for MongoDriver {
                     QueryResult::Json(serde_json::Value::Array(Vec::new()))
                 } else {
                     let collection = database.collection::<Document>(&collection_name);
-                    let cursor = collection
-                        .aggregate(pipeline)
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "failed to run MongoDB aggregation on `{}.{collection_name}`",
-                                parsed.database
-                            )
-                        })?;
+                    let cursor = collection.aggregate(pipeline).await.with_context(|| {
+                        format!(
+                            "failed to run MongoDB aggregation on `{}.{collection_name}`",
+                            parsed.database
+                        )
+                    })?;
                     let documents = collect_cursor_documents(cursor, effective_limit).await?;
                     QueryResult::Json(serde_json::Value::Array(documents))
                 }
@@ -300,7 +294,9 @@ fn parse_query_spec(query: &str, default_database: Option<&str>) -> Result<Parse
         .as_deref()
         .and_then(non_empty_trimmed)
         .map(ToOwned::to_owned)
-        .context("MongoDB query requires a \"collection\" field (unless \"command\" is provided)")?;
+        .context(
+            "MongoDB query requires a \"collection\" field (unless \"command\" is provided)",
+        )?;
 
     if let Some(pipeline_values) = spec.pipeline {
         let mut pipeline = Vec::with_capacity(pipeline_values.len());
@@ -365,8 +361,8 @@ async fn collect_cursor_documents(
         else {
             break;
         };
-        let json_value = serde_json::to_value(&document)
-            .context("failed to serialize BSON document to JSON")?;
+        let json_value =
+            serde_json::to_value(&document).context("failed to serialize BSON document to JSON")?;
         documents.push(json_value);
     }
     Ok(documents)
@@ -481,9 +477,8 @@ mod tests {
     #[test]
     fn build_uri_passthrough_for_preformatted_srv_host() -> Result<()> {
         let mut config = ConnectionConfig::new("Atlas", DatabaseKind::MongoDb);
-        config.host =
-            "mongodb+srv://user:secret@cluster0.example.mongodb.net/app?retryWrites=true"
-                .to_string();
+        config.host = "mongodb+srv://user:secret@cluster0.example.mongodb.net/app?retryWrites=true"
+            .to_string();
         config.use_tls = true;
 
         assert_eq!(
@@ -594,8 +589,7 @@ mod tests {
         let missing_database = parse_query_spec(r#"{ "collection": "users" }"#, None);
         assert!(missing_database.is_err());
 
-        let missing_collection =
-            parse_query_spec(r#"{ "database": "app", "filter": {} }"#, None);
+        let missing_collection = parse_query_spec(r#"{ "database": "app", "filter": {} }"#, None);
         assert!(missing_collection.is_err());
     }
 }

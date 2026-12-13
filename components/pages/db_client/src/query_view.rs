@@ -12,8 +12,8 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use ui::{
-    Button, ButtonStyle, Color, Icon, IconName, IconSize, Typography, LabelSize, ListItem,
-    ListItemSpacing, prelude::*,
+    Button, ButtonStyle, Color, Icon, IconName, IconSize, LabelSize, ListItem, ListItemSpacing,
+    Typography, prelude::*,
 };
 use uuid::Uuid;
 use workspace::item::{Item, ItemEvent};
@@ -91,7 +91,11 @@ impl QueryView {
             focus_handle: cx.focus_handle(),
         };
 
-        if auto_run && initial_query.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+        if auto_run
+            && initial_query
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        {
             view.execute_current_query(cx);
         }
 
@@ -229,50 +233,55 @@ impl QueryView {
                                 .color(Color::Muted),
                         )
                     })
-                    .children(self.history_entries.iter().enumerate().map(|(index, entry)| {
-                        let query_text = entry.query.clone();
-                        let preview = entry
-                            .query
-                            .lines()
-                            .next()
-                            .unwrap_or_default()
-                            .trim()
-                            .to_string();
-                        let meta = format!("{} ms", entry.elapsed_ms);
-                        let status_color = if entry.succeeded {
-                            Color::Success
-                        } else {
-                            Color::Error
-                        };
+                    .children(
+                        self.history_entries
+                            .iter()
+                            .enumerate()
+                            .map(|(index, entry)| {
+                                let query_text = entry.query.clone();
+                                let preview = entry
+                                    .query
+                                    .lines()
+                                    .next()
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string();
+                                let meta = format!("{} ms", entry.elapsed_ms);
+                                let status_color = if entry.succeeded {
+                                    Color::Success
+                                } else {
+                                    Color::Error
+                                };
 
-                        ListItem::new(SharedString::from(format!("db-history-{index}")))
-                            .spacing(ListItemSpacing::Dense)
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .justify_between()
-                                    .gap_2()
-                                    .overflow_hidden()
+                                ListItem::new(SharedString::from(format!("db-history-{index}")))
+                                    .spacing(ListItemSpacing::Dense)
                                     .child(
-                                        Typography::new(preview)
-                                            .size(LabelSize::XSmall)
-                                            .single_line()
-                                            .truncate(),
+                                        h_flex()
+                                            .w_full()
+                                            .justify_between()
+                                            .gap_2()
+                                            .overflow_hidden()
+                                            .child(
+                                                Typography::new(preview)
+                                                    .size(LabelSize::XSmall)
+                                                    .single_line()
+                                                    .truncate(),
+                                            )
+                                            .child(
+                                                Typography::new(meta)
+                                                    .size(LabelSize::XSmall)
+                                                    .color(status_color),
+                                            ),
                                     )
-                                    .child(
-                                        Typography::new(meta)
-                                            .size(LabelSize::XSmall)
-                                            .color(status_color),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.query_editor.update(cx, |editor, cx| {
-                                    editor.set_text(query_text.clone(), window, cx);
-                                });
-                                this.show_history = false;
-                                cx.notify();
-                            }))
-                    })),
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.query_editor.update(cx, |editor, cx| {
+                                            editor.set_text(query_text.clone(), window, cx);
+                                        });
+                                        this.show_history = false;
+                                        cx.notify();
+                                    }))
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -343,12 +352,17 @@ impl QueryView {
                                 ),
                             )
                             .child(
-                                div().flex_1().min_w(px(240.0)).px_2().overflow_hidden().child(
-                                    Typography::new(entry.key.clone())
-                                        .size(LabelSize::Small)
-                                        .single_line()
-                                        .truncate(),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w(px(240.0))
+                                    .px_2()
+                                    .overflow_hidden()
+                                    .child(
+                                        Typography::new(entry.key.clone())
+                                            .size(LabelSize::Small)
+                                            .single_line()
+                                            .truncate(),
+                                    ),
                             )
                             .child(
                                 div().w(px(110.0)).flex_shrink_0().px_2().child(
@@ -358,13 +372,18 @@ impl QueryView {
                                 ),
                             )
                             .child(
-                                div().w(px(200.0)).flex_shrink_0().px_2().overflow_hidden().child(
-                                    Typography::new(entry.last_modified.clone())
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .single_line()
-                                        .truncate(),
-                                ),
+                                div()
+                                    .w(px(200.0))
+                                    .flex_shrink_0()
+                                    .px_2()
+                                    .overflow_hidden()
+                                    .child(
+                                        Typography::new(entry.last_modified.clone())
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted)
+                                            .single_line()
+                                            .truncate(),
+                                    ),
                             )
                             .into_any_element(),
                     )
@@ -540,8 +559,8 @@ impl QueryView {
                     .into_any_element()
             }
             QueryResult::Json(value) => {
-                let pretty = serde_json::to_string_pretty(value)
-                    .unwrap_or_else(|_| value.to_string());
+                let pretty =
+                    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
                 div()
                     .id("db-json-result")
                     .flex_1()
@@ -653,7 +672,10 @@ impl Render for QueryView {
                                             .color(Color::Accent),
                                     ),
                             )
-                            .child(Typography::new(self.connection_name.clone()).size(LabelSize::Small))
+                            .child(
+                                Typography::new(self.connection_name.clone())
+                                    .size(LabelSize::Small),
+                            )
                             .when_some(stats_text, |element, stats| {
                                 element.child(
                                     Typography::new(stats)

@@ -62,7 +62,9 @@ impl DatabaseKind {
     pub fn default_query_placeholder(self) -> &'static str {
         match self {
             Self::Postgres | Self::MySql | Self::Oracle => "SELECT 1;",
-            Self::S3 => "LIST <bucket> [prefix]  |  GET <bucket>/<key>  |  HEAD <bucket>/<key>  |  DELETE <bucket>/<key>",
+            Self::S3 => {
+                "LIST <bucket> [prefix]  |  GET <bucket>/<key>  |  HEAD <bucket>/<key>  |  DELETE <bucket>/<key>"
+            }
             Self::Redis => "PING  |  GET <key>  |  SCAN 0 MATCH * COUNT 100",
             Self::MongoDb => r#"{"collection": "users", "filter": {}, "limit": 100}"#,
         }
@@ -128,10 +130,7 @@ impl ConnectionConfig {
                 if let Some(endpoint) = self.endpoint.as_deref().filter(|value| !value.is_empty()) {
                     endpoint.to_string()
                 } else {
-                    format!(
-                        "s3.{}",
-                        self.region.as_deref().unwrap_or("us-east-1")
-                    )
+                    format!("s3.{}", self.region.as_deref().unwrap_or("us-east-1"))
                 }
             }
             _ => {
@@ -168,8 +167,8 @@ pub fn save_connections(path: &Path, connections: &[ConnectionConfig]) -> Result
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
-    let serialized = serde_json::to_string_pretty(connections)
-        .context("failed to serialize DB connections")?;
+    let serialized =
+        serde_json::to_string_pretty(connections).context("failed to serialize DB connections")?;
     fs::write(path, serialized)
         .with_context(|| format!("failed to write DB connections file {}", path.display()))?;
     Ok(())

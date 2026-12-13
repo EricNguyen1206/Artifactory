@@ -154,7 +154,9 @@ impl DatabaseDriver for OracleDriver {
     }
 }
 
-fn lock_connection(connection: &Mutex<oracle::Connection>) -> Result<MutexGuard<'_, oracle::Connection>> {
+fn lock_connection(
+    connection: &Mutex<oracle::Connection>,
+) -> Result<MutexGuard<'_, oracle::Connection>> {
     connection
         .lock()
         .map_err(|_| anyhow!("Oracle connection mutex was poisoned"))
@@ -192,9 +194,8 @@ fn list_oracle_schemas(connection: &oracle::Connection) -> Result<Vec<BrowserNod
             .context("failed to query current Oracle user")?;
         for row_result in fallback_rows {
             let row = row_result.context("failed to read current Oracle user row")?;
-            let current_user: Option<String> = row
-                .get(0)
-                .context("failed to decode current Oracle user")?;
+            let current_user: Option<String> =
+                row.get(0).context("failed to decode current Oracle user")?;
             if let Some(owner) = current_user.filter(|value| !value.is_empty()) {
                 schemas.push(BrowserNode {
                     id: format!("schema:{owner}"),
@@ -327,7 +328,10 @@ mod tests {
         config.port = 1521;
         config.database = "ORCLPDB1".to_string();
 
-        assert_eq!(build_connect_string(&config), "db.example.com:1521/ORCLPDB1");
+        assert_eq!(
+            build_connect_string(&config),
+            "db.example.com:1521/ORCLPDB1"
+        );
     }
 
     #[test]

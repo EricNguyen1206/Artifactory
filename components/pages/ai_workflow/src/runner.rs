@@ -54,9 +54,7 @@ pub struct NodeRunState {
 
 impl NodeRunState {
     pub fn latest_output(&self) -> Option<&str> {
-        self.iterations
-            .last()
-            .map(|record| record.output.as_str())
+        self.iterations.last().map(|record| record.output.as_str())
     }
 }
 
@@ -101,7 +99,9 @@ pub fn create_harness(harness_id: HarnessId) -> Arc<dyn Harness> {
         HarnessId::ClaudeCode => Arc::new(ClaudeHarness::new()),
         HarnessId::Codex => Arc::new(CodexHarness::new()),
         HarnessId::Opencode => Arc::new(OpencodeHarness::new()),
-        HarnessId::Antigravity => Arc::new(AcpHarness::new(&agent_harness::antigravity::ANTIGRAVITY)),
+        HarnessId::Antigravity => {
+            Arc::new(AcpHarness::new(&agent_harness::antigravity::ANTIGRAVITY))
+        }
     }
 }
 
@@ -365,7 +365,9 @@ async fn execute_node(
                         }
                     }
                     Err(error) => {
-                        log::warn!("failed to resolve skill `{skill_name}` for {harness:?}: {error}");
+                        log::warn!(
+                            "failed to resolve skill `{skill_name}` for {harness:?}: {error}"
+                        );
                     }
                 }
             }

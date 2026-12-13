@@ -124,8 +124,12 @@ pub fn write_export_file(
     format: ExportFormat,
     result: &QueryResult,
 ) -> Result<PathBuf> {
-    fs::create_dir_all(exports_dir)
-        .with_context(|| format!("failed to create export directory {}", exports_dir.display()))?;
+    fs::create_dir_all(exports_dir).with_context(|| {
+        format!(
+            "failed to create export directory {}",
+            exports_dir.display()
+        )
+    })?;
 
     let safe_name = sanitize_filename(connection_name);
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S");

@@ -1006,9 +1006,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let stores = stores(tmp.path(), None);
         write_claude_login(&stores, "alice@example.com", "uuid-alice", "token-alice");
-        let alice_id = stores.list(HarnessId::ClaudeCode).await.unwrap()[0].id.clone();
+        let alice_id = stores.list(HarnessId::ClaudeCode).await.unwrap()[0]
+            .id
+            .clone();
 
-        std::fs::write(&stores.claude_config_file, json!({ "projects": {} }).to_string()).unwrap();
+        std::fs::write(
+            &stores.claude_config_file,
+            json!({ "projects": {} }).to_string(),
+        )
+        .unwrap();
         std::fs::write(
             stores.claude_credentials_file(),
             claude_oauth("token-unknown").to_string(),

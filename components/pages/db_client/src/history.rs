@@ -56,8 +56,8 @@ pub fn record_query(path: &Path, entry: QueryHistoryEntry) -> Result<Vec<QueryHi
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
-    let serialized = serde_json::to_string_pretty(&entries)
-        .context("failed to serialize DB query history")?;
+    let serialized =
+        serde_json::to_string_pretty(&entries).context("failed to serialize DB query history")?;
     fs::write(path, serialized)
         .with_context(|| format!("failed to write DB query history {}", path.display()))?;
 
@@ -107,7 +107,10 @@ mod tests {
         };
         let entries = record_query(&history_path, second)?;
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries.first().map(|entry| entry.query.as_str()), Some("SELECT 2;"));
+        assert_eq!(
+            entries.first().map(|entry| entry.query.as_str()),
+            Some("SELECT 2;")
+        );
 
         let reloaded = load_history(&history_path)?;
         assert_eq!(reloaded.len(), 2);

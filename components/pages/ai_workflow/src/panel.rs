@@ -7,8 +7,8 @@ use gpui::{
     Window, div, px,
 };
 use ui::{
-    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Typography, LabelSize, ListItem,
-    ListItemSpacing, prelude::*,
+    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, LabelSize, ListItem,
+    ListItemSpacing, Typography, prelude::*,
 };
 use uuid::Uuid;
 use workspace::Workspace;
@@ -98,7 +98,8 @@ impl WorkflowPanel {
         match save_workflow(&self.workflows_dir, &template) {
             Ok(_) => {
                 self.workflows.push(template.clone());
-                self.workflows.sort_by(|left, right| left.name.cmp(&right.name));
+                self.workflows
+                    .sort_by(|left, right| left.name.cmp(&right.name));
                 self.status_message = None;
                 self.open_workflow(template, window, cx);
             }

@@ -2596,9 +2596,12 @@ impl Element for MarkdownElement {
                                     builder.push_code_block(language);
                                     builder.push_div(code_block, range, markdown_end);
                                 }
-                                (CodeBlockRenderer::Custom {
-                                    render, hide_body, ..
-                                }, _) => {
+                                (
+                                    CodeBlockRenderer::Custom {
+                                        render, hide_body, ..
+                                    },
+                                    _,
+                                ) => {
                                     let parent_container = render(
                                         kind,
                                         &parsed_markdown,

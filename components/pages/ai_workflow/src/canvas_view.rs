@@ -11,7 +11,8 @@ use gpui::{
 use gpui_tokio::Tokio;
 use tokio::sync::watch;
 use ui::{
-    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Typography, LabelSize, prelude::*,
+    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, LabelSize, Typography,
+    prelude::*,
 };
 use workspace::item::{Item, ItemEvent};
 
@@ -102,10 +103,18 @@ impl WorkflowView {
 
     fn selected_node(&self) -> Option<&WorkflowNode> {
         let selected_id = self.selected_node_id.as_deref()?;
-        self.workflow.nodes.iter().find(|node| node.id == selected_id)
+        self.workflow
+            .nodes
+            .iter()
+            .find(|node| node.id == selected_id)
     }
 
-    fn select_node(&mut self, node_id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_node(
+        &mut self,
+        node_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selected_node_id = node_id;
         self.sync_editors_for_selected_node(window, cx);
         cx.notify();
@@ -225,7 +234,13 @@ impl WorkflowView {
         cx.notify();
     }
 
-    fn add_node(&mut self, kind: NodeKind, default_label: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_node(
+        &mut self,
+        kind: NodeKind,
+        default_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let next_index = self.workflow.nodes.len() + 1;
         let prefix = match &kind {
             NodeKind::ContextFile { .. } => "context",
@@ -236,7 +251,12 @@ impl WorkflowView {
         };
         let mut node_id = format!("{prefix}_{next_index}");
         let mut suffix = next_index;
-        while self.workflow.nodes.iter().any(|existing| existing.id == node_id) {
+        while self
+            .workflow
+            .nodes
+            .iter()
+            .any(|existing| existing.id == node_id)
+        {
             suffix += 1;
             node_id = format!("{prefix}_{suffix}");
         }
@@ -295,7 +315,12 @@ impl WorkflowView {
     }
 
     fn nudge_node(&mut self, node_id: &str, delta_x: f32, delta_y: f32, cx: &mut Context<Self>) {
-        if let Some(node) = self.workflow.nodes.iter_mut().find(|node| node.id == node_id) {
+        if let Some(node) = self
+            .workflow
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == node_id)
+        {
             node.x = (node.x + delta_x).max(16.0);
             node.y = (node.y + delta_y).max(16.0);
             cx.notify();
@@ -381,7 +406,12 @@ impl WorkflowView {
     }
 
     fn cycle_edge_branch(&mut self, edge_id: &str, cx: &mut Context<Self>) {
-        if let Some(edge) = self.workflow.edges.iter_mut().find(|edge| edge.id == edge_id) {
+        if let Some(edge) = self
+            .workflow
+            .edges
+            .iter_mut()
+            .find(|edge| edge.id == edge_id)
+        {
             edge.branch = match edge.branch {
                 EdgeBranch::Always => EdgeBranch::OnTrue,
                 EdgeBranch::OnTrue => EdgeBranch::OnFalse,
@@ -416,7 +446,11 @@ impl WorkflowView {
         }
     }
 
-    fn set_selected_node_operator(&mut self, next_operator: ConditionOperator, cx: &mut Context<Self>) {
+    fn set_selected_node_operator(
+        &mut self,
+        next_operator: ConditionOperator,
+        cx: &mut Context<Self>,
+    ) {
         let Some(selected_id) = self.selected_node_id.as_deref() else {
             return;
         };
@@ -536,11 +570,7 @@ impl WorkflowView {
         cx.notify();
     }
 
-    fn render_toolbar(
-        &self,
-        analysis: &TopologyAnalysis,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_toolbar(&self, analysis: &TopologyAnalysis, cx: &mut Context<Self>) -> AnyElement {
         let border_color = cx.theme().colors().border;
         let toolbar_bg = cx.theme().colors().toolbar_background;
         let element_bg = cx.theme().colors().element_background;
@@ -710,9 +740,7 @@ impl WorkflowView {
                         element.child(
                             Button::new("wf-run", "Run")
                                 .style(ButtonStyle::Filled)
-                                .start_icon(
-                                    Icon::new(IconName::PlayFilled).size(IconSize::XSmall),
-                                )
+                                .start_icon(Icon::new(IconName::PlayFilled).size(IconSize::XSmall))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.run_current_workflow(cx);
                                 })),
@@ -722,11 +750,7 @@ impl WorkflowView {
             .into_any_element()
     }
 
-    fn render_board(
-        &self,
-        analysis: &TopologyAnalysis,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_board(&self, analysis: &TopologyAnalysis, cx: &mut Context<Self>) -> AnyElement {
         let normal_edge_color = cx.theme().colors().border_focused;
         let back_edge_color = cx.theme().status().warning;
         let surface_bg = cx.theme().colors().surface_background;
@@ -778,12 +802,7 @@ impl WorkflowView {
             let badge_label = if is_back_edge && traversal_count > 0 {
                 Some(format!("loop ×{traversal_count}"))
             } else if is_back_edge {
-                Some(
-                    edge.branch
-                        .label()
-                        .unwrap_or("loop")
-                        .to_string(),
-                )
+                Some(edge.branch.label().unwrap_or("loop").to_string())
             } else if traversal_count > 0 {
                 match edge.branch.label() {
                     Some(branch_text) => Some(format!("{branch_text} ×{traversal_count}")),
@@ -800,7 +819,13 @@ impl WorkflowView {
                 } else {
                     (from_node.y + to_node.y) * 0.5 + NODE_HEIGHT * 0.5 - 12.0
                 };
-                edge_badges.push((edge.id.clone(), label_text, mid_x.max(8.0), mid_y.max(8.0), is_back_edge));
+                edge_badges.push((
+                    edge.id.clone(),
+                    label_text,
+                    mid_x.max(8.0),
+                    mid_y.max(8.0),
+                    is_back_edge,
+                ));
             }
         }
 
@@ -873,15 +898,13 @@ impl WorkflowView {
                         } else {
                             border_color
                         })
-                        .child(
-                            Typography::new(label_text)
-                                .size(LabelSize::XSmall)
-                                .color(if is_back_edge {
-                                    Color::Warning
-                                } else {
-                                    Color::Muted
-                                }),
-                        )
+                        .child(Typography::new(label_text).size(LabelSize::XSmall).color(
+                            if is_back_edge {
+                                Color::Warning
+                            } else {
+                                Color::Muted
+                            },
+                        ))
                 },
             ))
             .children(self.workflow.nodes.iter().map(|node| {
@@ -939,16 +962,11 @@ impl WorkflowView {
                                     .items_center()
                                     .min_w_0()
                                     .child(
-                                        div()
-                                            .px_1()
-                                            .py_0p5()
-                                            .rounded_sm()
-                                            .bg(element_bg)
-                                            .child(
-                                                Typography::new(node.kind.short_badge())
-                                                    .size(LabelSize::XSmall)
-                                                    .color(kind_badge_color(&node.kind)),
-                                            ),
+                                        div().px_1().py_0p5().rounded_sm().bg(element_bg).child(
+                                            Typography::new(node.kind.short_badge())
+                                                .size(LabelSize::XSmall)
+                                                .color(kind_badge_color(&node.kind)),
+                                        ),
                                     )
                                     .child(
                                         Typography::new(node.label.clone())
@@ -993,9 +1011,11 @@ impl WorkflowView {
                                     ButtonStyle::Subtle
                                 })
                                 .start_icon(Icon::new(IconName::Link).size(IconSize::XSmall))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.handle_connect_click(connect_node_id.clone(), cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.handle_connect_click(connect_node_id.clone(), cx);
+                                    },
+                                )),
                             )
                             .child(
                                 h_flex()
@@ -1007,14 +1027,16 @@ impl WorkflowView {
                                             "Nudge",
                                         )
                                         .style(ButtonStyle::Subtle)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.nudge_node(
-                                                &nudge_node_id,
-                                                NODE_NUDGE_STEP,
-                                                NODE_NUDGE_STEP,
-                                                cx,
-                                            );
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.nudge_node(
+                                                    &nudge_node_id,
+                                                    NODE_NUDGE_STEP,
+                                                    NODE_NUDGE_STEP,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         IconButton::new(
@@ -1022,9 +1044,11 @@ impl WorkflowView {
                                             IconName::Trash,
                                         )
                                         .icon_size(IconSize::XSmall)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.delete_node(&delete_node_id, window, cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.delete_node(&delete_node_id, window, cx);
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
@@ -1032,11 +1056,7 @@ impl WorkflowView {
             .into_any_element()
     }
 
-    fn render_inspector(
-        &self,
-        analysis: &TopologyAnalysis,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_inspector(&self, analysis: &TopologyAnalysis, cx: &mut Context<Self>) -> AnyElement {
         let border_color = cx.theme().colors().border;
         let panel_bg = cx.theme().colors().panel_background;
 
@@ -1660,15 +1680,13 @@ impl Render for WorkflowView {
                             .bg(toolbar_bg)
                             .border_b_1()
                             .border_color(border_color)
-                            .child(
-                                Typography::new(message)
-                                    .size(LabelSize::XSmall)
-                                    .color(if is_error {
-                                        Color::Error
-                                    } else {
-                                        Color::Success
-                                    }),
-                            ),
+                            .child(Typography::new(message).size(LabelSize::XSmall).color(
+                                if is_error {
+                                    Color::Error
+                                } else {
+                                    Color::Success
+                                },
+                            )),
                     )
                 },
             )

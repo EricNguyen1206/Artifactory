@@ -139,7 +139,9 @@ impl CodexHarness {
         let exe = self.resolve_executable()?;
         let mut cmd = crate::process::command(&exe);
         cmd.arg("app-server");
-        cmd.current_dir(cwd.map_or_else(crate::executable::scratch_dir, std::path::Path::to_path_buf));
+        cmd.current_dir(
+            cwd.map_or_else(crate::executable::scratch_dir, std::path::Path::to_path_buf),
+        );
         crate::compose_child_path(&mut cmd, &exe);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())

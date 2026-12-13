@@ -11,8 +11,8 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use ui::{
-    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, Typography, LabelSize, ListItem,
-    ListItemSpacing, prelude::*,
+    Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, LabelSize, ListItem,
+    ListItemSpacing, Typography, prelude::*,
 };
 use uuid::Uuid;
 use workspace::Workspace;
@@ -51,8 +51,7 @@ impl ConnectionForm {
             "Host (e.g. 127.0.0.1)"
         };
         let host_editor = Self::make_input(host_placeholder, &defaults.host, window, cx);
-        let port_editor =
-            Self::make_input("Port", &defaults.port.to_string(), window, cx);
+        let port_editor = Self::make_input("Port", &defaults.port.to_string(), window, cx);
         let user_placeholder = if kind == DatabaseKind::S3 {
             "Access Key ID"
         } else {
@@ -392,8 +391,10 @@ impl DbPanel {
                         panel.status_message = None;
                     }
                     Err(err) => {
-                        panel.status_message =
-                            Some((SharedString::from(format!("Connection failed: {err:#}")), true));
+                        panel.status_message = Some((
+                            SharedString::from(format!("Connection failed: {err:#}")),
+                            true,
+                        ));
                     }
                 }
                 cx.notify();
@@ -450,9 +451,8 @@ impl DbPanel {
         let driver = active.driver.clone();
         let node_id = node.id.clone();
 
-        let tokio_task = Tokio::spawn_result(cx, async move {
-            driver.list_children(Some(&node)).await
-        });
+        let tokio_task =
+            Tokio::spawn_result(cx, async move { driver.list_children(Some(&node)).await });
 
         let task = cx.spawn(async move |this, cx| {
             let children_result = tokio_task.await;
@@ -509,9 +509,8 @@ impl DbPanel {
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
             if let Err(error) = workspace.update(cx, |workspace, cx| {
-                let query_view = cx.new(|cx| {
-                    QueryView::new(&config, driver, initial_query, auto_run, window, cx)
-                });
+                let query_view = cx
+                    .new(|cx| QueryView::new(&config, driver, initial_query, auto_run, window, cx));
                 workspace.add_item_to_active_pane(Box::new(query_view), None, true, window, cx);
             }) {
                 log::warn!("failed to open QueryView in workspace: {error:#}");
@@ -551,17 +550,19 @@ impl DbPanel {
                             SharedString::from(format!("db-kind-{}", kind.short_badge())),
                             kind.short_badge(),
                         )
-                            .style(if selected {
-                                ButtonStyle::Filled
-                            } else {
-                                ButtonStyle::Subtle
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        .style(if selected {
+                            ButtonStyle::Filled
+                        } else {
+                            ButtonStyle::Subtle
+                        })
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 if let Some(ref mut current_form) = this.form {
                                     current_form.switch_kind(kind, window, cx);
                                     cx.notify();
                                 }
-                            }))
+                            },
+                        ))
                     })),
             )
             .child(self.render_input_box(&form.name_editor, cx))
@@ -696,15 +697,17 @@ impl DbPanel {
                             IconName::PlayFilled,
                         )
                         .icon_size(IconSize::XSmall)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_query_tab(
-                                connection_id,
-                                Some(default_query.clone()),
-                                true,
-                                window,
-                                cx,
-                            );
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open_query_tab(
+                                    connection_id,
+                                    Some(default_query.clone()),
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
                     );
                 }
             }
@@ -815,97 +818,116 @@ impl Render for DbPanel {
             let is_connected = self.active_connections.contains_key(&connection_id);
             let is_connecting = self.connecting_ids.contains(&connection_id);
 
-            let connection_row = ListItem::new(SharedString::from(format!("db-conn-{connection_id}")))
-                .spacing(ListItemSpacing::Dense)
-                .start_slot(
-                    Icon::new(if is_connected {
-                        IconName::Link
-                    } else {
-                        IconName::Server
-                    })
-                    .size(IconSize::Small)
-                    .color(if is_connected {
-                        Color::Success
-                    } else {
-                        Color::Muted
-                    }),
-                )
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .items_center()
-                        .overflow_hidden()
-                        .child(
-                            Typography::new(connection.kind.short_badge())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Accent),
-                        )
-                        .child(
-                            Typography::new(connection.name)
-                                .size(LabelSize::Small)
-                                .single_line()
-                                .truncate(),
-                        )
-                        .when(is_connecting, |element| {
-                            element.child(
-                                Typography::new("connecting...")
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                        }),
-                )
-                .end_slot(
-                    h_flex()
-                        .gap_0p5()
-                        .when(is_connected, |element| {
-                            element
-                                .child(
-                                    IconButton::new(
-                                        SharedString::from(format!("db-query-{connection_id}")),
-                                        IconName::PlayFilled,
-                                    )
-                                    .icon_size(IconSize::XSmall)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_query_tab(connection_id, None, false, window, cx);
-                                    })),
-                                )
-                                .child(
-                                    IconButton::new(
-                                        SharedString::from(format!("db-refresh-{connection_id}")),
-                                        IconName::RotateCw,
-                                    )
-                                    .icon_size(IconSize::XSmall)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.connect_or_refresh(connection_id, cx);
-                                    })),
-                                )
-                                .child(
-                                    IconButton::new(
-                                        SharedString::from(format!("db-disconnect-{connection_id}")),
-                                        IconName::Disconnected,
-                                    )
-                                    .icon_size(IconSize::XSmall)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.disconnect_connection(connection_id, cx);
-                                    })),
-                                )
+            let connection_row =
+                ListItem::new(SharedString::from(format!("db-conn-{connection_id}")))
+                    .spacing(ListItemSpacing::Dense)
+                    .start_slot(
+                        Icon::new(if is_connected {
+                            IconName::Link
+                        } else {
+                            IconName::Server
                         })
-                        .child(
-                            IconButton::new(
-                                SharedString::from(format!("db-delete-{connection_id}")),
-                                IconName::Trash,
+                        .size(IconSize::Small)
+                        .color(if is_connected {
+                            Color::Success
+                        } else {
+                            Color::Muted
+                        }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                Typography::new(connection.kind.short_badge())
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Accent),
                             )
-                            .icon_size(IconSize::XSmall)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delete_connection(connection_id, cx);
-                            })),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.active_connections.contains_key(&connection_id) {
-                        this.connect_or_refresh(connection_id, cx);
-                    }
-                }));
+                            .child(
+                                Typography::new(connection.name)
+                                    .size(LabelSize::Small)
+                                    .single_line()
+                                    .truncate(),
+                            )
+                            .when(is_connecting, |element| {
+                                element.child(
+                                    Typography::new("connecting...")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                )
+                            }),
+                    )
+                    .end_slot(
+                        h_flex()
+                            .gap_0p5()
+                            .when(is_connected, |element| {
+                                element
+                                    .child(
+                                        IconButton::new(
+                                            SharedString::from(format!("db-query-{connection_id}")),
+                                            IconName::PlayFilled,
+                                        )
+                                        .icon_size(IconSize::XSmall)
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_query_tab(
+                                                    connection_id,
+                                                    None,
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        IconButton::new(
+                                            SharedString::from(format!(
+                                                "db-refresh-{connection_id}"
+                                            )),
+                                            IconName::RotateCw,
+                                        )
+                                        .icon_size(IconSize::XSmall)
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.connect_or_refresh(connection_id, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        IconButton::new(
+                                            SharedString::from(format!(
+                                                "db-disconnect-{connection_id}"
+                                            )),
+                                            IconName::Disconnected,
+                                        )
+                                        .icon_size(IconSize::XSmall)
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.disconnect_connection(connection_id, cx);
+                                            }),
+                                        ),
+                                    )
+                            })
+                            .child(
+                                IconButton::new(
+                                    SharedString::from(format!("db-delete-{connection_id}")),
+                                    IconName::Trash,
+                                )
+                                .icon_size(IconSize::XSmall)
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.delete_connection(connection_id, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.active_connections.contains_key(&connection_id) {
+                            this.connect_or_refresh(connection_id, cx);
+                        }
+                    }));
 
             list_elements.push(connection_row.into_any_element());
 

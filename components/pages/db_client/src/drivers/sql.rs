@@ -113,12 +113,8 @@ impl DatabaseDriver for SqlDriver {
         let trimmed_query = normalize_query(query)?;
         let started_at = Instant::now();
         let result = match &self.pool {
-            SqlPool::Postgres(pool) => {
-                execute_postgres(pool, trimmed_query, max_rows).await?
-            }
-            SqlPool::MySql(pool) => {
-                execute_mysql(pool, trimmed_query, max_rows).await?
-            }
+            SqlPool::Postgres(pool) => execute_postgres(pool, trimmed_query, max_rows).await?,
+            SqlPool::MySql(pool) => execute_mysql(pool, trimmed_query, max_rows).await?,
         };
 
         Ok(QueryExecution {
@@ -374,13 +370,34 @@ fn format_postgres_value(row: &PgRow, column_index: usize) -> String {
         .unwrap_or("");
 
     let decoded = match type_name {
-        "BOOL" => row.try_get::<bool, _>(column_index).ok().map(|value| value.to_string()),
-        "INT2" => row.try_get::<i16, _>(column_index).ok().map(|value| value.to_string()),
-        "INT4" => row.try_get::<i32, _>(column_index).ok().map(|value| value.to_string()),
-        "INT8" => row.try_get::<i64, _>(column_index).ok().map(|value| value.to_string()),
-        "FLOAT4" => row.try_get::<f32, _>(column_index).ok().map(|value| value.to_string()),
-        "FLOAT8" => row.try_get::<f64, _>(column_index).ok().map(|value| value.to_string()),
-        "UUID" => row.try_get::<Uuid, _>(column_index).ok().map(|value| value.to_string()),
+        "BOOL" => row
+            .try_get::<bool, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "INT2" => row
+            .try_get::<i16, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "INT4" => row
+            .try_get::<i32, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "INT8" => row
+            .try_get::<i64, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "FLOAT4" => row
+            .try_get::<f32, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "FLOAT8" => row
+            .try_get::<f64, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "UUID" => row
+            .try_get::<Uuid, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
         "JSON" | "JSONB" => row
             .try_get::<serde_json::Value, _>(column_index)
             .ok()
@@ -441,27 +458,50 @@ fn format_mysql_value(row: &MySqlRow, column_index: usize) -> String {
         .unwrap_or("");
 
     let decoded = match type_name {
-        "BOOLEAN" => row.try_get::<bool, _>(column_index).ok().map(|value| value.to_string()),
-        "TINYINT" => row.try_get::<i8, _>(column_index).ok().map(|value| value.to_string()),
-        "SMALLINT" => row.try_get::<i16, _>(column_index).ok().map(|value| value.to_string()),
-        "MEDIUMINT" | "INT" => {
-            row.try_get::<i32, _>(column_index).ok().map(|value| value.to_string())
-        }
-        "BIGINT" => row.try_get::<i64, _>(column_index).ok().map(|value| value.to_string()),
-        "TINYINT UNSIGNED" => {
-            row.try_get::<u8, _>(column_index).ok().map(|value| value.to_string())
-        }
-        "SMALLINT UNSIGNED" => {
-            row.try_get::<u16, _>(column_index).ok().map(|value| value.to_string())
-        }
-        "MEDIUMINT UNSIGNED" | "INT UNSIGNED" => {
-            row.try_get::<u32, _>(column_index).ok().map(|value| value.to_string())
-        }
-        "BIGINT UNSIGNED" => {
-            row.try_get::<u64, _>(column_index).ok().map(|value| value.to_string())
-        }
-        "FLOAT" => row.try_get::<f32, _>(column_index).ok().map(|value| value.to_string()),
-        "DOUBLE" => row.try_get::<f64, _>(column_index).ok().map(|value| value.to_string()),
+        "BOOLEAN" => row
+            .try_get::<bool, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "TINYINT" => row
+            .try_get::<i8, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "SMALLINT" => row
+            .try_get::<i16, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "MEDIUMINT" | "INT" => row
+            .try_get::<i32, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "BIGINT" => row
+            .try_get::<i64, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "TINYINT UNSIGNED" => row
+            .try_get::<u8, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "SMALLINT UNSIGNED" => row
+            .try_get::<u16, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "MEDIUMINT UNSIGNED" | "INT UNSIGNED" => row
+            .try_get::<u32, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "BIGINT UNSIGNED" => row
+            .try_get::<u64, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "FLOAT" => row
+            .try_get::<f32, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
+        "DOUBLE" => row
+            .try_get::<f64, _>(column_index)
+            .ok()
+            .map(|value| value.to_string()),
         "JSON" => row
             .try_get::<serde_json::Value, _>(column_index)
             .ok()
@@ -563,10 +603,7 @@ mod tests {
     #[test]
     fn quote_postgres_identifier_escapes_double_quotes() {
         assert_eq!(quote_postgres_identifier("users"), "\"users\"");
-        assert_eq!(
-            quote_postgres_identifier("user\"data"),
-            "\"user\"\"data\""
-        );
+        assert_eq!(quote_postgres_identifier("user\"data"), "\"user\"\"data\"");
     }
 
     #[test]

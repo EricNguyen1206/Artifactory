@@ -239,7 +239,9 @@ impl ClaudeHarness {
     async fn probe_initialize(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
         let exe = self.resolve_executable()?;
         let mut cmd = crate::process::command(&exe);
-        cmd.current_dir(cwd.map_or_else(crate::executable::scratch_dir, std::path::Path::to_path_buf));
+        cmd.current_dir(
+            cwd.map_or_else(crate::executable::scratch_dir, std::path::Path::to_path_buf),
+        );
         crate::compose_child_path(&mut cmd, &exe);
         cmd.args([
             "--print",
@@ -765,7 +767,10 @@ impl ClaudeHarness {
 
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         for message in drop_problem.into_iter().chain(image_problems) {
-            if event_tx.try_send(Ok(AgentEvent::Error { message })).is_err() {
+            if event_tx
+                .try_send(Ok(AgentEvent::Error { message }))
+                .is_err()
+            {
                 log::debug!("claude run consumer gone before an image problem was reported");
             }
         }

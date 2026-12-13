@@ -335,7 +335,10 @@ async fn inspect_key(
     };
 
     let mut payload = serde_json::Map::new();
-    payload.insert("key".to_string(), serde_json::Value::String(key.to_string()));
+    payload.insert(
+        "key".to_string(),
+        serde_json::Value::String(key.to_string()),
+    );
     payload.insert("type".to_string(), serde_json::Value::String(key_type));
     payload.insert("ttl".to_string(), serde_json::json!(ttl));
     if truncated {
@@ -667,7 +670,10 @@ mod tests {
         plain.use_tls = true;
         plain.host = "cache.example.com".to_string();
         plain.port = 6380;
-        assert_eq!(build_redis_url(&plain)?, "rediss://cache.example.com:6380/0");
+        assert_eq!(
+            build_redis_url(&plain)?,
+            "rediss://cache.example.com:6380/0"
+        );
 
         let mut password_only = ConnectionConfig::new("Auth Redis", DatabaseKind::Redis);
         password_only.password = "s@cr:t".to_string();
@@ -753,9 +759,6 @@ mod tests {
         assert_eq!(children[1].label, "user:1");
         assert_eq!(children[1].kind, BrowserNodeKind::Key);
         assert!(!children[1].expandable);
-        assert_eq!(
-            children[1].default_query.as_deref(),
-            Some("INSPECT user:1")
-        );
+        assert_eq!(children[1].default_query.as_deref(), Some("INSPECT user:1"));
     }
 }

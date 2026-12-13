@@ -43,7 +43,9 @@ pub async fn connect(config: &ConnectionConfig) -> Result<Arc<dyn DatabaseDriver
             }
             #[cfg(not(feature = "oracle"))]
             {
-                anyhow::bail!("Oracle support is disabled (enable the `oracle` feature of `db_client`).")
+                anyhow::bail!(
+                    "Oracle support is disabled (enable the `oracle` feature of `db_client`)."
+                )
             }
         }
     }
