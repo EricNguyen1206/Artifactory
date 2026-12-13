@@ -164,6 +164,7 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 {"path": "components/pages/agent_chat/src/model_picker.rs", "owner": "agent_chat", "domain": "agent_chat", "scope": "page"},
 {"path": "components/pages/agent_chat/src/usage_rings.rs", "owner": "agent_chat", "domain": "agent_chat", "scope": "page"},
 {"path": "components/pages/ai_workflow/src/canvas_view.rs", "owner": "ai_workflow", "domain": "workflow", "scope": "page"},
+{"path": "components/pages/ai_workflow/src/panel/builder.rs", "owner": "ai_workflow", "domain": "workflow", "scope": "page"},
 {"path": "components/pages/call_hierarchy/src/call_hierarchy.rs", "owner": "call_hierarchy", "domain": "call_hierarchy", "scope": "page"},
 {"path": "components/pages/command_palette/src/command_palette.rs", "owner": "command_palette", "domain": "command_palette", "scope": "page"},
 {"path": "components/pages/component_preview/src/component_preview.rs", "owner": "component_preview", "domain": "component_preview", "scope": "page"},
@@ -366,6 +367,7 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 {"path": "components/pages/agent_chat/src/usage_rings.rs", "symbol": "UsageCard", "kind": "Render", "owner": "agent_chat", "domain": "agent_chat", "scope": "page", "level": "Molecules", "role": "Card", "aliases": [], "story": ""},
 {"path": "components/pages/ai_workflow/src/canvas_view.rs", "symbol": "WorkflowView", "kind": "Render", "owner": "ai_workflow", "domain": "workflow", "scope": "page", "level": "Organisms", "role": "Wu-specific", "aliases": [], "story": "workflow.workflow_view"},
 {"path": "components/pages/ai_workflow/src/panel.rs", "symbol": "WorkflowPanel", "kind": "Render", "owner": "ai_workflow", "domain": "workflow", "scope": "page", "level": "Pages", "role": "Wu-specific", "aliases": [], "story": "workflow.workflow_panel"},
+{"path": "components/pages/ai_workflow/src/performance.rs", "symbol": "Replay", "kind": "Render", "owner": "ai_workflow", "domain": "workflow", "scope": "page", "level": "Organisms", "role": "Wu-specific", "aliases": [], "story": "native(workflow_frames) The benchmark measures GPUI frame timing in a native window."},
 {"path": "components/pages/auto_update_ui/src/auto_update_ui.rs", "symbol": "AnnouncementToastNotification", "kind": "Render", "owner": "auto_update_ui", "domain": "auto_update_ui", "scope": "page", "level": "Molecules", "role": "Wu-specific", "aliases": [], "story": ""},
 {"path": "components/pages/call_hierarchy/src/call_hierarchy.rs", "symbol": "CallHierarchyView", "kind": "Render", "owner": "call_hierarchy", "domain": "call_hierarchy", "scope": "page", "level": "Pages", "role": "Wu-specific", "aliases": [], "story": "call_hierarchy.call_hierarchy_view"},
 {"path": "components/pages/call_hierarchy/src/call_hierarchy.rs", "symbol": "CallSignatureTooltip", "kind": "Render", "owner": "call_hierarchy", "domain": "call_hierarchy", "scope": "page", "level": "Atoms", "role": "Tooltip", "aliases": [], "story": ""},
@@ -851,14 +853,16 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 ["ContextCard", "components/pages/agent_chat/src/usage_rings.rs", 323, "Render"],
 ["UsageCard", "components/pages/agent_chat/src/usage_rings.rs", 378, "Render"],
 ["render_accounts", "components/pages/agent_chat/src/usage_rings.rs", 443, "Helper"],
-["render_toolbar", "components/pages/ai_workflow/src/canvas_view.rs", 573, "Helper"],
-["render_board", "components/pages/ai_workflow/src/canvas_view.rs", 753, "Helper"],
-["render_inspector", "components/pages/ai_workflow/src/canvas_view.rs", 1059, "Helper"],
-["render_selected_node_inspector", "components/pages/ai_workflow/src/canvas_view.rs", 1084, "Helper"],
-["render_iteration_record", "components/pages/ai_workflow/src/canvas_view.rs", 1424, "Helper"],
-["render_workflow_summary", "components/pages/ai_workflow/src/canvas_view.rs", 1549, "Helper"],
-["WorkflowView", "components/pages/ai_workflow/src/canvas_view.rs", 1657, "Render"],
-["WorkflowPanel", "components/pages/ai_workflow/src/panel.rs", 228, "Render"],
+["render_toolbar", "components/pages/ai_workflow/src/canvas_view.rs", 585, "Helper"],
+["render_board", "components/pages/ai_workflow/src/canvas_view.rs", 765, "Helper"],
+["render_inspector", "components/pages/ai_workflow/src/canvas_view.rs", 1071, "Helper"],
+["render_selected_node_inspector", "components/pages/ai_workflow/src/canvas_view.rs", 1096, "Helper"],
+["render_iteration_record", "components/pages/ai_workflow/src/canvas_view.rs", 1436, "Helper"],
+["render_workflow_summary", "components/pages/ai_workflow/src/canvas_view.rs", 1561, "Helper"],
+["WorkflowView", "components/pages/ai_workflow/src/canvas_view.rs", 1681, "Render"],
+["WorkflowPanel", "components/pages/ai_workflow/src/panel.rs", 1351, "Render"],
+["render_builder", "components/pages/ai_workflow/src/panel/builder.rs", 2505, "Helper"],
+["Replay", "components/pages/ai_workflow/src/performance.rs", 139, "Render"],
 ["AnnouncementToastNotification", "components/pages/auto_update_ui/src/auto_update_ui.rs", 141, "Render"],
 ["CallHierarchyView", "components/pages/call_hierarchy/src/call_hierarchy.rs", 323, "Render"],
 ["render_footer", "components/pages/call_hierarchy/src/call_hierarchy.rs", 695, "Helper"],
@@ -990,14 +994,14 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 ["SplitBufferHeadersElement", "components/pages/editor/src/split_editor_view.rs", 272, "Element"],
 ["ActiveBufferEncoding", "components/pages/encoding_selector/src/active_buffer_encoding.rs", 59, "Render"],
 ["EncodingSelector", "components/pages/encoding_selector/src/encoding_selector.rs", 94, "Render"],
-["ExtensionCard", "components/pages/extensions_ui/src/components/extension_card.rs", 538, "RenderOnce"],
+["ExtensionCard", "components/pages/extensions_ui/src/components/extension_card.rs", 539, "RenderOnce"],
 ["ExtensionVersionSelector", "components/pages/extensions_ui/src/extension_version_selector.rs", 32, "Render"],
-["render_search", "components/pages/extensions_ui/src/extensions_ui.rs", 763, "Helper"],
-["render_text_input", "components/pages/extensions_ui/src/extensions_ui.rs", 788, "Helper"],
-["render_empty_state", "components/pages/extensions_ui/src/extensions_ui.rs", 902, "Helper"],
-["render_feature_upsell_banner", "components/pages/extensions_ui/src/extensions_ui.rs", 989, "Helper"],
-["render_feature_upsells", "components/pages/extensions_ui/src/extensions_ui.rs", 1010, "Helper"],
-["ExtensionsPage", "components/pages/extensions_ui/src/extensions_ui.rs", 1244, "Render"],
+["render_search", "components/pages/extensions_ui/src/extensions_ui.rs", 776, "Helper"],
+["render_text_input", "components/pages/extensions_ui/src/extensions_ui.rs", 801, "Helper"],
+["render_empty_state", "components/pages/extensions_ui/src/extensions_ui.rs", 915, "Helper"],
+["render_feature_upsell_banner", "components/pages/extensions_ui/src/extensions_ui.rs", 1002, "Helper"],
+["render_feature_upsells", "components/pages/extensions_ui/src/extensions_ui.rs", 1023, "Helper"],
+["ExtensionsPage", "components/pages/extensions_ui/src/extensions_ui.rs", 1277, "Render"],
 ["FileFinder", "components/pages/file_finder/src/file_finder.rs", 387, "Render"],
 ["GitBlameStatus", "components/pages/git_ui/src/blame_ui.rs", 80, "Render"],
 ["render_blame_entry", "components/pages/git_ui/src/blame_ui.rs", 154, "Helper"],
@@ -1593,8 +1597,8 @@ if(location.protocol.startsWith('http')) loadSources().catch(()=>{
 <template data-story="agent_chat.agent_panel"><div class="box"><b>Agent</b><span>Review this change</span><output>Không thể kết nối</output><button class="primary" data-retry>Thử lại</button></div></template>
 <template data-story="agent_chat.chat_view"><div class="box"><b>Agent</b>Review this change<div class="line"></div><span class="accent">Ask a follow-up…　↑</span></div></template>
 <template data-story="agent_chat.model_picker"><div class="box"><input class="box" type="search" placeholder="Tìm mô hình…" aria-label="Mô hình" data-picker><div data-options><button>Codex</button> <button>Claude</button><span role="status" hidden>Không có kết quả</span></div><small>Esc · Đóng</small></div></template>
-<template data-story="workflow.workflow_view"><div class="box">Workflow<div class="between"><span><span class="pill">Input</span> →</span><span><span class="pill">Agent</span></span></div></div></template>
-<template data-story="workflow.workflow_panel"><div class="box">Workflow<div class="between"><span><span class="pill">Input</span> →</span><span><span class="pill">Agent</span></span></div></div></template>
+<template data-story="workflow.workflow_view"><div class="box"><div class="between"><b>YouTube</b><button class="primary" data-action>Run</button></div><span><span class="pill">Script</span> → <span class="pill">ComfyUI</span></span><details><summary>Threads · 1 waiting</summary>Preview the render before approving the simulated upload.<br><button disabled>Approve</button></details></div></template>
+<template data-story="workflow.workflow_panel"><div class="box"><b>AI Workflows</b><span>Workflow Builder · Personal</span><div data-choice><button aria-pressed="true">YouTube</button> <button aria-pressed="false">Fullstack</button></div><div class="line"></div><span>AGENTS/Skill Loop</span><span>Preview upgrade · Personal</span></div></template>
 <template data-story="workspace.breadcrumbs">crates <small>›</small> ui <small>›</small> ui.rs</template>
 <template data-story="call_hierarchy.call_hierarchy_view"><div class="box"><code>main()<br>　↳ run()</code></div></template>
 <template data-story="command_palette.command_palette"><div class="box"><input class="box" data-picker placeholder="Search…" aria-label="CommandPalette"><div data-options><button>Run task</button> <button>Open file</button><span hidden>Không có kết quả</span></div></div></template>
@@ -1607,7 +1611,7 @@ if(location.protocol.startsWith('http')) loadSources().catch(()=>{
 <template data-story="editor.editor"><div class="box"><code><span class="accent">fn</span> main() {<br>　app.run();<br>}</code></div></template>
 <template data-story="editor.split_editor_view"><div class="box"><div class="between"><span><code><span class="accent">fn</span> main() {<br>　app.run();<br>}</code></span><span><code><span class="accent">fn</span> main() {<br>　app.run();<br>}</code></span></div></div></template>
 <template data-story="encoding_selector.encoding_selector"><div class="box"><input class="box" data-picker placeholder="Search…" aria-label="EncodingSelector"><div data-options><button>UTF-8</button> <button>UTF-16</button><span hidden>Không có kết quả</span></div></div></template>
-<template data-story="extensions_ui.extensions_page"><div class="box"><b>Extensions</b><div class="between"><span>Rust</span><span>Installed</span></div><div class="between"><span>Python</span><span>Install</span></div></div></template>
+<template data-story="extensions_ui.extensions_page"><div class="box"><b>Extensions</b><div class="between"><span>Rust</span><span>Installed</span></div><div class="between"><span>Python</span><span>Install</span></div><div class="line"></div><span>Workflow Builder v1.0.0</span><div data-choice><button aria-pressed="true">Enable</button> <button aria-pressed="false">Disable</button></div></div></template>
 <template data-story="file_finder.file_finder"><div class="box"><input class="box" data-picker placeholder="Search…" aria-label="FileFinder"><div data-options><button>main.rs</button> <button>ui.rs</button><span hidden>Không có kết quả</span></div></div></template>
 <template data-story="git.git_panel"><div class="box"><div class="between"><span>Changes</span><span>3</span></div><div class="line"></div><div class="between"><span>main.rs</span><span>M</span></div><div class="between"><span>ui.rs</span><span>A</span></div></div></template>
 <template data-story="git.ask_pass_modal"><label>SSH passphrase<input class="box" type="password" disabled></label></template>
@@ -1826,7 +1830,7 @@ function show(){
       const card=document.createElement('article')
       const preview=document.createElement('div')
       preview.className='demo'
-      card.dataset.example=item.template.dataset.story
+      card.id=card.dataset.example=item.template.dataset.story
       preview.append(item.template.content.cloneNode(true))
       card.append(preview,details)
       fragment.append(card)

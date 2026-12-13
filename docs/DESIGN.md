@@ -8,6 +8,12 @@ Open the [interactive Storybook](storybook.html) directly for an offline snapsho
 
 Compare the proposed UI at both density extremes and with enlarged text. Use the native `workspace::OpenComponentPreview` action for registered components after implementation. Browser rendering approximates GPUI.
 
+## Workflow Builder
+
+Install the [local package](../extensions/workflow-builder) from [Extensions](storybook.html#extensions_ui.extensions_page). Open AI Workflows with `ai_workflow::ToggleFocus`. The [panel](storybook.html#workflow.workflow_panel) offers Personal or Company assignment for an unbound local project. Use separate project roots to check both profiles. The original editor remains available when Builder is disabled.
+
+With focus on the [canvas](storybook.html#workflow.workflow_view), press A to open the palette, use the arrow keys and Enter to add a node, or Escape to dismiss. Tab moves between nodes. Home fits the graph. Command or Control with Enter runs it. S stops the run. Check focus and cancellation in Wu. The gallery simulates choices and run state using [buttons](storybook.html#shared.button), [labels](storybook.html#shared.typography) and [list items](storybook.html#shared.list_items).
+
 ## Component library
 
 Use the gallery in [storybook.html](storybook.html) for visual families. Expand a name to find the native or website implementation. Search **Source index** for original symbols, paths or [Material UI](https://mui.com/material-ui/all-components/) role names. These names are analogies. Wu retains its own styling and APIs.
@@ -103,7 +109,7 @@ Keep ui independent of pages. Pages may retain the existing normal local depende
 | page | dependencies |
 | --- | --- |
 | agent_chat | editor, workspace |
-| ai_workflow | db_client, editor, workspace |
+| ai_workflow | agent_chat, db_client, editor, workspace |
 | auto_update_ui | editor, markdown_preview, workspace |
 | call_hierarchy | editor, workspace |
 | command_palette | workspace |
@@ -170,6 +176,7 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 | agent_chat | * | ModelPicker | Render | Organisms | Autocomplete | - | agent_chat.model_picker |
 | agent_chat | * | SavedChatPicker | Render | Organisms | Wu-specific | - | - |
 | agent_chat | src/usage_rings.rs | * | Render | Molecules | Card | - | - |
+| ai_workflow | * | Replay | Render | Organisms | Wu-specific | - | native(workflow_frames) The benchmark measures GPUI frame timing in a native window. |
 | ai_workflow | * | WorkflowView | Render | Organisms | Wu-specific | - | workflow.workflow_view |
 | ai_workflow | * | WorkflowPanel | Render | Pages | Wu-specific | - | workflow.workflow_panel |
 | auto_update_ui | * | AnnouncementToastNotification | Render | Molecules | Wu-specific | - | - |

@@ -321,13 +321,27 @@ Evidence — ede13a6c. Four icon assertions passed including 6 ICO sizes, 512/10
 
 **Interfaces:** Use the repository verification commands in docs/README.md. Preserve existing CI work on ci/wu-pipeline.
 
-- [ ] Update only lasting ownership, domain and interaction changes. Link shared controls and domain screens to Storybook. Record browser, native and packaging evidence separately.
-- [ ] Run `rtk cargo metadata --locked --offline --no-deps --format-version 1`. Confirm both new crates and the default Wu member.
+- [x] Update only lasting ownership, domain and interaction changes. Link shared controls and domain screens to Storybook. Record browser, native and packaging evidence separately.
+- [x] Run `rtk cargo metadata --locked --offline --no-deps --format-version 1`. Confirm both new crates and the default Wu member.
 - [ ] For each touched Rust package run `rtk cargo fmt -p "$package" -- --check`, `rtk cargo check --locked -p "$package"`, `rtk cargo test --locked -p "$package"` and `rtk ./script/clippy -p "$package"`. Record passed, failed and skipped counts and direct consumer coverage.
 - [ ] Launch `rtk cargo run --locked -p wu --bin wu`. Repeat installation, recovery, approval, keyboard, cancellation, profile switching, domain previews and icon checks against the approved prototype on a disposable profile.
-- [ ] Reconfirm integration target dev. At planning time `rtk git merge-base dev HEAD` returned `dd39ad879979d9c137e161bc693b89f9d3760412`. Set BASE to the confirmed fork. Review `rtk git diff --check "$BASE" -- . ":(exclude)docs/plans/archived" ":(exclude)docs/specs/archived"`, staged, unstaged and new files excluding both archived directories.
+- [x] Reconfirm integration target dev. At planning time `rtk git merge-base dev HEAD` returned `dd39ad879979d9c137e161bc693b89f9d3760412`. Set BASE to the confirmed fork. Review `rtk git diff --check "$BASE" -- . ":(exclude)docs/plans/archived" ":(exclude)docs/specs/archived"`, staged, unstaged and new files excluding both archived directories.
 - [ ] Run `rtk ./script/verify targeted --base "$BASE"`. Inspect omissions and run `rtk ./script/verify full --base "$BASE"` for workspace-wide changes. Record exit codes and unresolved gaps below.
-- [ ] Commit `Document and verify Workflow Builder` by path. Keep this plan active on FAIL, PARTIAL or missing evidence. Follow the repository finish step only when the Definition of Done is satisfied. Never auto-publish or integrate.
+- [x] Commit `Document and verify Workflow Builder` by path. Keep this plan active on FAIL, PARTIAL or missing evidence. Follow the repository finish step only when the Definition of Done is satisfied. Never auto-publish or integrate.
+
+#### Verification on 2026-12-14
+
+Integration target `dev` confirmed at the planned fork. The branch includes earlier CI changes. The Builder diff from 915e99db covers ten packages including Wu resources. Reviewed the branch scope and staged, unstaged and untracked paths with both archive exclusions. The two untracked local-build-budget documents remain outside this work. Offline metadata exited 0 with 183 members, including workflow_core and workflow_runtime, and only wu as default.
+
+**Browser and documentation.** The harness passed 89 tests with none ignored. The UI scanner found 795 entries in 301 files, 158 stories and zero unclassified entries. Chrome passed file and loopback HTTP previews at 375 and 1280 px. Checked six gallery links at both widths plus simulated extension and template choices, Run, Stop and disabled approval. Checked relative guide links. Browser controls do not execute workflows.
+
+**Native.** On macOS at 513f4bb2 the daemon and Wu built with the system linker and runtime shaders for Wu. Launched the debug binary directly with a disposable profile seeded with Builder 1.0.0 (digest `197949c560469dc2bd8eb763f26b75239f946f432be15b2c4183d620511d7aac`). Observed Personal assignment, a seven-node YouTube graph, parallel media branches, minimap and Home fit at 91%. Relaunch retained Personal. Fullstack showed five nodes at 135% fit. E selected a wire with six toolbar options, Escape dismissed it and Save showed V2 · Fullstack. Installation through Extensions, recovery, approval, cancellation, switching profiles, artifact previews and icon appearance still need a full manual walkthrough. Earlier GPUI and runtime tests are separate evidence. No live providers. Task 18 missed the proposed frame target.
+
+**Packaging.** Four static icon tests passed using Python with Pillow. Installed development and release bundles remain unverified on all three platforms. The configured ComfyUI smoke check in Task 15 also remains open.
+
+**Partial verification.** Stopped remaining builds and tests at the user’s request. All ten Builder packages passed formatting. Before final test-only lint edits, workflow_core passed 23, agent_harness passed 385 with 7 ignored and agent_chat passed 154. Two workflow_runtime attempts failed the Bun timeout fixture (48 passed, 1 failed, 2 ignored before stopping). Serial retry passed 82 with 8 ignored. After 8c67e970 five focused executions passed. The Clippy wrapper passed for workflow_core and workflow_runtime after 82980e7’s fixture changes. No full test rerun after those edits. Default ai_workflow tests failed to build because xcrun could not find metal. Extension testing was interrupted. No test counts for extension_host, extension_cli, extensions_ui or wu. Per-package checks, remaining Clippy and complete direct consumer verification were skipped. Direct consumers of workflow_core are extension_host, ai_workflow and workflow_runtime. The UI also consumes workflow_runtime and feeds wu.
+
+Both verification modes selected all 183 packages. Branch whitespace and workspace formatting passed. Targeted workspace check exited 101 on the missing Metal compiler. Targeted verification was interrupted after that failure and full verification during workspace check. Retries stopped on request, with no final verifier verdict. The scope tool separately flagged .gitignore, two icon assets, three extension files, two bundling scripts and the icon checker. Those files require asset, package and installation evidence outside Rust package selection. Keep the plan active.
 
 ## Evidence index
 
