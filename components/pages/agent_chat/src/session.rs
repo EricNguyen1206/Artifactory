@@ -311,10 +311,27 @@ pub struct NodeConversation {
 }
 
 impl NodeConversation {
-    pub fn ask(&mut self, text: &str) {
-        if !text.trim().is_empty() {
-            self.messages.push((false, text.trim().to_owned()));
+    pub fn follow_up(&mut self, draft: &str, text: &str) -> String {
+        let mut prompt = Prompt::text(draft);
+        // Earlier turns are already part of the editable draft. Replaying them
+        // would duplicate instructions or undo the author's edits.
+        let latest_replies = self
+            .messages
+            .iter()
+            .rev()
+            .take_while(|(assistant, _)| *assistant)
+            .count();
+        for (_, reply) in self
+            .messages
+            .iter()
+            .skip(self.messages.len() - latest_replies)
+        {
+            prompt.merge(Prompt::text(format!("Agent: {reply}")));
         }
+        let message = text.trim();
+        self.messages.push((false, message.to_owned()));
+        prompt.merge(Prompt::text(format!("You: {message}")));
+        prompt.text
     }
 
     pub fn reply(&mut self, text: &str) {
@@ -338,6 +355,24 @@ impl NodeConversation {
         }
         prompt.text
     }
+}
+
+#[test]
+fn threads_repair_follow_ups_keep_edited_draft_and_only_append_new_turns() {
+    let mut chat = NodeConversation::default();
+    chat.reply("First suggestion");
+    let first = chat.follow_up("Original instructions", "First question");
+    assert_eq!(
+        first,
+        "Original instructions\n\nAgent: First suggestion\n\nYou: First question"
+    );
+    chat.reply("Second suggestion");
+    let edited = first.replace("Original", "Edited");
+    let second = chat.follow_up(&edited, "Second question");
+    assert_eq!(
+        second,
+        "Edited instructions\n\nAgent: First suggestion\n\nYou: First question\n\nAgent: Second suggestion\n\nYou: Second question"
+    );
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

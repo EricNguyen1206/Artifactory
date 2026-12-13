@@ -843,6 +843,15 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
     }
 }
 
+#[cfg(feature = "test-support")]
+pub async fn expire_test_write(path: &Path, run: Uuid, attempt: Uuid) -> Result<()> {
+    let mut store = Store::open(path).await?;
+    store.claim(run, attempt, Effect::Write, i64::MAX).await?;
+    store.now = || i64::MAX;
+    store.expire_leases().await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod recover_attempts {
     use super::*;

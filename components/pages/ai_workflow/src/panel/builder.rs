@@ -3314,6 +3314,40 @@ mod builder_canvas {
         })?;
         window.run_until_parked();
         assert!(window.debug_bounds("workflow-threads").is_some());
+        panel.update(window, |panel, _| -> Result<()> {
+            let actor = panel
+                .builder
+                .document
+                .as_mut()
+                .context("graph")?
+                .nodes
+                .first_mut()
+                .context("actor")?;
+            actor.configuration["prompt"] = "Keep the original instructions".into();
+            Ok(())
+        })?;
+        view.update_in(window, |view, window, cx| -> Result<()> {
+            let canvas = view.builder.as_mut().context("canvas")?;
+            for (message, expected) in [
+                ("first", "Keep the original instructions\n\nYou: first"),
+                (
+                    "second",
+                    "Keep the original instructions\n\nYou: first\n\nYou: second",
+                ),
+            ] {
+                canvas
+                    .thread_input
+                    .as_ref()
+                    .context("input")?
+                    .update(cx, |input, cx| input.set_text(message, window, cx));
+                canvas.action(ActionKind::Thread(threads::Action::Ask), window, cx)?;
+                assert_eq!(
+                    panel.read(cx).builder.selected()?.configuration["prompt"],
+                    expected
+                );
+            }
+            Ok(())
+        })?;
         let decide = |window: &mut gpui::VisualTestContext, decision| {
             panel.update(window, |panel, cx| panel.decide(decision, cx))
         };
@@ -3346,13 +3380,55 @@ mod builder_canvas {
         window
             .condition(&panel, |panel, _| !panel.builder.run.threads.paused())
             .await;
+        reconnect(window);
+        window
+            .condition(&panel, |panel, _| {
+                panel
+                    .builder
+                    .run
+                    .threads
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.sequence == 4 && !state.uncertain)
+            })
+            .await;
+        let database = root.path().join("runtime/runs.sqlite");
+        let sequence = panel
+            .read_with(window, |panel, _| {
+                panel
+                    .builder
+                    .run
+                    .threads
+                    .state
+                    .as_ref()
+                    .map(|state| state.sequence)
+            })
+            .context("attached")?;
         window
             .update(|_, cx| {
                 Tokio::spawn_result(cx, async move {
-                    assert_eq!(
-                        client.pending(run).await?.first().context("started")?.id,
-                        attempt
-                    );
+                    workflow_runtime::store::expire_test_write(&database, run, attempt).await
+                })
+            })
+            .await?;
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        window
+            .condition(&panel, |panel, _| {
+                panel
+                    .builder
+                    .run
+                    .threads
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.uncertain && state.sequence == sequence)
+            })
+            .await;
+        window
+            .update(|_, cx| {
+                Tokio::spawn_result(cx, async move {
+                    assert!(client.pending(run).await?.is_empty());
                     assert_eq!(client.submit(launch).await?, run);
                     client.cancel(run).await
                 })

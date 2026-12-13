@@ -458,9 +458,7 @@ impl Scheduler {
             .map(|(id, step)| (step.attempt.node.clone(), *id))
             .collect::<BTreeMap<_, _>>();
         for previous in self.steps.values() {
-            if invalid.contains(&previous.attempt.node)
-                || !matches!(previous.state, State::Done { .. } | State::Skipped)
-            {
+            if invalid.contains(&previous.attempt.node) {
                 continue;
             }
             let id = ids
@@ -474,17 +472,35 @@ impl Scheduler {
                 matches!(step.state, State::Pending),
                 "Overlapping loop checkpoints cannot be reused"
             );
-            step.state = previous.state.clone();
-            if let State::Done { outputs, .. } = &mut step.state {
-                for output in outputs {
-                    output.revision = revision;
-                }
-            }
+            // Cancellation can leave a parallel write pending. Only the confirmed
+            // repair scope may become runnable in the new revision.
+            step.state = match &previous.state {
+                State::Done { condition, outputs } => State::Done {
+                    condition: *condition,
+                    outputs: outputs
+                        .iter()
+                        .map(|output| OutputRef {
+                            revision,
+                            ..output.clone()
+                        })
+                        .collect(),
+                },
+                _ => State::Skipped,
+            };
             fork.pending -= 1;
         }
         fork.candidates.clear();
-        for id in ids.values() {
-            fork.count_remaining(*id);
+        for (node, id) in ids {
+            if invalid.contains(&node) {
+                fork.count_remaining(id);
+            } else {
+                ensure!(
+                    fork.steps
+                        .get(&id)
+                        .is_some_and(|step| !matches!(step.state, State::Pending)),
+                    "Unconfirmed node in repair"
+                );
+            }
         }
         Ok(fork)
     }
@@ -1101,6 +1117,28 @@ mod schedule_branches {
             condition: Some(true),
             outputs: vec![],
         }
+    }
+
+    #[test]
+    fn approval_revision_canceled_parallel_branch_stays_outside_repair() -> Result<()> {
+        let selected = Uuid::new_v4();
+        let unlisted = Uuid::new_v4();
+        let graph = graph(&[&selected.to_string(), &unlisted.to_string()], &[])?;
+        let mut parent = scheduler(&graph)?;
+        let active = parent.advance(RunEvent::Start, 2)?;
+        dispatch(&active, &unlisted.to_string())?;
+        parent.advance(RunEvent::Cancel, 2)?;
+        let plan = validate(&graph, &Catalog::default())?;
+        assert_eq!(repair_scope(&plan, &[selected])?, [selected]);
+        let mut child = parent.fork(Uuid::new_v4(), plan, &[selected])?;
+        let commands = child.advance(RunEvent::Start, 2)?;
+        let only = dispatch(&commands, &selected.to_string())?;
+        assert!(dispatch(&commands, &unlisted.to_string()).is_err());
+        assert_eq!(
+            child.advance(success(only), 2)?,
+            [Command::Finish(RunStatus::Succeeded)]
+        );
+        Ok(())
     }
 
     #[test]

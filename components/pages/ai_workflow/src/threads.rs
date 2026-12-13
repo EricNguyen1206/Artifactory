@@ -32,7 +32,7 @@ pub(super) struct Threads {
     decision: Option<gpui::Task<()>>,
     pub(super) preview_task: Option<gpui::Task<()>>,
     preview: Option<(String, Preview)>,
-    state: Option<Supervision>,
+    pub(super) state: Option<Supervision>,
     history: Vec<String>,
     events: Vec<RunEvent>,
     attempts: HashMap<Uuid, String>,
@@ -131,74 +131,80 @@ impl WorkflowPanel {
                 let result = Tokio::spawn_result(cx, async move {
                     let status = client.status(run).await?;
                     let state = client.supervision(run).await?;
-                    if state.sequence <= cursor && status.is_none() {
-                        return Ok(None);
-                    }
-                    let mut events = client.events(run, cursor).await?;
-                    events.truncate(usize::try_from(state.sequence.saturating_sub(cursor))?);
-                    let activity = client.activity(run).await?;
-                    Ok(Some((status, state, events, activity)))
+                    // Lease expiry changes supervision without appending a journal event.
+                    let (events, activity) = if state.sequence > cursor {
+                        let mut events = client.events(run, cursor).await?;
+                        events.truncate(usize::try_from(state.sequence - cursor)?);
+                        (events, client.activity(run).await?)
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    Ok((status, state, events, activity))
                 })
                 .await;
-                if !matches!(result, Ok(None)) {
-                    let keep = this.update(cx, |panel, cx| {
-                        let controls = &mut panel.builder.run;
-                        let threads = &mut controls.threads;
-                        if threads
-                            .connection
-                            .as_ref()
-                            .is_none_or(|(_, id, _)| *id != run)
-                        {
-                            return false;
-                        }
-                        cx.notify();
-                        match result {
-                            Ok(Some((status, state, events, activity))) => {
-                                cursor += events.len() as u64;
-                                threads.error = None;
-                                for gate in &state.waiting {
-                                    threads
-                                        .attempts
-                                        .insert(gate.intent.attempt, gate.node.clone());
-                                    if let Some(monitor) = &mut controls.monitor
-                                        && monitor.key == key
-                                        && monitor.finished.is_none()
-                                    {
-                                        monitor
-                                            .previous
-                                            .waiting(gate.intent.attempt, gate.node.clone());
-                                        monitor.sequence += 1;
-                                    }
-                                }
+                let keep = this.update(cx, |panel, cx| {
+                    let controls = &mut panel.builder.run;
+                    let threads = &mut controls.threads;
+                    if threads
+                        .connection
+                        .as_ref()
+                        .is_none_or(|(_, id, _)| *id != run)
+                    {
+                        return false;
+                    }
+                    match result {
+                        Ok((status, state, events, activity)) => {
+                            if status.is_none()
+                                && events.is_empty()
+                                && threads.state.as_ref() == Some(&state)
+                            {
+                                return true;
+                            }
+                            cx.notify();
+                            cursor += events.len() as u64;
+                            threads.error = None;
+                            for gate in &state.waiting {
                                 threads
                                     .attempts
-                                    .extend(activity.into_iter().map(|(id, node, _)| (id, node)));
-                                if threads
-                                    .state
-                                    .as_ref()
-                                    .is_none_or(|old| old.sequence <= state.sequence)
+                                    .insert(gate.intent.attempt, gate.node.clone());
+                                if let Some(monitor) = &mut controls.monitor
+                                    && monitor.key == key
+                                    && monitor.finished.is_none()
                                 {
-                                    threads.state = Some(state);
+                                    monitor
+                                        .previous
+                                        .waiting(gate.intent.attempt, gate.node.clone());
+                                    monitor.sequence += 1;
                                 }
-                                threads.events.extend(events);
-                                if let Some(status) = status {
-                                    threads.terminal = true;
-                                    if let Some(line) = threads.history.last_mut() {
-                                        line.push_str(&format!(" · {status:?}"));
-                                    }
+                            }
+                            threads
+                                .attempts
+                                .extend(activity.into_iter().map(|(id, node, _)| (id, node)));
+                            if threads
+                                .state
+                                .as_ref()
+                                .is_none_or(|old| old.sequence <= state.sequence)
+                            {
+                                threads.state = Some(state);
+                            }
+                            threads.events.extend(events);
+                            if let Some(status) = status {
+                                threads.terminal = true;
+                                if let Some(line) = threads.history.last_mut() {
+                                    line.push_str(&format!(" · {status:?}"));
                                 }
-                                !threads.terminal
                             }
-                            Err(error) => {
-                                threads.error = Some(format!("Cannot refresh Threads · {error}"));
-                                true
-                            }
-                            Ok(None) => true,
+                            !threads.terminal
                         }
-                    });
-                    if !matches!(keep, Ok(true)) {
-                        break;
+                        Err(error) => {
+                            threads.error = Some(format!("Cannot refresh Threads · {error}"));
+                            cx.notify();
+                            true
+                        }
                     }
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
                 }
                 cx.background_executor()
                     .timer(Duration::from_millis(300))
@@ -349,8 +355,10 @@ impl BuilderCanvas {
                     let mut chat = state.run.threads.conversation(&node.id).clone();
                     let prompt = if matches!(action, Action::Ask) {
                         ensure!(!message.trim().is_empty(), "Enter a message");
-                        chat.ask(&message);
-                        chat.transcript()
+                        let draft = node.configuration["prompt"]
+                            .as_str()
+                            .context("Missing agent prompt")?;
+                        chat.follow_up(draft, &message)
                     } else {
                         chat.suggestion()
                             .context("Preview an agent response")?
