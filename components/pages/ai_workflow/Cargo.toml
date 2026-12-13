@@ -22,7 +22,6 @@ gpui.workspace = true
 gpui_tokio.workspace = true
 log.workspace = true
 paths.workspace = true
-regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -31,8 +30,6 @@ ui.workspace = true
 uuid.workspace = true
 workflow_core.workspace = true
 workspace.workspace = true
-
-[target.'cfg(unix)'.dependencies]
 workflow_runtime.workspace = true
 
 [dev-dependencies]

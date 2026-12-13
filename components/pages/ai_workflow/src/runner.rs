@@ -2,22 +2,22 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Instant;
 
 use agent_harness::{
-    AcpHarness, AgentEvent, CancellationToken, ClaudeHarness, CodexHarness, DoneStatus, Harness,
-    HarnessId, OpencodeHarness, PermissionMode, ReasoningLevel, RunControls, RunRequest, Skill,
+    AgentEvent, CancellationToken, DoneStatus, HarnessId, PermissionMode, ReasoningLevel, Skill,
     SkillRef,
 };
 use anyhow::{Context as _, Result};
 use futures::StreamExt as _;
-use regex::Regex;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::watch;
 
-use crate::graph::{
-    ConditionOperator, EdgeBranch, NodeKind, TopologyKind, WorkflowGraph, WorkflowNode,
-};
+pub use workflow_runtime::harness::create_harness;
+use workflow_runtime::harness::{self, evaluate_condition};
+
+#[cfg(test)]
+use crate::graph::ConditionOperator;
+use crate::graph::{EdgeBranch, NodeKind, TopologyKind, WorkflowGraph, WorkflowNode};
 
 const MAX_TOTAL_STEPS: u32 = 100;
 const MAX_CONTEXT_FILE_BYTES: usize = 512 * 1024;
@@ -90,17 +90,6 @@ impl WorkflowRunSnapshot {
             edge_traversals,
             total_steps_executed: 0,
             error: None,
-        }
-    }
-}
-
-pub fn create_harness(harness_id: HarnessId) -> Arc<dyn Harness> {
-    match harness_id {
-        HarnessId::ClaudeCode => Arc::new(ClaudeHarness::new()),
-        HarnessId::Codex => Arc::new(CodexHarness::new()),
-        HarnessId::Opencode => Arc::new(OpencodeHarness::new()),
-        HarnessId::Antigravity => {
-            Arc::new(AcpHarness::new(&agent_harness::antigravity::ANTIGRAVITY))
         }
     }
 }
@@ -355,12 +344,7 @@ async fn execute_node(
             if resolved_skill_path.is_empty() && !skill_name.trim().is_empty() {
                 match discover_harness_skills(*harness, cwd).await {
                     Ok(skills) => {
-                        if let Some(found_path) = skills
-                            .into_iter()
-                            .find(|skill| skill.name.eq_ignore_ascii_case(skill_name))
-                            .and_then(|skill| skill.path)
-                            .filter(|path| !path.trim().is_empty())
-                        {
+                        if let Some(found_path) = harness::skill_path(skills, skill_name) {
                             resolved_skill_path = found_path;
                         }
                     }
@@ -512,43 +496,16 @@ async fn execute_harness_step(
     snapshot: &mut WorkflowRunSnapshot,
     updates: &watch::Sender<WorkflowRunSnapshot>,
 ) -> Result<String> {
-    let full_prompt = if effective_context.is_empty() {
-        interpolated_prompt.to_string()
-    } else if interpolated_prompt.is_empty() {
-        effective_context.to_string()
-    } else {
-        format!("{effective_context}\n\n{interpolated_prompt}")
-    };
-
-    let request = RunRequest {
-        prompt: full_prompt,
-        model: model.map(str::to_string),
+    let request = harness::request(
+        model,
         reasoning,
-        model_options: serde_json::Map::new(),
-        cwd: cwd.to_string_lossy().into_owned(),
         permission,
-        resume: None,
-        fork: None,
-        attachments: Vec::new(),
         skills,
-        auto_compact_tokens: None,
-        chrome: false,
-        drop_prompt: None,
-        ephemeral: true,
-    };
-
-    let (_steering_sender, steering_receiver) = mpsc::channel(8);
-    let (_permission_sender, permission_receiver) = watch::channel(permission);
-    let controls = RunControls {
-        request_input: Box::new(|_questions| {
-            let (_sender, receiver) = oneshot::channel();
-            receiver
-        }),
-        steering: steering_receiver,
-        interrupt: cancel.clone(),
-        permission: permission_receiver,
-    };
-
+        effective_context,
+        interpolated_prompt,
+        cwd,
+    );
+    let (controls, _senders) = harness::controls(permission, cancel.clone());
     let harness = create_harness(harness_id);
     let mut event_stream = harness
         .run(request, controls)
@@ -660,9 +617,10 @@ fn build_effective_context(
             .get(&parent_node.id)
             .and_then(NodeRunState::latest_output)
         {
-            sections.push(format!(
-                "### Context from {} ({})\n{}",
-                parent_node.label, parent_node.id, output
+            sections.push(harness::context_section(
+                &parent_node.id,
+                &parent_node.label,
+                output,
             ));
         }
     }
@@ -674,55 +632,9 @@ pub(crate) fn interpolate_template(
     template: &str,
     node_states: &HashMap<String, NodeRunState>,
 ) -> String {
-    let mut result = String::with_capacity(template.len());
-    let mut remaining = template;
-
-    while let Some(open_index) = remaining.find("{{") {
-        result.push_str(&remaining[..open_index]);
-        let after_open = &remaining[open_index + 2..];
-        let Some(close_index) = after_open.find("}}") else {
-            result.push_str(&remaining[open_index..]);
-            return result;
-        };
-
-        let expression = after_open[..close_index].trim();
-        if let Some(node_id) = expression.strip_suffix(".output")
-            && !node_id.is_empty()
-            && !node_id.contains('{')
-            && !node_id.contains('}')
-        {
-            if let Some(output) = node_states
-                .get(node_id)
-                .and_then(NodeRunState::latest_output)
-            {
-                result.push_str(output);
-            }
-        } else {
-            result.push_str(&remaining[open_index..open_index + 2 + close_index + 2]);
-        }
-
-        remaining = &after_open[close_index + 2..];
-    }
-
-    result.push_str(remaining);
-    result
-}
-
-pub(crate) fn evaluate_condition(
-    operator: ConditionOperator,
-    pattern: &str,
-    input: &str,
-) -> Result<bool> {
-    match operator {
-        ConditionOperator::Contains => Ok(input.contains(pattern)),
-        ConditionOperator::NotContains => Ok(!input.contains(pattern)),
-        ConditionOperator::MatchesRegex => {
-            let expression = Regex::new(pattern)
-                .with_context(|| format!("invalid condition regex pattern: {pattern}"))?;
-            Ok(expression.is_match(input))
-        }
-        ConditionOperator::Always => Ok(true),
-    }
+    harness::interpolate(template, |id| {
+        node_states.get(id).and_then(NodeRunState::latest_output)
+    })
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {

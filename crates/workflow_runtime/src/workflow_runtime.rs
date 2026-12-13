@@ -5,3 +5,9 @@ pub use store::{Effect, Store, StoreError};
 pub mod coordinator;
 #[cfg(unix)]
 pub use coordinator::{Coordinator, CoordinatorError, Launch};
+
+#[cfg(unix)]
+pub mod artifacts;
+pub mod harness;
+#[cfg(unix)]
+pub mod worker;

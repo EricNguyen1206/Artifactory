@@ -1,4 +1,9 @@
 use crate::{Store, StoreError};
+use crate::{
+    artifacts::{ArtifactRef, Artifacts, Scope},
+    worker::{Grant, Service, Worker, WorkerError},
+};
+use agent_harness::CancellationToken;
 use anyhow::{Context, Result, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -51,6 +56,8 @@ const DEADLINE: Duration = Duration::from_secs(5);
 #[derive(Serialize, Deserialize)]
 enum Request {
     Ping,
+    Pending { run: Uuid },
+    Dispatch(Box<Dispatch>),
     Submit(Box<Launch>),
     Events { run: Uuid, after: u64 },
 }
@@ -58,6 +65,7 @@ enum Request {
 #[derive(Serialize, Deserialize)]
 enum Reply {
     Ready,
+    Pending(Vec<workflow_core::Attempt>),
     Run(Uuid),
     Events {
         page: Vec<RunEvent>,
@@ -351,6 +359,66 @@ impl Coordinator {
         }
     }
 
+    pub fn local_worker_id(&self) -> Uuid {
+        local_worker_id(&self.root, self.profile)
+    }
+
+    pub async fn pending(&self, run: Uuid) -> Result<Vec<workflow_core::Attempt>> {
+        match self.call(Request::Pending { run }).await? {
+            Reply::Pending(attempts) => Ok(attempts),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
+    pub fn artifacts(&self, scope: Scope) -> Result<Artifacts> {
+        ensure!(scope.profile == self.profile, CoordinatorError::Denied);
+        Artifacts::open(&self.root.join("artifacts"), scope)
+    }
+
+    /// One host-approved attempt. Never resend a dispatch when the response is lost.
+    pub async fn dispatch_trusted(
+        &self,
+        grant: &Grant,
+        attempt: Uuid,
+        duration: Duration,
+        cancel: CancellationToken,
+        host: Option<futures::future::BoxFuture<'_, Result<ArtifactRef>>>,
+    ) -> Result<()> {
+        ensure!(grant.scope.profile == self.profile, WorkerError::Denied);
+        let request = Request::Dispatch(Box::new(Dispatch {
+            grant: grant.clone(),
+            attempt,
+            duration,
+            database: host.is_some(),
+        }));
+        let payload = serde_json::to_vec(&request)?;
+        let session = async {
+            let mut stream = self.connect().await?;
+            send(&mut stream, &payload).await?;
+            let mut reply = receive::<DispatchReply>(&mut stream).await?;
+            if let DispatchReply::Query(id) = reply {
+                ensure!(id == grant.id, WorkerError::Denied);
+                let host = host.ok_or(WorkerError::WaitingForHost)?;
+                let output = tokio::select! {
+                    biased;
+                    ended = receive::<DispatchReply>(&mut stream) => return ended?.finish(),
+                    result = host => result.map_err(|error| error.downcast::<WorkerError>().unwrap_or(WorkerError::Uncertain)),
+                };
+                send(&mut stream, &serde_json::to_vec(&output)?).await?;
+                reply = receive(&mut stream).await?;
+            }
+            reply.finish()
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(WorkerError::Canceled.into()),
+            result = timeout(duration.saturating_add(DEADLINE), session) => {
+                result.map_err(|_| WorkerError::Uncertain)?
+                    .map_err(|error| error.downcast::<WorkerError>().unwrap_or(WorkerError::Uncertain).into())
+            }
+        }
+    }
+
     async fn call(&self, request: Request) -> Result<Reply> {
         let payload = serde_json::to_vec(&request)?;
         ensure!(payload.len() <= MAX_FRAME, CoordinatorError::Invalid);
@@ -371,7 +439,7 @@ impl Coordinator {
         Err(CoordinatorError::Unavailable.into())
     }
 
-    async fn exchange(&self, payload: &[u8]) -> Result<Response> {
+    async fn connect(&self) -> Result<UnixStream> {
         let mut stream = UnixStream::connect(socket(&self.root)?).await?;
         check_user(&stream)?;
         let token = tokio::fs::read(self.root.join("token")).await?;
@@ -384,6 +452,10 @@ impl Coordinator {
             1 => return Err(CoordinatorError::Incompatible.into()),
             _ => return Err(CoordinatorError::Denied.into()),
         }
+        Ok(stream)
+    }
+    async fn exchange(&self, payload: &[u8]) -> Result<Response> {
+        let mut stream = self.connect().await?;
         send(&mut stream, payload).await?;
         receive(&mut stream).await
     }
@@ -415,6 +487,14 @@ async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
 async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply> {
     match request {
         Request::Ping => Ok(Reply::Ready),
+        Request::Dispatch(_) => Err(CoordinatorError::Denied.into()),
+        Request::Pending { run } => {
+            ensure!(
+                store.owns_run(profile, run).await?,
+                CoordinatorError::Denied
+            );
+            Ok(Reply::Pending(store.pending(run).await?))
+        }
         Request::Submit(launch) => {
             let plan = launch.validate_plan(profile)?;
             let run = store
@@ -453,32 +533,157 @@ async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply>
     }
 }
 
-async fn serve_one(mut stream: UnixStream, token: Uuid, store: &Store) -> Result<()> {
-    check_user(&stream)?;
+#[derive(Serialize, Deserialize)]
+struct Dispatch {
+    grant: Grant,
+    attempt: Uuid,
+    duration: Duration,
+    database: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+enum DispatchReply {
+    Query(Uuid),
+    Finished(std::result::Result<(), WorkerError>),
+}
+
+impl DispatchReply {
+    fn finish(self) -> Result<()> {
+        let Self::Finished(result) = self else {
+            return Err(WorkerError::Denied.into());
+        };
+        Ok(result?)
+    }
+}
+
+fn local_worker_id(root: &Path, profile: Uuid) -> Uuid {
+    Uuid::new_v5(&profile, root.as_os_str().as_encoded_bytes())
+}
+
+async fn dispatch(
+    stream: &mut UnixStream,
+    root: &Path,
+    store: &Store,
+    profile: Uuid,
+    request: Dispatch,
+) -> Result<()> {
+    let Dispatch {
+        grant,
+        attempt,
+        duration,
+        database,
+    } = request;
+    ensure!(
+        profile == grant.scope.profile
+            && grant.worker == local_worker_id(root, profile)
+            && store.owns_run(profile, grant.run).await?
+            && duration <= Duration::from_secs(86400),
+        WorkerError::Denied
+    );
+    let attempt = store
+        .pending(grant.run)
+        .await?
+        .into_iter()
+        .find(|pending| pending.id == attempt)
+        .ok_or(WorkerError::Stale)?;
+    let (service, mut host) = match grant.node.node_type.as_str() {
+        "harness_step" | "skill" => {
+            let kind: NodeKind = serde_json::from_value(grant.node.configuration.clone())?;
+            let (NodeKind::HarnessStep { harness, .. } | NodeKind::Skill { harness, .. }) = kind
+            else {
+                return Err(WorkerError::Denied.into());
+            };
+            let endpoint = crate::worker::local_harness_endpoint(grant.worker, harness);
+            ensure!(Some(endpoint) == grant.endpoint, WorkerError::Denied);
+            (
+                Service::Harness {
+                    endpoint,
+                    adapter: crate::harness::create_harness(harness),
+                },
+                None,
+            )
+        }
+        "db_query" if database => {
+            let (service, receiver) = Service::database(grant.endpoint.ok_or(WorkerError::Denied)?);
+            (service, Some(receiver))
+        }
+        _ => (Service::None, None),
+    };
+    let worker = Worker::trusted(grant, root.join("artifacts"), service)?;
+    let command = workflow_core::Command::Dispatch(attempt);
+    let run = worker.dispatch(store, &command, duration, CancellationToken::new());
+    let exchange = async {
+        if let Some(receiver) = host.as_mut() {
+            let query = receiver.recv().await.ok_or(WorkerError::Uncertain)?;
+            send(
+                stream,
+                &serde_json::to_vec(&DispatchReply::Query(query.grant))?,
+            )
+            .await?;
+            let response = receive(stream).await?;
+            query
+                .reply
+                .send(response)
+                .map_err(|_| WorkerError::Uncertain)?;
+        }
+        // The authenticated session itself is the revocable host grant.
+        stream.read_u8().await?;
+        Err(WorkerError::Canceled.into())
+    };
+    tokio::select! {
+        biased;
+        result = exchange => result,
+        result = run => result.map(|_|()),
+    }
+}
+
+async fn handshake(stream: &mut UnixStream, token: Uuid) -> Result<Option<(Uuid, Request)>> {
+    check_user(stream)?;
     let version = stream.read_u16().await?;
     let supplied = stream.read_u128().await?;
     let profile = Uuid::from_u128(stream.read_u128().await?);
     if version != PROTOCOL {
         stream.write_u8(1).await?;
-        return Ok(());
+        return Ok(None);
     }
     if supplied != token.as_u128() || profile.is_nil() {
         stream.write_u8(2).await?;
-        return Ok(());
+        return Ok(None);
     }
     stream.write_u8(0).await?;
-    let request = receive(&mut stream).await?;
-    let result = handle(store, profile, request).await.map_err(|error| {
-        if error.downcast_ref() == Some(&StoreError::Conflict) {
-            CoordinatorError::Conflict
-        } else {
-            error
-                .downcast::<CoordinatorError>()
-                .unwrap_or(CoordinatorError::Unavailable)
-        }
-    });
-    let bytes = serde_json::to_vec(&result)?;
-    send(&mut stream, &bytes).await
+    let request = receive(stream).await?;
+    Ok(Some((profile, request)))
+}
+
+async fn serve_one(mut stream: UnixStream, token: Uuid, store: &Store, root: &Path) -> Result<()> {
+    let Some((profile, request)) = timeout(DEADLINE, handshake(&mut stream, token)).await?? else {
+        return Ok(());
+    };
+    if let Request::Dispatch(dispatch_request) = request {
+        let result = dispatch(&mut stream, root, store, profile, *dispatch_request)
+            .await
+            .map_err(|error| {
+                error
+                    .downcast::<WorkerError>()
+                    .unwrap_or(WorkerError::Uncertain)
+            });
+        let bytes = serde_json::to_vec(&DispatchReply::Finished(result))?;
+        return timeout(DEADLINE, send(&mut stream, &bytes)).await?;
+    }
+    timeout(DEADLINE, async {
+        let result = handle(store, profile, request).await.map_err(|error| {
+            if error.downcast_ref() == Some(&StoreError::Conflict) {
+                CoordinatorError::Conflict
+            } else {
+                error
+                    .downcast::<CoordinatorError>()
+                    .unwrap_or(CoordinatorError::Unavailable)
+            }
+        });
+        let bytes = serde_json::to_vec(&result)?;
+        send(&mut stream, &bytes).await
+    })
+    .await?
 }
 
 pub async fn serve(root: &Path) -> Result<()> {
@@ -516,12 +721,9 @@ pub async fn serve(root: &Path) -> Result<()> {
             connection = listener.accept() => {
                 let (stream, _) = connection?;
                 let store = store.clone();
+                let root=root.clone();
                 tokio::spawn(async move {
-                    match timeout(DEADLINE, serve_one(stream, token, &store)).await {
-                        Ok(Ok(())) => {},
-                        Ok(Err(_)) => eprintln!("Workflow IPC request failed"),
-                        Err(_) => eprintln!("Workflow IPC request timed out"),
-                    }
+                    if serve_one(stream,token,&store,&root).await.is_err(){eprintln!("Workflow IPC request failed")}
                 });
             }
         }

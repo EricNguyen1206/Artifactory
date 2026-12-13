@@ -408,4 +408,114 @@ if [ -d "$2" ]; then touch "$2/stopped"; fi
         }
         Ok(())
     }
+    #[tokio::test]
+    async fn worker_scope_daemon_dispatch_and_saved_host() -> Result<()> {
+        use agent_harness::CancellationToken;
+        use std::time::Duration;
+        use workflow_runtime::{
+            artifacts::Scope,
+            worker::{Grant, WorkerError},
+        };
+        let root = private_root()?;
+        let scope = Scope {
+            profile: Uuid::new_v4(),
+            workspace: Uuid::new_v4(),
+        };
+        let mut child = start(root.path())?;
+        let client = Coordinator::new(root.path(), scope.profile)?;
+        let mut launch = launch(scope.profile)?;
+        launch.revision.workspace = Some(scope.workspace);
+        let file = launch.revision.nodes.first().expect("file").clone();
+        let db = launch.revision.nodes.last_mut().expect("agent");
+        db.configuration = serde_json::json!({"type":"db_query","connection_name":"selected","query":"SELECT 1","max_rows":1});
+        db.node_type = "db_query".into();
+        let db = db.clone();
+        let mut canceled = launch.clone();
+        canceled.key = Uuid::new_v4();
+        canceled.revision.nodes = vec![db.clone()];
+        canceled.revision.edges.clear();
+        let run = client.submit(launch).await?;
+        let project = tempfile::tempdir()?;
+        std::fs::write(project.path().join("AGENTS.md"), "local data")?;
+        let mut grant = Grant {
+            id: Uuid::new_v4(),
+            worker: Uuid::new_v4(),
+            root: project.path().to_owned(),
+            run,
+            scope,
+            node: file,
+            endpoint: None,
+            credential: None,
+            quota: 4096,
+        };
+        let attempt = client.pending(run).await?.first().expect("ready").id;
+        let duration = Duration::from_secs(5);
+        let cancel = CancellationToken::new();
+        let mismatched = client
+            .dispatch_trusted(&grant, attempt, duration, cancel.clone(), None)
+            .await
+            .expect_err("unknown worker");
+        assert_eq!(mismatched.downcast_ref(), Some(&WorkerError::Denied));
+        grant.worker = client.local_worker_id();
+        let sibling = Coordinator::new(root.path(), Uuid::new_v4())?;
+        assert!(sibling.pending(run).await.is_err());
+        assert!(
+            sibling
+                .dispatch_trusted(&grant, attempt, duration, cancel.clone(), None)
+                .await
+                .is_err()
+        );
+        client
+            .dispatch_trusted(&grant, attempt, duration, cancel.clone(), None)
+            .await?;
+        assert!(
+            client
+                .dispatch_trusted(&grant, attempt, duration, cancel.clone(), None)
+                .await
+                .is_err()
+        );
+        grant.id = Uuid::new_v4();
+        grant.node = db;
+        grant.endpoint = Some(Uuid::new_v4());
+        let attempt = client.pending(run).await?.first().expect("query").id;
+        let error = client
+            .dispatch_trusted(&grant, attempt, duration, cancel.clone(), None)
+            .await
+            .expect_err("waiting");
+        assert_eq!(error.downcast_ref(), Some(&WorkerError::WaitingForHost));
+        let artifacts = client.artifacts(scope)?;
+        let host = Box::pin(async { artifacts.write(&b"[1]"[..], "application/json", 4096).await });
+        client
+            .dispatch_trusted(&grant, attempt, duration, cancel, Some(host))
+            .await?;
+        let events = client.events(run, 0).await?;
+        assert_eq!(events.len(), 3);
+        let Some(RunEvent::Succeeded { outputs, .. }) = events.last() else {
+            anyhow::bail!("no success")
+        };
+        let output = artifacts
+            .lookup(outputs.first().expect("artifact").id)
+            .await?;
+        assert_eq!(artifacts.read(&output, 4096).await?, b"[1]");
+
+        grant.run = client.submit(canceled).await?;
+        grant.id = Uuid::new_v4();
+        let attempt = client.pending(grant.run).await?.first().expect("query").id;
+        let cancel = CancellationToken::new();
+        let host = Box::pin(async {
+            cancel.cancel();
+            std::future::pending().await
+        });
+        let result = client
+            .dispatch_trusted(&grant, attempt, duration, cancel.clone(), Some(host))
+            .await;
+        assert_eq!(
+            result.expect_err("revoked").downcast_ref(),
+            Some(&WorkerError::Canceled)
+        );
+        assert!(client.pending(grant.run).await?.is_empty());
+        assert_eq!(client.events(grant.run, 0).await?, vec![RunEvent::Start]);
+        child.kill().await?;
+        Ok(())
+    }
 }

@@ -260,7 +260,6 @@ dependencies = [
  "gpui_tokio",
  "log",
  "paths",
- "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -16998,7 +16997,11 @@ dependencies = [
 name = "workflow_runtime"
 version = "0.1.0"
 dependencies = [
+ "agent_harness",
  "anyhow",
+ "async-trait",
+ "futures",
+ "regex",
  "rustix",
  "serde",
  "serde_json",
