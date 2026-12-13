@@ -391,6 +391,22 @@ impl Worker {
         }
     }
 
+    pub(crate) async fn execute_snapshot(
+        &self,
+        attempt: Attempt,
+        inputs: Vec<(String, String, ArtifactRef)>,
+    ) -> Result<Vec<ArtifactRef>> {
+        let job = Job {
+            grant: self.grant.id,
+            scope: self.grant.scope,
+            run: self.grant.run,
+            attempt,
+            inputs,
+            deadline: SystemTime::now() + Duration::from_secs(20),
+        };
+        self.execute(job, CancellationToken::new()).await
+    }
+
     pub async fn execute(&self, job: Job, cancel: CancellationToken) -> Result<Vec<ArtifactRef>> {
         let mut execution = Execution {
             store: None,

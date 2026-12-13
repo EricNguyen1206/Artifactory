@@ -12,4 +12,6 @@ pub mod harness;
 #[cfg(unix)]
 pub mod providers;
 #[cfg(unix)]
+pub mod remote;
+#[cfg(unix)]
 pub mod worker;

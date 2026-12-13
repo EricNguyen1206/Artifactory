@@ -6,7 +6,15 @@ async fn main() -> anyhow::Result<()> {
     match args.as_slice() {
         [flag] if flag == "--protocol-version" => println!("{PROTOCOL}"),
         [flag, root] if flag == "--serve" => serve(root.as_ref()).await?,
-        _ => anyhow::bail!("Expected --protocol-version or --serve <private directory>"),
+        [flag, root] if flag == "--server" => {
+            workflow_runtime::remote::serve(root.as_ref()).await?
+        }
+        [flag, root] if flag == "--worker" => {
+            workflow_runtime::remote::worker(root.as_ref()).await?
+        }
+        _ => anyhow::bail!(
+            "Expected --protocol-version or --serve, --server or --worker <private directory>"
+        ),
     }
     Ok(())
 }

@@ -54,9 +54,10 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
-enum Request {
+pub(crate) enum Request {
     Ping,
     Pending { run: Uuid },
+    Activity { run: Uuid },
     Status { run: Uuid },
     Cancel { run: Uuid },
     Dispatch(Box<Dispatch>),
@@ -65,17 +66,18 @@ enum Request {
 }
 
 #[derive(Serialize, Deserialize)]
-enum Reply {
+pub(crate) enum Reply {
     Ready,
     Status(Option<RunStatus>),
     Pending(Vec<workflow_core::Attempt>),
+    Activity(Vec<(Uuid, String, bool)>),
     Run(Uuid),
     Events {
         page: Vec<RunEvent>,
         next: Option<u64>,
     },
 }
-type Response = std::result::Result<Reply, CoordinatorError>;
+pub(crate) type Response = std::result::Result<Reply, CoordinatorError>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,11 +179,15 @@ fn check_text(value: &serde_json::Value) -> Result<()> {
 }
 
 impl Launch {
-    fn validate_plan(&self, profile: Uuid) -> Result<ExecutionPlan> {
+    pub(crate) fn validate_plan(
+        &self,
+        profile: Uuid,
+        owner: &CoordinatorRef,
+    ) -> Result<ExecutionPlan> {
         ensure!(
             !profile.is_nil()
                 && self.revision.profile == profile
-                && self.owner == CoordinatorRef::Local
+                && &self.owner == owner
                 && self.owner == self.revision.coordinator,
             CoordinatorError::Denied
         );
@@ -212,7 +218,7 @@ impl Launch {
     }
 }
 
-fn private_directory(path: &Path) -> Result<()> {
+pub(crate) fn private_directory(path: &Path) -> Result<()> {
     match fs::DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -249,6 +255,7 @@ struct Pin {
 
 #[derive(Clone)]
 pub struct Coordinator {
+    pub(crate) remote: Option<crate::remote::Peer>,
     root: PathBuf,
     profile: Uuid,
     helper: Option<PathBuf>,
@@ -262,6 +269,7 @@ impl Coordinator {
             root: root.canonicalize()?,
             profile,
             helper: None,
+            remote: None,
         })
     }
 
@@ -315,13 +323,26 @@ impl Coordinator {
     }
 
     pub async fn submit(&self, request: Launch) -> Result<Uuid> {
-        request.validate_plan(self.profile)?;
+        ensure!(self.remote.is_none(), CoordinatorError::Denied);
+        request.validate_plan(self.profile, &CoordinatorRef::Local)?;
+        self.pin(&request, &[]).await?;
+        match self.call(Request::Submit(Box::new(request))).await? {
+            Reply::Run(run) => Ok(run),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
+    pub(crate) async fn pin(&self, request: &Launch, extra: &[u8]) -> Result<()> {
         let bytes = serde_json::to_vec(&request)?;
         ensure!(bytes.len() + 32 <= MAX_FRAME, CoordinatorError::Invalid);
         let pin = Pin {
             profile: self.profile,
             owner: request.owner.clone(),
-            hash: Sha256::digest(bytes).into(),
+            hash: Sha256::new()
+                .chain_update(bytes)
+                .chain_update(extra)
+                .finalize()
+                .into(),
         };
         let root = self.root.clone();
         let key = request.key;
@@ -342,11 +363,7 @@ impl Coordinator {
             }
             Ok(())
         })
-        .await??;
-        match self.call(Request::Submit(Box::new(request))).await? {
-            Reply::Run(run) => Ok(run),
-            _ => Err(CoordinatorError::Incompatible.into()),
-        }
+        .await?
     }
 
     pub async fn events(&self, run: Uuid, after: u64) -> Result<Vec<RunEvent>> {
@@ -385,6 +402,13 @@ impl Coordinator {
         }
     }
 
+    pub async fn activity(&self, run: Uuid) -> Result<Vec<(Uuid, String, bool)>> {
+        match self.call(Request::Activity { run }).await? {
+            Reply::Activity(activity) => Ok(activity),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
     pub async fn pending(&self, run: Uuid) -> Result<Vec<workflow_core::Attempt>> {
         match self.call(Request::Pending { run }).await? {
             Reply::Pending(attempts) => Ok(attempts),
@@ -393,7 +417,10 @@ impl Coordinator {
     }
 
     pub fn artifacts(&self, scope: Scope) -> Result<Artifacts> {
-        ensure!(scope.profile == self.profile, CoordinatorError::Denied);
+        ensure!(
+            self.remote.is_none() && scope.profile == self.profile,
+            CoordinatorError::Denied
+        );
         Artifacts::open(&self.root.join("artifacts"), scope)
     }
 
@@ -406,7 +433,10 @@ impl Coordinator {
         cancel: CancellationToken,
         host: Option<futures::future::BoxFuture<'_, Result<ArtifactRef>>>,
     ) -> Result<()> {
-        ensure!(grant.scope.profile == self.profile, WorkerError::Denied);
+        ensure!(
+            self.remote.is_none() && grant.scope.profile == self.profile,
+            WorkerError::Denied
+        );
         let request = Request::Dispatch(Box::new(Dispatch {
             grant: grant.clone(),
             attempt,
@@ -442,6 +472,9 @@ impl Coordinator {
     }
 
     async fn call(&self, request: Request) -> Result<Reply> {
+        if let Some(peer) = &self.remote {
+            return peer.call(request).await;
+        }
         let payload = serde_json::to_vec(&request)?;
         ensure!(payload.len() <= MAX_FRAME, CoordinatorError::Invalid);
         let mut started = false;
@@ -491,14 +524,19 @@ fn check_user(stream: &UnixStream) -> Result<()> {
     Ok(())
 }
 
-async fn send(stream: &mut UnixStream, payload: &[u8]) -> Result<()> {
+pub(crate) async fn send(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    payload: &[u8],
+) -> Result<()> {
     ensure!(payload.len() <= MAX_FRAME, CoordinatorError::Invalid);
     stream.write_u32(u32::try_from(payload.len())?).await?;
     stream.write_all(payload).await?;
     Ok(())
 }
 
-async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
+pub(crate) async fn receive<T: DeserializeOwned>(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<T> {
     let length = usize::try_from(stream.read_u32().await?)?;
     ensure!(length <= MAX_FRAME, CoordinatorError::Invalid);
     let mut bytes = vec![0; length];
@@ -506,7 +544,7 @@ async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply> {
+pub(crate) async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply> {
     match request {
         Request::Ping => Ok(Reply::Ready),
         Request::Dispatch(_) => Err(CoordinatorError::Denied.into()),
@@ -543,6 +581,13 @@ async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply>
                 }
             }
         }
+        Request::Activity { run } => {
+            ensure!(
+                store.owns_run(profile, run).await?,
+                CoordinatorError::Denied
+            );
+            Ok(Reply::Activity(store.activity(run).await?))
+        }
         Request::Pending { run } => {
             ensure!(
                 store.owns_run(profile, run).await?,
@@ -551,7 +596,7 @@ async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply>
             Ok(Reply::Pending(store.pending(run).await?))
         }
         Request::Submit(launch) => {
-            let plan = launch.validate_plan(profile)?;
+            let plan = launch.validate_plan(profile, &CoordinatorRef::Local)?;
             let run = store
                 .submit(launch.key, plan, launch.owner, &launch.package_digest, 1)
                 .await?;
@@ -589,7 +634,7 @@ async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply>
 }
 
 #[derive(Serialize, Deserialize)]
-struct Dispatch {
+pub(crate) struct Dispatch {
     grant: Grant,
     attempt: Uuid,
     duration: Duration,

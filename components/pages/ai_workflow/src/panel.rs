@@ -151,6 +151,18 @@ impl BuilderState {
         Ok(())
     }
 
+    fn select_coordinator(&mut self, server: Option<Uuid>) -> Result<()> {
+        let graph = self.document.as_mut().context("Open a workflow")?;
+        graph.coordinator = match server {
+            Some(server) => CoordinatorRef::Server {
+                profile: graph.profile,
+                server,
+            },
+            None => CoordinatorRef::Local,
+        };
+        Ok(())
+    }
+
     fn start(&mut self, name: &str, presets: &[String]) -> Result<()> {
         let library = self.library.as_ref().context("Assign a profile first")?;
         let mut graph = GraphV2 {

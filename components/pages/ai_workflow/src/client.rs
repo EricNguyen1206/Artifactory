@@ -62,6 +62,7 @@ pub(crate) struct ApprovedRun {
     pub scope: Scope,
     root: PathBuf,
     provider: Option<ProviderRef>,
+    pub preview: Option<std::sync::Arc<workflow_runtime::remote::TransferPreview>>,
 }
 pub(crate) struct RunReport {
     pub run: Uuid,
@@ -76,11 +77,31 @@ pub(crate) struct RunDelta {
 }
 
 impl ApprovedRun {
-    pub fn new(launch: Launch, root: PathBuf, provider: Option<ProviderRef>) -> Result<Self> {
+    pub fn new(mut launch: Launch, root: PathBuf, provider: Option<ProviderRef>) -> Result<Self> {
         let scope = Scope {
             profile: launch.revision.profile,
             workspace: launch.revision.workspace.context("Assign this workspace")?,
         };
+        if let workflow_core::CoordinatorRef::Server { profile, server } = launch.owner {
+            ensure!(
+                profile == scope.profile
+                    && !server.is_nil()
+                    && launch.revision.coordinator == launch.owner,
+                CoordinatorError::Denied
+            );
+            launch.revision.cwd = Some(
+                root.to_str()
+                    .context("Use a UTF-8 project path")?
+                    .to_owned(),
+            );
+            return Ok(Self {
+                launch,
+                scope,
+                root,
+                provider: None,
+                preview: None,
+            });
+        }
         for node in &launch.revision.nodes {
             ensure!(
                 node.policy == workflow_core::ExecutionPolicy::Automatic,
@@ -119,7 +140,46 @@ impl ApprovedRun {
             scope,
             root,
             provider,
+            preview: None,
         })
+    }
+
+    pub fn remote(&self) -> bool {
+        matches!(
+            self.launch.owner,
+            workflow_core::CoordinatorRef::Server { .. }
+        )
+    }
+
+    pub fn transfer_summary(
+        &self,
+        preview: &workflow_runtime::remote::TransferPreview,
+    ) -> Result<String> {
+        let workflow_core::CoordinatorRef::Server { profile, server } = self.launch.owner else {
+            return Err(CoordinatorError::Denied.into());
+        };
+        let mut summary = format!(
+            "Profile {profile} · Workspace {}\nServer {server}\nRevision {} · {}\nThe graph and these files will be sent to the server. Steps assigned to offline workers will wait.\n",
+            self.scope.workspace,
+            self.launch.revision.revision,
+            self.root.display()
+        );
+        for (path, size) in preview.files() {
+            summary.push_str(&format!("\n{path:?} · {size} bytes"));
+        }
+        for node in &self.launch.revision.nodes {
+            let worker = node.worker.context("Assign each worker")?;
+            summary.push_str(&format!(
+                "\n{:?} · {} · worker {worker}",
+                node.label, node.node_type
+            ));
+        }
+        Ok(summary)
+    }
+
+    pub fn server_client(&self) -> Result<Coordinator> {
+        Coordinator::remote(&paths::state_dir().join("workflows"), &self.launch)
+            .context("Check this workspace’s server enrollment")
     }
 
     pub(crate) fn grant(&self, run: Uuid, worker: Uuid, id: &str) -> Result<Grant> {
@@ -163,6 +223,58 @@ impl ApprovedRun {
         cancel: CancellationToken,
         mut progress: impl FnMut(RunDelta),
     ) -> Result<RunReport> {
+        if self.remote() {
+            let preview = self
+                .preview
+                .as_ref()
+                .context("Review the snapshot before transfer")?;
+            let run = client.submit_approved(&self.launch, preview).await?;
+            let mut cursor = 0;
+            let mut announced = std::collections::HashSet::new();
+            loop {
+                if cancel.is_cancelled() {
+                    client.cancel(run).await?;
+                }
+                let status = client.status(run).await?;
+                let events = client.events(run, cursor).await?;
+                let activity = client.activity(run).await?;
+                cursor += events.len() as u64;
+                for event in events {
+                    if let RunEvent::Succeeded { attempt, .. }
+                    | RunEvent::Failed(attempt)
+                    | RunEvent::Retry(attempt) = &event
+                        && !announced.remove(attempt)
+                        && let Some((_, node, _)) = activity.iter().find(|(id, _, _)| id == attempt)
+                    {
+                        progress(RunDelta {
+                            events: Vec::new(),
+                            dispatch: Some((*attempt, node.clone())),
+                        });
+                    }
+                    progress(RunDelta {
+                        events: vec![event],
+                        dispatch: None,
+                    });
+                }
+                for (attempt, node, leased) in activity {
+                    if leased && announced.insert(attempt) {
+                        progress(RunDelta {
+                            events: Vec::new(),
+                            dispatch: Some((attempt, node)),
+                        });
+                    }
+                }
+                if let Some(status) = status {
+                    return Ok(RunReport {
+                        run,
+                        status,
+                        diffs: Vec::new(),
+                        failure: None,
+                    });
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
         let run = client.submit(self.launch.clone()).await?;
         let mut failure = None;
         let mut cursor = 0;

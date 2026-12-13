@@ -160,10 +160,6 @@ impl BuilderState {
             "Save this revision before running"
         );
         ensure!(!revision.nodes.is_empty(), "Add a node first");
-        ensure!(
-            revision.coordinator == CoordinatorRef::Local,
-            "Choose a local workflow"
-        );
         let package = self.package.as_ref().context("Enable Builder")?;
         ensure!(
             package
@@ -187,7 +183,7 @@ impl BuilderState {
         workflow_core::validate(&revision, &workflow_runtime::worker::runtime_catalog()?)?;
         Ok(crate::client::Launch {
             key: Uuid::new_v4(),
-            owner: CoordinatorRef::Local,
+            owner: revision.coordinator.clone(),
             package_digest: package.digest.clone(),
             revision,
         })
@@ -246,7 +242,9 @@ impl Monitor {
 #[cfg(unix)]
 impl Drop for RunControls {
     fn drop(&mut self) {
-        if let Some((_, token)) = &self.active {
+        if let Some((run, token)) = &self.active
+            && (!run.remote() || run.preview.is_none())
+        {
             token.cancel();
         }
         // Let cancellation reach the daemon and release its package pin after a workspace change.
@@ -271,56 +269,98 @@ impl WorkflowPanel {
     where
         F: std::future::Future<Output = Result<client::Coordinator>> + Send + 'static,
     {
-        if self.builder.run.active.is_some() {
-            anyhow::bail!("Stop the active run before launching another")
-        }
-        let launch = self.builder.launch()?;
         let root = self.project_root.clone().context("Open a local project")?;
-        let profile = launch.revision.profile;
         let provider = self.builder.provider;
-        let approved = ApprovedRun::new(launch, root.clone(), provider)?;
+        let retrying = self.builder.run.active.is_some();
+        let mut approved = if let Some((previous, cancel)) = &self.builder.run.active {
+            ensure!(
+                self.builder.run.task.is_none() && previous.remote() && !cancel.is_cancelled(),
+                "Stop the active run before launching another"
+            );
+            previous.clone()
+        } else {
+            ApprovedRun::new(self.builder.launch()?, root.clone(), provider)?
+        };
+        let profile = approved.scope.profile;
+        let remote = approved.remote();
         let key = approved.launch.key;
-        let mut summary = format!(
-            "Revision {} · {:?}\n{}\nProfile {} · Workspace {}\nLocal worker · 1 MiB per step · 5 minutes\n",
-            approved.launch.revision.revision,
-            self.builder
-                .library
-                .as_ref()
-                .context("Profile missing")?
-                .kind,
-            root.display(),
-            profile,
-            approved.scope.workspace
-        );
-        for node in &approved.launch.revision.nodes {
-            summary.push_str(&format!(
-                "\n{} · {}\n{}",
-                node.label, node.node_type, node.configuration
-            ));
-        }
-        if let Some(reference) = provider {
-            summary.push_str(&format!(
-                "\nProvider endpoint {} · credential reference {}",
-                reference.endpoint, reference.credential
-            ));
-        }
-        summary.push_str("\nOnly grant trusted workflows. Agents can send committed project files and step outputs to the registered provider. Changes stay in a disposable checkout. Bun runs in Docker without network access.");
-        let answer = window.prompt(
-            gpui::PromptLevel::Warning,
-            "Grant access for this local run?",
-            Some(&summary),
-            &["Cancel", "Grant and run"],
-            cx,
-        );
+        let kind = self
+            .builder
+            .library
+            .as_ref()
+            .context("Profile missing")?
+            .kind;
+        let answer = (!remote).then(|| {
+            let mut summary = format!(
+                "Revision {} · {:?}\n{}\nProfile {} · Workspace {}\nLocal worker · 1 MiB per step · 5 minutes\n",
+                approved.launch.revision.revision,
+                kind,
+                root.display(),
+                profile,
+                approved.scope.workspace
+            );
+            for node in &approved.launch.revision.nodes {
+                summary.push_str(&format!(
+                    "\n{} · {}\n{}",
+                    node.label, node.node_type, node.configuration
+                ));
+            }
+            if let Some(reference) = provider {
+                summary.push_str(&format!(
+                    "\nProvider endpoint {} · credential reference {}",
+                    reference.endpoint, reference.credential
+                ));
+            }
+            summary.push_str("\nOnly grant trusted workflows. Agents can send committed project files and step outputs to the registered provider. Changes stay in a disposable checkout. Bun runs in Docker without network access.");
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                "Grant access for this local run?",
+                Some(&summary),
+                &["Cancel", "Grant and run"],
+                cx,
+            )
+        });
+        let window = window.window_handle();
         let store = ExtensionStore::try_global(cx).context("Extension host unavailable")?;
         let token = CancellationToken::new();
         self.builder.run.active = Some((approved.clone(), token.clone()));
         self.builder.run.message = "Waiting for access".into();
         self.builder.run.task = Some(cx.spawn(async move |this, cx| {
-            let mut pinned = false;
-            let mut uncertain = false;
+            let mut pinned = retrying;
+            let mut uncertain = retrying;
             let result: Result<Option<client::RunReport>> = async {
-                if answer.await? != 1 || token.is_cancelled() {
+                if let Some(answer) = answer {
+                    if answer.await? != 1 {
+                        return Ok(None);
+                    }
+                } else if !retrying {
+                    let launch = approved.launch.clone();
+                    let preview = gpui_tokio::Tokio::spawn_result(cx, async move {
+                        workflow_runtime::remote::preflight(&launch).await
+                    }).await?;
+                    if token.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let summary = approved.transfer_summary(&preview)?;
+                    this.update(cx, |panel, cx| {
+                        panel.builder.run.message = "Review file transfer".into();
+                        cx.notify();
+                    })?;
+                    let answer = window.update(cx, |_, window, cx| {
+                        window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "Transfer this snapshot and run on the server?",
+                            Some(&summary),
+                            &["Cancel", "Transfer and run"],
+                            cx,
+                        )
+                    })?;
+                    if answer.await? != 1 {
+                        return Ok(None);
+                    }
+                    approved.preview = Some(std::sync::Arc::new(preview));
+                }
+                if token.is_cancelled() {
                     return Ok(None);
                 }
                 this.update(cx, |panel, cx| {
@@ -331,7 +371,12 @@ impl WorkflowPanel {
                             && panel.builder.document == panel.builder.saved,
                         "Review this changed revision again"
                     );
-                    panel.builder.run.message = "Running locally…".into();
+                    panel.builder.run.active = Some((approved.clone(), token.clone()));
+                    panel.builder.run.message = if remote {
+                        "Server run · waiting for enrolled workers…"
+                    } else {
+                        "Running locally…"
+                    }.into();
                     panel.builder.run.diffs.clear();
                     let document = panel.builder.graph()?.clone();
                     let mut previous = Activity::default();
@@ -348,18 +393,27 @@ impl WorkflowPanel {
                     cx.notify();
                     Ok::<_, anyhow::Error>(())
                 })??;
-                let package = store
-                    .update(cx, |store, cx| store.pin_workflow(key, cx))
-                    .await?;
-                pinned = true;
-                ensure!(
-                    package.digest == approved.launch.package_digest,
-                    "Builder changed. Review again"
-                );
+                if !retrying {
+                    let package = store
+                        .update(cx, |store, cx| store.pin_workflow(key, cx))
+                        .await?;
+                    pinned = true;
+                    ensure!(
+                        package.digest == approved.launch.package_digest,
+                        "Builder changed. Review again"
+                    );
+                }
                 if token.is_cancelled() {
                     return Ok(None);
                 }
-                let client = gpui_tokio::Tokio::spawn_result(cx, connect(profile)).await?;
+                let client = if remote {
+                    let approved = approved.clone();
+                    gpui_tokio::Tokio::spawn_result(cx, async move {
+                        approved.server_client()
+                    }).await?
+                } else {
+                    gpui_tokio::Tokio::spawn_result(cx, connect(profile)).await?
+                };
                 uncertain = true;
                 let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
                 let task = gpui_tokio::Tokio::spawn_result(cx, async move {
@@ -392,7 +446,7 @@ impl WorkflowPanel {
                 Ok(Some(report))
             }
             .await;
-            if result.as_ref().err().is_some_and(|error| {
+            if !retrying && result.as_ref().err().is_some_and(|error| {
                 matches!(
                     error.downcast_ref(),
                     Some(
@@ -448,7 +502,9 @@ impl WorkflowPanel {
                     Ok(None) => "Launch canceled".into(),
                     Err(error) => format!(
                         "{error:#}{}",
-                        if uncertain {
+                        if uncertain && remote {
+                            " · Outcome unknown. Run to reconnect or Stop to cancel on the original server."
+                        } else if uncertain {
                             " · Outcome unknown. Stop to reconcile this launch."
                         } else {
                             ""
@@ -488,12 +544,29 @@ impl WorkflowPanel {
             let store = ExtensionStore::try_global(cx).context("Extension host unavailable")?;
             let key = approved.launch.key;
             let task = gpui_tokio::Tokio::spawn_result(cx, async move {
-                let client = connect(approved.scope.profile).await?;
+                let client = if approved.remote() {
+                    approved.server_client()?
+                } else {
+                    connect(approved.scope.profile).await?
+                };
+                if approved.remote() {
+                    let preview = approved
+                        .preview
+                        .as_ref()
+                        .context("Missing transfer approval")?;
+                    if client
+                        .cancel_launch(&approved.launch, preview)
+                        .await?
+                        .is_none()
+                    {
+                        return Ok(None);
+                    }
+                }
                 let mut replay = Vec::new();
                 let report = approved
-                    .execute(client, cancel, |delta| replay.extend(delta.events))
+                    .execute(client, cancel, |delta| replay.push(delta))
                     .await?;
-                Ok((report, replay))
+                Ok(Some((report, replay, approved.remote())))
             });
             controls.task = Some(cx.spawn(async move |this, cx| {
                 let result = task.await;
@@ -515,7 +588,7 @@ impl WorkflowPanel {
                     }
                     controls.task = None;
                     controls.message = match result {
-                        Ok((report, replay)) => {
+                        Ok(Some((report, replay, remote))) => {
                             controls.active = None;
                             controls.diffs = report.diffs;
                             if let Some(monitor) = controls
@@ -523,15 +596,35 @@ impl WorkflowPanel {
                                 .as_mut()
                                 .filter(|monitor| monitor.key == key)
                             {
-                                let received =
-                                    monitor.checkpoint_events + monitor.latest.events.len();
-                                monitor.advance(client::RunDelta {
-                                    events: replay.into_iter().skip(received).collect(),
-                                    dispatch: None,
-                                });
+                                if remote {
+                                    monitor.previous.start(&monitor.document);
+                                    monitor.checkpoint_events = 0;
+                                    monitor.latest = Default::default();
+                                    for delta in replay {
+                                        monitor.advance(delta);
+                                    }
+                                } else {
+                                    let received =
+                                        monitor.checkpoint_events + monitor.latest.events.len();
+                                    monitor.advance(client::RunDelta {
+                                        events: replay
+                                            .into_iter()
+                                            .flat_map(|delta| delta.events)
+                                            .skip(received)
+                                            .collect(),
+                                        dispatch: None,
+                                    });
+                                }
                                 monitor.finish(report.status);
                             }
                             format!("{:?} · {}", report.status, report.run)
+                        }
+                        Ok(None) => {
+                            controls.active = None;
+                            if let Some(monitor) = &mut controls.monitor {
+                                monitor.finish(workflow_core::RunStatus::Canceled);
+                            }
+                            "Launch canceled before submission".into()
                         }
                         Err(error) => format!("Stop failed. Retry Stop · {error}"),
                     };
@@ -621,6 +714,7 @@ enum Drag {
 struct Settings {
     node: Node,
     worker: Entity<Editor>,
+    server: Entity<Editor>,
     prompt: Entity<Editor>,
     endpoint: Entity<Editor>,
     credential: Entity<Editor>,
@@ -721,7 +815,7 @@ impl BuilderCanvas {
         Ok(())
     }
     fn configure(&mut self, window: &mut Window, cx: &mut Context<WorkflowView>) -> Result<()> {
-        let (node, endpoint, credential) = self.change(cx, |panel, _| {
+        let (node, endpoint, credential, server) = self.change(cx, |panel, _| {
             panel.builder.editable()?;
             #[cfg(unix)]
             let (endpoint, credential) = panel
@@ -736,7 +830,16 @@ impl BuilderCanvas {
                 .unwrap_or_default();
             #[cfg(not(unix))]
             let (endpoint, credential) = (String::new(), String::new());
-            Ok((panel.builder.selected()?.clone(), endpoint, credential))
+            let server = match panel.builder.graph()?.coordinator {
+                CoordinatorRef::Local => String::new(),
+                CoordinatorRef::Server { server, .. } => server.to_string(),
+            };
+            Ok((
+                panel.builder.selected()?.clone(),
+                endpoint,
+                credential,
+                server,
+            ))
         })?;
         let mut input = |text: String| {
             cx.new(|cx| {
@@ -746,6 +849,7 @@ impl BuilderCanvas {
             })
         };
         let fields = Settings {
+            server: input(server),
             worker: input(
                 node.worker
                     .map(|worker| worker.to_string())
@@ -781,6 +885,7 @@ impl BuilderCanvas {
             Ok(Some(id))
         };
         node.worker = uuid(&fields.worker)?;
+        let server = uuid(&fields.server)?;
         let prompt = fields.prompt.read(cx).text(cx);
         let actor = node.configuration["type"] == "harness_step";
         if actor {
@@ -802,6 +907,7 @@ impl BuilderCanvas {
             state.editable()?;
             ensure!(state.selected()?.id == node.id, "Select the same node");
             state.checkpoint();
+            state.select_coordinator(server)?;
             let active = state
                 .document
                 .as_mut()
@@ -2292,7 +2398,7 @@ impl WorkflowView {
                         {
                             fields.push(&settings.prompt);
                         }
-                        fields.extend([&settings.endpoint, &settings.credential]);
+                        fields.extend([&settings.endpoint, &settings.credential, &settings.server]);
                         let index = fields
                             .iter()
                             .position(|field| field.focus_handle(cx).is_focused(window));
@@ -2475,7 +2581,7 @@ impl WorkflowView {
                 .gap_2()
                 .bg(colors.panel_background)
                 .child(format!("{} · Worker settings", settings.node.label))
-                .child("Worker UUID · blank uses this Mac")
+                .child("Worker UUID · required on server")
                 .child(div().h(px(30.)).child(settings.worker.clone()));
             if settings.node.configuration["type"] == "harness_step" {
                 drawer = drawer
@@ -2498,6 +2604,8 @@ impl WorkflowView {
                     .child(div().h(px(30.)).child(settings.endpoint.clone()))
                     .child("Credential UUID · never paste keys")
                     .child(div().h(px(30.)).child(settings.credential.clone()))
+                    .child("Workflow server UUID · blank runs locally")
+                    .child(div().h(px(30.)).child(settings.server.clone()))
                     .child(control("apply", "Apply settings · Ctrl-Enter", Apply, cx))
                     .child(control("cancel", "Cancel", Cancel, cx)),
             );
@@ -2550,6 +2658,121 @@ mod builder_canvas {
         };
         state.start("Test", &["agent".into(), "bun".into()])?;
         Ok(state)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn coordinator_ownership_denied_transfer(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let files = ::fs::FakeFs::new(cx.executor());
+        let (root, panel, _view, window) = native_fixture(cx);
+        std::fs::write(root.path().join("input.txt"), "approved input").expect("fixture");
+        std::fs::write(root.path().join("unlisted.txt"), "private").expect("fixture");
+        let worker = Uuid::new_v4();
+        let server = Uuid::new_v4();
+        let task = window.update(|window, cx| {
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            extension::init(cx);
+            gpui_tokio::init(cx);
+            extension_host::init(
+                extension::ExtensionHostProxy::global(cx),
+                files,
+                ::client::Client::new(http_client::FakeHttpClient::with_200_response()),
+                node_runtime::NodeRuntime::unavailable(),
+                cx,
+            );
+            panel.update(cx, |panel, cx| {
+                let state = &mut panel.builder;
+                let graph = state.document.as_mut().expect("workflow");
+                let mut file = file_node("input.txt").expect("file");
+                file.worker = Some(worker);
+                graph.nodes = vec![file];
+                graph.edges.clear();
+                state.select_coordinator(Some(server)).expect("server");
+                state.saved = state.document.clone();
+                panel
+                    .launch_builder_with(|_| async { panic!("local fallback") }, window, cx)
+                    .expect("launch");
+                panel.builder.run.task.take().expect("retained task")
+            })
+        });
+        window
+            .condition(&panel, |panel, _| {
+                panel.builder.run.message == "Review file transfer"
+                    || panel.builder.run.active.is_none()
+            })
+            .await;
+        let (_, detail) = window.pending_prompt().expect("transfer prompt");
+        assert!(detail.contains(&server.to_string()) && detail.contains(&worker.to_string()));
+        assert!(detail.contains("input.txt") && detail.contains("14 bytes"));
+        assert!(!detail.contains("unlisted.txt") && !detail.contains("approved input"));
+        window.simulate_prompt_answer("Cancel");
+        task.await;
+        panel.read_with(window, |panel, _| {
+            assert!(panel.builder.run.active.is_none());
+            assert_eq!(panel.builder.run.message, "Launch canceled");
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn coordinator_ownership_native_settings(cx: &mut gpui::TestAppContext) {
+        let (_root, panel, view, cx) = native_fixture(cx);
+        cx.simulate_keystrokes("w");
+        let server = Uuid::new_v4();
+        let worker = Uuid::new_v4();
+        view.update_in(cx, |view, window, cx| {
+            let settings = view
+                .builder
+                .as_ref()
+                .and_then(|canvas| canvas.settings.as_ref())
+                .expect("worker settings");
+            settings.server.update(cx, |editor, cx| {
+                editor.set_text(server.to_string(), window, cx)
+            });
+            settings.worker.update(cx, |editor, cx| {
+                editor.set_text(worker.to_string(), window, cx)
+            });
+        });
+        cx.simulate_keystrokes("ctrl-enter");
+        panel.read_with(cx, |panel, _| {
+            let graph = panel.builder.graph().expect("graph");
+            assert_eq!(
+                graph.coordinator,
+                CoordinatorRef::Server {
+                    profile: graph.profile,
+                    server
+                }
+            );
+            assert_eq!(panel.builder.selected().expect("node").worker, Some(worker));
+        });
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel
+                .builder
+                .graph()
+                .expect("graph")
+                .coordinator
+                .clone()),
+            CoordinatorRef::Local
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn coordinator_ownership_saved_owner_is_used() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut state = fixture(root.path())?;
+        let owner = CoordinatorRef::Server {
+            profile: state.graph()?.profile,
+            server: Uuid::new_v4(),
+        };
+        state.document.as_mut().context("graph")?.coordinator = owner.clone();
+        state.saved = state.document.clone();
+        let launch = state.launch()?;
+        assert_eq!(launch.owner, owner);
+        assert_eq!(launch.revision.coordinator, owner);
+        Ok(())
     }
 
     #[test]

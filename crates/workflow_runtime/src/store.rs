@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS attempts (
  id BLOB PRIMARY KEY, run BLOB NOT NULL REFERENCES runs(run), attempt TEXT NOT NULL,
  state TEXT NOT NULL, expires INTEGER, idempotent INTEGER
 );
+CREATE TABLE IF NOT EXISTS canceled_launches (launch_key BLOB PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS remote_leases (
+ id BLOB PRIMARY KEY REFERENCES attempts(id), worker BLOB NOT NULL
+);
 CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
 ",
         )
@@ -109,6 +113,15 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
             transaction.commit().await?;
             return Ok(run);
         }
+        ensure!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM canceled_launches WHERE launch_key=?)"
+            )
+            .bind(key)
+            .fetch_one(&mut *transaction)
+            .await?,
+            StoreError::Conflict
+        );
         let run = Uuid::new_v4();
         let graph = serde_json::to_string(&plan.graph)?;
         let scheduler = Scheduler::new(run, plan)?;
@@ -174,6 +187,60 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         Ok(sequence.try_into()?)
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn resolve_launch(
+        &self,
+        key: Uuid,
+        graph: &GraphV2,
+        digest: &str,
+        cancel: bool,
+    ) -> Result<Option<Uuid>> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing = sqlx::query_as::<_, (Uuid, Json<GraphV2>, String)>(
+            "SELECT run,graph,digest FROM runs WHERE launch_key=?",
+        )
+        .bind(key)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some((run, stored, previous)) = existing {
+            ensure!(
+                &stored.0 == graph && previous == digest,
+                StoreError::Conflict
+            );
+            transaction.commit().await?;
+            return Ok(Some(run));
+        }
+        if cancel {
+            sqlx::query("INSERT OR IGNORE INTO canceled_launches(launch_key) VALUES(?)")
+                .bind(key)
+                .execute(&mut *transaction)
+                .await?;
+        } else {
+            ensure!(
+                !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM canceled_launches WHERE launch_key=?)"
+                )
+                .bind(key)
+                .fetch_one(&mut *transaction)
+                .await?,
+                StoreError::Conflict
+            );
+        }
+        transaction.commit().await?;
+        Ok(None)
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn queued_runs(&self) -> Result<Vec<(Uuid, Uuid, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT run,launch_key,digest FROM runs WHERE NOT paused AND NOT closed
+             AND EXISTS (SELECT 1 FROM attempts WHERE attempts.run=runs.run AND state='pending')
+             ORDER BY rowid",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn run_for(&self, attempt: Uuid) -> Result<Uuid> {
         Ok(sqlx::query_scalar("SELECT run FROM attempts WHERE id=?")
             .bind(attempt)
@@ -226,6 +293,17 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
             .collect()
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn activity(&self, run: Uuid) -> Result<Vec<(Uuid, String, bool)>> {
+        Ok(sqlx::query_as(
+            "SELECT id,json_extract(attempt,'$.node'),state='leased' FROM attempts
+            WHERE run=? AND state IN ('leased','finished') ORDER BY rowid",
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn pending(&self, run: Uuid) -> Result<Vec<Attempt>> {
         self.attempts(run, "pending").await
     }
@@ -255,8 +333,38 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         effect: Effect,
         expires_unix_ms: i64,
     ) -> Result<()> {
+        self.claim_reserved(run, attempt, effect, expires_unix_ms, None)
+            .await
+    }
+
+    pub(crate) async fn claim_reserved(
+        &self,
+        run: Uuid,
+        attempt: Uuid,
+        effect: Effect,
+        expires_unix_ms: i64,
+        reservation: Option<(Uuid, u16, u16)>,
+    ) -> Result<()> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         ensure!(expires_unix_ms > (self.now)(), StoreError::Stale);
+        if let Some((worker, slots, concurrency)) = reservation {
+            let (total, assigned) = sqlx::query_as::<_, (i64, i64)>(
+                "SELECT COUNT(*), COUNT(CASE WHEN worker=? THEN 1 END)
+                 FROM remote_leases JOIN attempts USING(id) WHERE state='leased'",
+            )
+            .bind(worker)
+            .fetch_one(&mut *transaction)
+            .await?;
+            ensure!(
+                total < i64::from(concurrency) && assigned < i64::from(slots),
+                StoreError::Conflict
+            );
+            sqlx::query("INSERT INTO remote_leases(id,worker) VALUES(?,?)")
+                .bind(attempt)
+                .bind(worker)
+                .execute(&mut *transaction)
+                .await?;
+        }
         let result = sqlx::query(
             "UPDATE attempts SET state='leased', expires=?, idempotent=?
              WHERE run=? AND id=? AND state='pending'
