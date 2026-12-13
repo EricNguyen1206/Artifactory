@@ -5,6 +5,37 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 pub use workflow_core::*;
 
+#[derive(Default)]
+pub(crate) struct WorkflowIo {
+    pending: Option<gpui::Task<()>>,
+}
+
+impl WorkflowIo {
+    pub(crate) fn submit<T: 'static, R: Send + 'static>(
+        &mut self,
+        cx: &mut gpui::Context<T>,
+        operation: impl FnOnce() -> Result<R> + Send + 'static,
+        complete: impl FnOnce(&mut T, Result<R>, &mut gpui::Context<T>) + 'static,
+    ) {
+        let previous = self.pending.take();
+        self.pending = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move { operation() })
+                .await;
+            if let Err(error) = this.update(cx, |view, cx| {
+                complete(view, result, cx);
+                cx.notify();
+            }) {
+                log::warn!("Failed to update workflow view: {error:#}");
+            }
+        }));
+    }
+}
+
 pub fn default_workflows_dir() -> PathBuf {
     paths::config_dir().join("ai_workflows")
 }
@@ -67,11 +98,16 @@ fn parent_directory(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-// Lock the directory because replacing a file changes the inode seen by the next editor.
+// The lock must survive atomic replacement of the workflow and work on Windows.
 fn lock_directory(path: &Path) -> Result<fs::File> {
-    let directory = fs::File::open(parent_directory(path))?;
-    directory.try_lock().context("Workflow directory is busy")?;
-    Ok(directory)
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent_directory(path).join(".workflows.lock"))?;
+    lock.try_lock().context("Workflow directory is busy")?;
+    Ok(lock)
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -225,7 +261,11 @@ mod tests {
         )?;
         fs::write(
             root.path().join(format!("{}.json", Uuid::new_v4())),
-            br#"{"version":88,"opaque":true}"#,
+            format!(
+                r#"{{"version":88,"name":"Future","opaque":{}true{}}}"#,
+                "[".repeat(256),
+                "]".repeat(256)
+            ),
         )?;
         let entries = load_workflows(root.path())?;
         assert_eq!(entries.len(), 3);
@@ -237,7 +277,7 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .any(|item| matches!(item, Document::Unsupported { version: 88, .. }))
+                .any(|item| matches!(item, Document::Unsupported { version: 88, name: Some(name) } if name == "Future"))
         );
         Ok(())
     }
@@ -309,7 +349,8 @@ mod tests {
         legacy.nodes.clear();
         save_workflow(root.path(), &legacy)?;
         assert!(preview_upgrade(&path, Uuid::new_v4()).is_err());
-        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        assert!(root.path().join(".workflows.lock").is_file());
+        assert_eq!(fs::read_dir(root.path())?.count(), 2);
         Ok(())
     }
 
@@ -327,6 +368,77 @@ mod tests {
         assert_eq!(
             read_document(&serde_json::to_vec(&graph)?)?,
             Document::V2(graph)
+        );
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn workflow_versions_queued_saves_report_errors_in_order(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        #[derive(Default)]
+        struct Editor {
+            persistence: WorkflowIo,
+            completed: Vec<(String, bool)>,
+        }
+
+        let root = tempfile::tempdir().expect("test directory");
+        let mut workflow = WorkflowGraph::template_db_to_ai_graph();
+        let path = root.path().join(format!("{}.json", workflow.id));
+        let editor = cx.new(|_| Editor::default());
+        for name in ["First", "Broken", "Last"] {
+            workflow.name = name.to_owned();
+            let snapshot = workflow.clone();
+            let directory = if name == "Broken" {
+                path.clone()
+            } else {
+                root.path().to_owned()
+            };
+            editor.update(cx, |editor, cx| {
+                editor.persistence.submit(
+                    cx,
+                    move || save_workflow(&directory, &snapshot),
+                    move |editor, result, _| {
+                        editor.completed.push((name.to_owned(), result.is_ok()))
+                    },
+                );
+            });
+        }
+        assert!(!path.exists());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.completed,
+                [
+                    ("First".to_owned(), true),
+                    ("Broken".to_owned(), false),
+                    ("Last".to_owned(), true),
+                ]
+            )
+        });
+        let saved = fs::read(path).expect("saved workflow");
+        assert_eq!(
+            read_document(&saved).expect("valid workflow"),
+            Document::Legacy(workflow)
+        );
+    }
+
+    #[test]
+    fn workflow_versions_lock_protects_replacement_and_allows_retry() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut workflow = WorkflowGraph::template_db_to_ai_graph();
+        let path = save_workflow(root.path(), &workflow)?;
+        let original = fs::read(&path)?;
+        let lock = lock_directory(&path)?;
+        workflow.name = "Retry".to_owned();
+        assert!(save_workflow(root.path(), &workflow).is_err());
+        assert!(delete_workflow(root.path(), workflow.id).is_err());
+        assert_eq!(fs::read(&path)?, original);
+        drop(lock);
+        save_workflow(root.path(), &workflow)?;
+        assert_eq!(
+            load_workflows(root.path())?,
+            vec![Document::Legacy(workflow)]
         );
         Ok(())
     }

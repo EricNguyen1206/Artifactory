@@ -33,4 +33,5 @@ workflow_core.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["rt", "macros"] }

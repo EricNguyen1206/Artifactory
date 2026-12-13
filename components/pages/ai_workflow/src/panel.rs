@@ -17,8 +17,8 @@ use workspace::dock::{DockPosition, Panel, PanelEvent};
 use crate::ToggleFocus;
 use crate::canvas_view::WorkflowView;
 use crate::graph::{
-    Document, TopologyKind, WorkflowGraph, default_workflows_dir, delete_workflow, load_workflows,
-    save_workflow,
+    Document, TopologyKind, WorkflowGraph, WorkflowIo, default_workflows_dir, delete_workflow,
+    load_workflows, save_workflow,
 };
 use crate::runner::discover_workspace_context_files;
 
@@ -30,6 +30,7 @@ pub struct WorkflowPanel {
     position: DockPosition,
     workflows_dir: PathBuf,
     workflows: Vec<Document>,
+    persistence: WorkflowIo,
     discovered_context_files: Vec<String>,
     status_message: Option<(SharedString, bool)>,
 }
@@ -46,47 +47,49 @@ impl WorkflowPanel {
     }
 
     pub fn new(workspace: WeakEntity<Workspace>, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
-        let workflows_dir = default_workflows_dir();
-        let (workflows, status_message) = match load_workflows(&workflows_dir) {
-            Ok(loaded) => (loaded, None),
-            Err(error) => (
-                Vec::new(),
-                Some((
-                    SharedString::from(format!("Failed to load workflows: {error:#}")),
-                    true,
-                )),
-            ),
-        };
-        let discovered_context_files = discover_workspace_context_files(&cwd);
-
-        Self {
+        let mut panel = Self {
             workspace,
             focus_handle: cx.focus_handle(),
             position: DockPosition::Left,
-            workflows_dir,
-            workflows,
-            discovered_context_files,
-            status_message,
-        }
+            workflows_dir: default_workflows_dir(),
+            workflows: Vec::new(),
+            discovered_context_files: Vec::new(),
+            status_message: None,
+            persistence: WorkflowIo::default(),
+        };
+        panel.load_directory(Some(cwd), cx);
+        panel
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        match load_workflows(&self.workflows_dir) {
-            Ok(loaded) => {
-                self.workflows = loaded;
-                self.status_message = None;
-            }
-            Err(error) => {
-                self.status_message = Some((
-                    SharedString::from(format!("Failed to reload workflows: {error:#}")),
-                    true,
-                ));
-            }
-        }
-        if let Some(cwd) = self.current_cwd(cx) {
-            self.discovered_context_files = discover_workspace_context_files(&cwd);
-        }
-        cx.notify();
+        self.load_directory(self.current_cwd(cx), cx);
+    }
+
+    fn load_directory(&mut self, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
+        let directory = self.workflows_dir.clone();
+        self.persistence.submit(
+            cx,
+            move || {
+                let workflows = load_workflows(&directory)?;
+                let files = cwd.as_deref().map(discover_workspace_context_files);
+                Ok((workflows, files))
+            },
+            |panel, result, _| match result {
+                Ok((workflows, files)) => {
+                    panel.workflows = workflows;
+                    if let Some(files) = files {
+                        panel.discovered_context_files = files;
+                    }
+                    panel.status_message = None;
+                }
+                Err(error) => {
+                    panel.status_message = Some((
+                        SharedString::from(format!("Failed to load workflows: {error:#}")),
+                        true,
+                    ));
+                }
+            },
+        );
     }
 
     pub fn create_from_template(
@@ -95,44 +98,66 @@ impl WorkflowPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match save_workflow(&self.workflows_dir, &template) {
-            Ok(_) => {
-                self.workflows.push(Document::Legacy(template.clone()));
-                self.workflows
-                    .sort_by(|left, right| left.name().cmp(right.name()));
-                self.status_message = None;
-                self.open_workflow(template, window, cx);
-            }
-            Err(error) => {
-                self.status_message = Some((
-                    SharedString::from(format!("Failed to save workflow: {error:#}")),
-                    true,
-                ));
-            }
-        }
-        cx.notify();
+        let directory = self.workflows_dir.clone();
+        let window = window.window_handle();
+        self.persistence.submit(
+            cx,
+            move || {
+                save_workflow(&directory, &template)?;
+                Ok(template)
+            },
+            move |panel, result, cx| match result {
+                Ok(template) => {
+                    panel.workflows.push(Document::Legacy(template.clone()));
+                    panel
+                        .workflows
+                        .sort_by(|left, right| left.name().cmp(right.name()));
+                    panel.status_message = window
+                        .update(cx, |_, window, cx| {
+                            panel.open_workflow(template, window, cx);
+                        })
+                        .err()
+                        .map(|error| {
+                            (
+                                SharedString::from(format!(
+                                    "Saved workflow but failed to open it: {error:#}"
+                                )),
+                                true,
+                            )
+                        });
+                }
+                Err(error) => {
+                    panel.status_message = Some((
+                        SharedString::from(format!("Failed to save workflow: {error:#}")),
+                        true,
+                    ));
+                }
+            },
+        );
     }
 
     fn delete_saved_workflow(&mut self, workflow_id: Uuid, cx: &mut Context<Self>) {
-        if let Err(error) = delete_workflow(&self.workflows_dir, workflow_id) {
-            self.status_message = Some((
-                SharedString::from(format!("Failed to delete workflow: {error:#}")),
-                true,
-            ));
-        } else {
-            self.workflows.retain(
-                |document| !matches!(document, Document::Legacy(graph) if graph.id == workflow_id),
-            );
-        }
-        cx.notify();
+        let directory = self.workflows_dir.clone();
+        self.persistence.submit(
+            cx,
+            move || delete_workflow(&directory, workflow_id),
+            move |panel, result, _| {
+                if let Err(error) = result {
+                    panel.status_message = Some((
+                        SharedString::from(format!("Failed to delete workflow: {error:#}")),
+                        true,
+                    ));
+                } else {
+                    panel.status_message = None;
+                    panel.workflows.retain(|document| {
+                    !matches!(document, Document::Legacy(graph) if graph.id == workflow_id)
+                });
+                }
+            },
+        );
     }
 
-    pub fn open_workflow(
-        &mut self,
-        workflow: WorkflowGraph,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_workflow(&mut self, workflow: WorkflowGraph, window: &mut Window, cx: &mut App) {
         let cwd = workflow
             .cwd
             .as_deref()

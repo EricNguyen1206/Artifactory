@@ -19,7 +19,7 @@ use workspace::item::{Item, ItemEvent};
 use crate::RunWorkflow;
 use crate::graph::{
     ConditionOperator, EdgeBranch, NodeKind, TopologyAnalysis, TopologyKind, WorkflowEdge,
-    WorkflowGraph, WorkflowNode, save_workflow,
+    WorkflowGraph, WorkflowIo, WorkflowNode, save_workflow,
 };
 use crate::runner::{
     NodeIterationRecord, NodeRunState, NodeRunStatus, WorkflowRunSnapshot, run_workflow,
@@ -48,6 +48,7 @@ pub struct WorkflowView {
     snapshot: WorkflowRunSnapshot,
     cancel_token: Option<CancellationToken>,
     run_task: Option<Task<()>>,
+    persistence: WorkflowIo,
     notice_message: Option<(SharedString, bool)>,
     label_editor: Entity<Editor>,
     primary_editor: Entity<Editor>,
@@ -91,6 +92,7 @@ impl WorkflowView {
             snapshot,
             cancel_token: None,
             run_task: None,
+            persistence: WorkflowIo::default(),
             notice_message: None,
             label_editor,
             primary_editor,
@@ -487,21 +489,24 @@ impl WorkflowView {
 
     fn save_current_workflow(&mut self, cx: &mut Context<Self>) {
         self.apply_selected_node_edits(cx);
-        match save_workflow(&self.workflows_dir, &self.workflow) {
-            Ok(saved_path) => {
-                self.notice_message = Some((
-                    SharedString::from(format!("Saved workflow to {}", saved_path.display())),
-                    false,
-                ));
-            }
-            Err(error) => {
-                self.notice_message = Some((
-                    SharedString::from(format!("Failed to save workflow: {error:#}")),
-                    true,
-                ));
-            }
-        }
-        cx.notify();
+        let directory = self.workflows_dir.clone();
+        let snapshot = self.workflow.clone();
+        self.persistence.submit(
+            cx,
+            move || save_workflow(&directory, &snapshot),
+            |view, result, _| {
+                view.notice_message = Some(match result {
+                    Ok(path) => (
+                        SharedString::from(format!("Saved workflow to {}", path.display())),
+                        false,
+                    ),
+                    Err(error) => (
+                        SharedString::from(format!("Failed to save workflow: {error:#}")),
+                        true,
+                    ),
+                });
+            },
+        );
     }
 
     pub fn run_current_workflow(&mut self, cx: &mut Context<Self>) {

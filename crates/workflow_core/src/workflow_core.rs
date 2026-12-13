@@ -602,14 +602,16 @@ pub fn read_document(bytes: &[u8]) -> Result<Document> {
             Ok(Document::V2(graph))
         }
         version => {
-            let value: serde_json::Value = serde_json::from_slice(bytes)?;
-            Ok(Document::Unsupported {
-                version,
-                name: value
-                    .get("name")
-                    .and_then(|name| name.as_str())
-                    .map(str::to_owned),
-            })
+            #[derive(Deserialize)]
+            struct DisplayName {
+                name: Option<String>,
+            }
+
+            // Future formats may change even the type of the optional display name.
+            let name = serde_json::from_slice::<DisplayName>(bytes)
+                .ok()
+                .and_then(|metadata| metadata.name);
+            Ok(Document::Unsupported { version, name })
         }
     }
 }
