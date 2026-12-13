@@ -44,7 +44,51 @@ pub(crate) struct BuilderState {
     expanded: bool,
 }
 
+fn upgrade_details(current: &Node, proposed: &Node) -> String {
+    let mut details = format!(
+        "v{} → v{} · {}
+Mode {:?} → {:?}
+Worker {:?} → {:?}",
+        current.version,
+        proposed.version,
+        proposed.label,
+        current.policy,
+        proposed.policy,
+        current.worker,
+        proposed.worker
+    );
+    for (label, key) in [
+        ("Tool permission", "permission"),
+        ("Harness", "harness"),
+        ("Model", "model"),
+        ("Reasoning", "reasoning"),
+        ("Shape", "shape"),
+        ("Icon", "icon"),
+        ("Color", "color"),
+        ("Prompt", "prompt"),
+    ] {
+        let previous = &current.configuration[key];
+        let next = &proposed.configuration[key];
+        if previous != next {
+            details.push_str(&format!("\n{label} {previous} → {next}"));
+        }
+    }
+    details
+}
+
 impl BuilderState {
+    fn bind_library(&mut self, library: Option<TemplateStore>) {
+        let identity = |store: &TemplateStore| (store.kind, store.profile, store.workspace);
+        if self.library.as_ref().map(identity) != library.as_ref().map(identity) {
+            *self = Self {
+                enabled: self.enabled,
+                package: self.package.take(),
+                ..Default::default()
+            };
+        }
+        self.library = library;
+    }
+
     fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
     }
@@ -256,6 +300,8 @@ const WORKFLOW_PANEL_KEY: &str = "AiWorkflowPanel";
 pub struct WorkflowPanel {
     pub(crate) builder: BuilderState,
     project_root: Option<PathBuf>,
+    scope_epoch: Uuid,
+    _project: Option<gpui::Subscription>,
     _host: Option<gpui::Subscription>,
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
@@ -268,6 +314,26 @@ pub struct WorkflowPanel {
 }
 
 impl WorkflowPanel {
+    fn submit_scoped<R: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        operation: impl FnOnce() -> Result<R> + Send + 'static,
+        complete: impl FnOnce(&mut Self, Result<R>, &mut Context<Self>) + 'static,
+    ) {
+        let epoch = self.scope_epoch;
+        self.persistence
+            .submit(cx, operation, move |panel, result, cx| {
+                if panel.scope_epoch == epoch {
+                    complete(panel, result, cx);
+                } else if result.is_err() {
+                    panel.status_message = Some((
+                        "An operation in the previous workspace failed. Reopen it to retry.".into(),
+                        true,
+                    ));
+                }
+            });
+    }
+
     pub fn set_builder_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.builder.set_enabled(enabled);
         cx.notify();
@@ -298,7 +364,7 @@ impl WorkflowPanel {
     ) -> Result<()> {
         let mut library = self.builder.library.clone().context("Choose a profile")?;
         self.builder.busy = true;
-        self.persistence.submit(
+        self.submit_scoped(
             cx,
             move || {
                 operation(&mut library)?;
@@ -308,7 +374,7 @@ impl WorkflowPanel {
                 panel.builder.busy = false;
                 match result {
                     Ok(library) => {
-                        panel.builder.library = Some(library);
+                        panel.builder.bind_library(Some(library));
                         panel.builder.editing = None;
                         panel.status_message = Some(("Saved to My Nodes".into(), false));
                     }
@@ -325,8 +391,15 @@ impl WorkflowPanel {
             "Save the open draft first"
         );
         let preview = self.builder.upgrade.take().context("Preview the upgrade")?;
+        ensure!(
+            self.builder
+                .library
+                .as_ref()
+                .is_some_and(|library| library.owns(preview.graph())),
+            "Preview belongs to another workspace"
+        );
         self.builder.busy = true;
-        self.persistence.submit(
+        self.submit_scoped(
             cx,
             move || preview.confirm(),
             |panel, result, _| {
@@ -365,7 +438,7 @@ impl WorkflowPanel {
                 .context("Revision limit reached")?;
         }
         self.builder.busy = true;
-        self.persistence.submit(
+        self.submit_scoped(
             cx,
             move || {
                 crate::graph::save_builder(&directory, prior.as_ref(), &graph)?;
@@ -408,9 +481,16 @@ impl WorkflowPanel {
             ($id:expr,$name:expr,$handler:expr) => {{
                 let control = Button::new(SharedString::from($id), $name);
                 let handler = $handler;
+                let epoch = self.scope_epoch;
                 controls.push(
                     control
                         .on_click(cx.listener(move |panel, _, window, cx| {
+                            if panel.scope_epoch != epoch
+                                || !panel.builder.enabled
+                                || panel.builder.busy
+                            {
+                                return;
+                            }
                             panel.status_message = None;
                             let result: Result<()> = handler(panel, window, cx);
                             if let Err(error) = result {
@@ -439,13 +519,13 @@ impl WorkflowPanel {
                             .context("Open a local project first")?;
                         let directory = panel.workflows_dir.clone();
                         panel.builder.busy = true;
-                        panel.persistence.submit(
+                        panel.submit_scoped(
                             cx,
                             move || TemplateStore::bind(&directory, &root, kind),
                             |panel, result, _| {
                                 panel.builder.busy = false;
                                 match result {
-                                    Ok(library) => panel.builder.library = Some(library),
+                                    Ok(library) => panel.builder.bind_library(Some(library)),
                                     Err(error) => {
                                         panel.status_message =
                                             Some((error.to_string().into(), true))
@@ -604,15 +684,7 @@ impl WorkflowPanel {
                 }
                 if node.node_type.starts_with("template:") {
                     if let Some(proposed) = &builder.proposal {
-                        label!(format!(
-                            "v{} → v{} · {} · {:?} · worker {:?}\n{}",
-                            node.version,
-                            proposed.version,
-                            proposed.label,
-                            proposed.policy,
-                            proposed.worker,
-                            proposed.configuration["prompt"]
-                        ));
+                        label!(upgrade_details(node, proposed));
                         action!(
                             "apply-template",
                             "Replace instance settings",
@@ -787,29 +859,53 @@ impl WorkflowPanel {
     ) -> Result<Entity<Self>> {
         workspace.update_in(&mut cx, |workspace, _window, cx| {
             let cwd = resolve_workspace_cwd(workspace, cx);
-            let project = workspace.project().read(cx);
-            let root = project
-                .visible_worktrees(cx)
-                .next()
-                .filter(|_| project.is_local())
-                .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
-            cx.new(|cx| Self::with_root(workspace.weak_handle(), cwd, root, cx))
+            let root = local_project_root(workspace, cx);
+            cx.new(|cx| {
+                let mut panel = Self::with_root(
+                    workspace.weak_handle(),
+                    cwd,
+                    root,
+                    default_workflows_dir(),
+                    cx,
+                );
+                panel._project = Some(cx.observe(workspace.project(), |panel, project, cx| {
+                    let project = project.read(cx);
+                    let root = project
+                        .visible_worktrees(cx)
+                        .next()
+                        .filter(|_| project.is_local())
+                        .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+                    if root != panel.project_root {
+                        panel.switch_root(root.clone(), root, cx);
+                    }
+                }));
+                panel
+            })
         })
     }
 
     pub fn new(workspace: WeakEntity<Workspace>, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self::with_root(workspace, cwd.clone(), Some(cwd), cx)
+        Self::with_root(
+            workspace,
+            cwd.clone(),
+            Some(cwd),
+            default_workflows_dir(),
+            cx,
+        )
     }
 
     fn with_root(
         workspace: WeakEntity<Workspace>,
         cwd: PathBuf,
         project_root: Option<PathBuf>,
+        workflows_dir: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
         let host = ExtensionStore::try_global(cx);
         let mut panel = Self {
             project_root,
+            scope_epoch: Uuid::new_v4(),
+            _project: None,
             builder: BuilderState::default(),
             _host: host.as_ref().map(|host| {
                 cx.observe(host, |panel, store, cx| {
@@ -822,7 +918,7 @@ impl WorkflowPanel {
             workspace,
             focus_handle: cx.focus_handle(),
             position: DockPosition::Left,
-            workflows_dir: default_workflows_dir(),
+            workflows_dir,
             workflows: Vec::new(),
             discovered_context_files: Vec::new(),
             status_message: None,
@@ -836,44 +932,100 @@ impl WorkflowPanel {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.load_directory(self.current_cwd(cx), cx);
+        let root = self
+            .workspace
+            .read_with(cx, local_project_root)
+            .ok()
+            .flatten();
+        self.switch_root(root, self.current_cwd(cx), cx);
+    }
+
+    fn switch_root(&mut self, root: Option<PathBuf>, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.project_root != root {
+            self.builder.bind_library(None);
+            self.project_root = root;
+            self.workflows.clear();
+            self.discovered_context_files.clear();
+            self.status_message = None;
+        } else if self.builder.busy {
+            return;
+        }
+        self.load_directory(cwd, cx);
+        cx.notify();
     }
 
     fn load_directory(&mut self, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
-        if let Some(root) = self.project_root.clone() {
-            let directory = self.workflows_dir.clone();
-            self.persistence.submit(
-                cx,
-                move || TemplateStore::open(&directory, &root),
-                |panel, result, _| match result {
-                    Ok(library) => panel.builder.library = library,
-                    Err(error) => panel.status_message = Some((error.to_string().into(), true)),
-                },
-            );
-        }
+        self.scope_epoch = Uuid::new_v4();
+        self.builder.busy = true;
+        let root = self.project_root.clone();
         let directory = self.workflows_dir.clone();
-        self.persistence.submit(
+        self.submit_scoped(
             cx,
             move || {
+                let library = root
+                    .as_ref()
+                    .map(|root| TemplateStore::open(&directory, root))
+                    .transpose()?
+                    .flatten();
                 let workflows = load_workflows(&directory)?;
-                let files = cwd.as_deref().map(discover_workspace_context_files);
-                Ok((workflows, files))
+                let files = cwd
+                    .as_deref()
+                    .map(discover_workspace_context_files)
+                    .unwrap_or_default();
+                Ok((library, workflows, files))
             },
-            |panel, result, _| match result {
-                Ok((workflows, files)) => {
-                    panel.workflows = workflows;
-                    if let Some(files) = files {
+            |panel, result, _| {
+                panel.builder.busy = false;
+                match result {
+                    Ok((library, workflows, files)) => {
+                        panel.builder.bind_library(library);
+                        panel.workflows = workflows;
                         panel.discovered_context_files = files;
                     }
-                }
-                Err(error) => {
-                    panel.status_message = Some((
-                        SharedString::from(format!("Failed to load workflows: {error:#}")),
-                        true,
-                    ));
+                    Err(error) => {
+                        panel.builder.bind_library(None);
+                        panel.status_message =
+                            Some((format!("Failed to load workflows: {error:#}").into(), true));
+                    }
                 }
             },
         );
+    }
+
+    fn assign_workspace(&mut self, graph: GraphV2, cx: &mut Context<Self>) -> Result<()> {
+        let library = self.builder.library.as_ref().context("Choose a profile")?;
+        ensure!(
+            !self.builder.busy
+                && self.builder.enabled
+                && library.visible(&graph)
+                && graph.workspace.is_none(),
+            "Refresh the workflow list"
+        );
+        ensure!(
+            self.builder.document == self.builder.saved,
+            "Save the open draft first"
+        );
+        let profile = library.profile;
+        let workspace = library.workspace;
+        let directory = self.workflows_dir.clone();
+        self.builder.busy = true;
+        self.submit_scoped(
+            cx,
+            move || crate::graph::assign_workspace(&directory, &graph, profile, workspace),
+            |panel, result, _| {
+                panel.builder.busy = false;
+                if let Err(error) = result.and_then(|assigned| {
+                    panel.workflows.retain(
+                        |entry| !matches!(entry,Document::V2(existing) if existing.id==assigned.id),
+                    );
+                    panel.workflows.push(Document::V2(assigned.clone()));
+                    panel.builder.open(assigned, true)
+                }) {
+                    panel.status_message = Some((error.to_string().into(), true));
+                }
+            },
+        );
+        Ok(())
     }
 
     pub fn create_from_template(
@@ -884,7 +1036,7 @@ impl WorkflowPanel {
     ) {
         let directory = self.workflows_dir.clone();
         let window = window.window_handle();
-        self.persistence.submit(
+        self.submit_scoped(
             cx,
             move || {
                 save_workflow(&directory, &template)?;
@@ -922,7 +1074,7 @@ impl WorkflowPanel {
 
     fn delete_saved_workflow(&mut self, workflow_id: Uuid, cx: &mut Context<Self>) {
         let directory = self.workflows_dir.clone();
-        self.persistence.submit(
+        self.submit_scoped(
             cx,
             move || delete_workflow(&directory, workflow_id),
             move |panel, result, _| {
@@ -967,6 +1119,15 @@ impl WorkflowPanel {
             .read_with(cx, |workspace, cx| resolve_workspace_cwd(workspace, cx))
             .ok()
     }
+}
+
+fn local_project_root(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
+    let project = workspace.project().read(cx);
+    project
+        .visible_worktrees(cx)
+        .next()
+        .filter(|_| project.is_local())
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
 }
 
 fn resolve_workspace_cwd(workspace: &Workspace, cx: &App) -> PathBuf {
@@ -1050,13 +1211,41 @@ impl Render for WorkflowPanel {
                     .builder
                     .library
                     .as_ref()
-                    .is_some_and(|library| library.owns(graph)),
+                    .is_some_and(|library| library.visible(graph)),
                 _ => true,
             })
             .map(|(index, document)| {
                 let workflow = match document {
                     Document::Legacy(workflow) => workflow,
-                    Document::V2(graph) if self.builder.enabled => {
+                    Document::V2(graph)
+                        if self.builder.enabled
+                            && !self.builder.busy
+                            && graph.workspace.is_none() =>
+                    {
+                        let graph = graph.clone();
+                        return v_flex()
+                            .child(
+                                Typography::new(format!("{} · Read only", graph.name))
+                                    .size(LabelSize::Small),
+                            )
+                            .child(
+                                Button::new(
+                                    SharedString::from(format!("assign-v2-{}", graph.id)),
+                                    "Assign to this workspace",
+                                )
+                                .on_click(cx.listener(
+                                    move |panel, _, _, cx| {
+                                        panel.status_message = panel
+                                            .assign_workspace(graph.clone(), cx)
+                                            .err()
+                                            .map(|error| (error.to_string().into(), true));
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .into_any_element();
+                    }
+                    Document::V2(graph) if self.builder.enabled && !self.builder.busy => {
                         let graph = graph.clone();
                         return Button::new(
                             SharedString::from(format!("wf-open-{}", graph.id)),
@@ -1150,17 +1339,25 @@ impl Render for WorkflowPanel {
                     }))
                     .into_any_element();
                 if self.builder.enabled
+                    && !self.builder.busy
                     && let Some(library) = &self.builder.library
                 {
                     let profile = library.profile;
                     let workspace = library.workspace;
+                    let epoch = self.scope_epoch;
                     let preview = Button::new(
                         SharedString::from(format!("assign-{workflow_id}")),
                         format!("Preview upgrade · {:?}", library.kind),
                     )
                     .on_click(cx.listener(move |panel, _, _, cx| {
+                        if panel.scope_epoch != epoch
+                            || panel.builder.busy
+                            || !panel.builder.enabled
+                        {
+                            return;
+                        }
                         let path = panel.workflows_dir.join(format!("{workflow_id}.json"));
-                        panel.persistence.submit(
+                        panel.submit_scoped(
                             cx,
                             move || {
                                 crate::graph::preview_upgrade(&path, profile)?
@@ -1523,5 +1720,161 @@ fn builder_activation_rejects_stale_templates_and_unsafe_imports() -> Result<()>
     assert!(library.import(&serde_json::to_string(&draft)?).is_err());
     draft.prompt = "sk-abcdef1234567890example".into();
     assert!(library.import(&serde_json::to_string(&draft)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn builder_activation_rejects_basic_credentials_before_persistence() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut library = TemplateStore::bind(root.path(), root.path(), Profile::Company)?;
+    let draft = Template {
+        name: "Private".into(),
+        prompt: "X-Auth: Basic ZmFrZTpmYWtl".into(),
+        ..Default::default()
+    };
+    assert!(library.save(None, draft.clone()).is_err());
+    assert!(library.import(&serde_json::to_string(&draft)?).is_err());
+    assert!(library.latest().next().is_none());
+    Ok(())
+}
+
+#[gpui::test]
+fn builder_activation_switch_drops_company_form(cx: &mut gpui::TestAppContext) {
+    exercise_root_switch(cx).expect("root switch");
+}
+
+#[cfg(test)]
+fn exercise_root_switch(cx: &mut gpui::TestAppContext) -> Result<()> {
+    cx.update(|cx| {
+        let settings = settings::SettingsStore::test(cx);
+        cx.set_global(settings);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+    });
+    let root = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let company = TemplateStore::bind(root.path(), root.path(), Profile::Company)?;
+    let personal = TemplateStore::bind(root.path(), other.path(), Profile::Personal)?;
+    let legacy = WorkflowGraph::template_agents_skill_loop();
+    let path = save_workflow(root.path(), &legacy)?;
+    let company_root = root.path().to_path_buf();
+    let personal_root = other.path().to_path_buf();
+    let panel = cx.update(|cx| {
+        cx.new(|cx| {
+            WorkflowPanel::with_root(
+                WeakEntity::new_invalid(),
+                company_root.clone(),
+                Some(company_root.clone()),
+                company_root.clone(),
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    let draft = Template {
+        name: "Company only".into(),
+        prompt: "Internal review".into(),
+        ..Default::default()
+    };
+    let form = cx
+        .add_empty_window()
+        .update(|window, cx| TemplateForm::new(None, draft, window, cx))?;
+    let preview =
+        crate::graph::preview_upgrade(&path, company.profile)?.in_workspace(company.workspace)?;
+    let graph = preview.graph().clone();
+    panel.update(cx, |panel, cx| {
+        assert!(
+            panel
+                .builder
+                .library
+                .as_ref()
+                .is_some_and(|library| library.owns(&graph))
+        );
+        panel.set_builder_enabled(true, cx);
+        panel.builder.document = Some(graph);
+        panel.builder.upgrade = Some(preview);
+        panel.builder.editing = Some(form);
+        panel.set_builder_enabled(false, cx);
+        panel.set_builder_enabled(true, cx);
+        assert!(panel.builder.editing.is_some());
+        panel.submit_scoped(
+            cx,
+            move || Ok(company),
+            |_, _, _| panic!("late Company callback applied"),
+        );
+        panel.switch_root(Some(personal_root.clone()), Some(personal_root), cx);
+        assert!(panel.builder.editing.is_none());
+        assert!(panel.builder.document.is_none());
+        assert!(panel.builder.upgrade.is_none());
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel
+                .builder
+                .library
+                .as_ref()
+                .is_some_and(|library| library.profile == personal.profile
+                    && library.latest().next().is_none())
+        );
+        assert!(!panel.builder.busy);
+    });
+    Ok(())
+}
+
+#[test]
+fn builder_activation_recover_unassigned_in_original_profile_only() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let company = TemplateStore::bind(root.path(), root.path(), Profile::Company)?;
+    let personal = TemplateStore::bind(root.path(), other.path(), Profile::Personal)?;
+    let path = save_workflow(root.path(), &WorkflowGraph::template_agents_skill_loop())?;
+    let graph = crate::graph::upgrade(&path, company.profile)?;
+    assert!(company.visible(&graph));
+    assert!(!company.owns(&graph));
+    assert!(!personal.visible(&graph));
+    assert!(
+        crate::graph::assign_workspace(root.path(), &graph, personal.profile, personal.workspace)
+            .is_err()
+    );
+    let assigned =
+        crate::graph::assign_workspace(root.path(), &graph, company.profile, company.workspace)?;
+    assert!(company.owns(&assigned));
+    assert!(!personal.visible(&assigned));
+    assert!(
+        crate::graph::assign_workspace(root.path(), &graph, company.profile, company.workspace)
+            .is_err()
+    );
+    assert_eq!(load_workflows(root.path())?, vec![Document::V2(assigned)]);
+    crate::graph::restore_legacy(&path)?;
+    Ok(())
+}
+
+#[test]
+fn builder_activation_upgrade_preview_includes_access_settings() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut library = TemplateStore::bind(root.path(), root.path(), Profile::Personal)?;
+    let mut draft = Template {
+        name: "Reviewer".into(),
+        ..Default::default()
+    };
+    let id = library.save(None, draft.clone())?;
+    let current = library.instantiate(id, 1)?;
+    draft.harness = agent_harness::HarnessId::ClaudeCode;
+    draft.permission = agent_harness::PermissionMode::Ask;
+    draft.model = Some("example-model".into());
+    draft.reasoning = Some(agent_harness::ReasoningLevel::High);
+    library.save(Some((id, 1)), draft)?;
+    let preview = upgrade_details(&current, &library.preview_upgrade(&current)?);
+    for setting in [
+        "read_only",
+        "ask",
+        "codex",
+        "claude-code",
+        "example-model",
+        "high",
+    ] {
+        assert!(preview.contains(setting), "{setting} omitted");
+    }
     Ok(())
 }

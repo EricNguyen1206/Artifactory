@@ -169,6 +169,9 @@ impl Template {
         ensure!(
             ![
                 "bearer",
+                "cookie:",
+                "x-auth:",
+                "x-auth-token:",
                 "authorization:",
                 "authorization=",
                 "privatekey-----",
@@ -179,6 +182,19 @@ impl Template {
             ]
             .iter()
             .any(|pattern| compact.contains(pattern))
+                && !text
+                    .to_ascii_lowercase()
+                    .split("basic ")
+                    .skip(1)
+                    .any(|rest| {
+                        let length = rest
+                            .bytes()
+                            .take_while(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
+                            })
+                            .count();
+                        length >= 12
+                    })
                 && !text
                     .to_ascii_lowercase()
                     .split(|character: char| !character.is_ascii_alphanumeric()
@@ -324,6 +340,13 @@ fn lock(directory: &Path) -> Result<fs::File> {
 }
 
 impl TemplateStore {
+    pub fn visible(&self, graph: &workflow_core::GraphV2) -> bool {
+        graph.profile == self.profile
+            && graph
+                .workspace
+                .is_none_or(|workspace| workspace == self.workspace)
+    }
+
     pub fn owns(&self, graph: &workflow_core::GraphV2) -> bool {
         graph.profile == self.profile && graph.workspace == Some(self.workspace)
     }
@@ -498,4 +521,24 @@ impl TemplateStore {
         );
         self.save(None, template)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn builder_activation_export_rechecks_preexisting_credentials() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut library = TemplateStore::bind(directory.path(), directory.path(), Profile::Personal)?;
+    let id = Uuid::new_v4();
+    library.revisions.push(Revision {
+        id,
+        version: 1,
+        template: Template {
+            name: "Reviewer".into(),
+            prompt: "X-Auth: Basic ZmFrZTpmYWtl".into(),
+            ..Default::default()
+        },
+    });
+    assert!(library.export(id, 1).is_err());
+    assert!(library.instantiate(id, 1).is_err());
+    Ok(())
 }

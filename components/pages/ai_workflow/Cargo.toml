@@ -36,3 +36,6 @@ workflow_runtime.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
+settings = { workspace = true, features = ["test-support"] }
+theme.workspace = true
+theme_settings.workspace = true

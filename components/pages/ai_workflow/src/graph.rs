@@ -103,6 +103,55 @@ pub fn save_workflow(dir: &Path, workflow: &WorkflowGraph) -> Result<PathBuf> {
     Ok(file_path)
 }
 
+fn check_saved(path: &Path, previous: &GraphV2) -> Result<()> {
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+    let expected: serde_json::Value = serde_json::from_slice(&serde_json::to_vec(previous)?)?;
+    ensure!(
+        stored == expected,
+        "Workflow changed or has unknown fields. Reopen before saving"
+    );
+    Ok(())
+}
+
+pub fn assign_workspace(
+    directory: &Path,
+    previous: &GraphV2,
+    profile: Uuid,
+    workspace: Uuid,
+) -> Result<GraphV2> {
+    ensure!(
+        previous.profile == profile
+            && !profile.is_nil()
+            && previous.workspace.is_none()
+            && !workspace.is_nil(),
+        "Choose an unassigned workflow in this profile"
+    );
+    let path = directory.join(format!("{}.json", previous.id));
+    let _guard = lock_directory(&path)?;
+    check_saved(&path, previous)?;
+    let mut graph = previous.clone();
+    graph.workspace = Some(workspace);
+    let bytes = serde_json::to_vec_pretty(&graph)?;
+    if path.with_extension("v1.bak").try_exists()? {
+        let scope = path.with_extension("v1.scope");
+        if scope.try_exists()? {
+            let original: (Uuid, Option<Uuid>) = serde_json::from_slice(&fs::read(&scope)?)?;
+            ensure!(
+                original == (profile, None),
+                "Backup belongs to another profile or workspace"
+            );
+        }
+        atomic_write(&scope, &serde_json::to_vec(&(profile, workspace))?)?;
+        if let Err(error) = atomic_write(&path, &bytes) {
+            atomic_write(&scope, &serde_json::to_vec(&(profile, None::<Uuid>))?)?;
+            return Err(error);
+        }
+    } else {
+        atomic_write(&path, &bytes)?;
+    }
+    Ok(graph)
+}
+
 pub fn save_builder(directory: &Path, previous: Option<&GraphV2>, graph: &GraphV2) -> Result<()> {
     ensure!(
         graph.version == 2
@@ -114,14 +163,11 @@ pub fn save_builder(directory: &Path, previous: Option<&GraphV2>, graph: &GraphV
     let path = directory.join(format!("{}.json", graph.id));
     let _guard = lock_directory(&path)?;
     if let Some(previous) = previous {
-        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
         ensure!(
-            previous.profile == graph.profile
-                && previous.workspace == graph.workspace
-                && stored
-                    == serde_json::from_slice::<serde_json::Value>(&serde_json::to_vec(previous)?)?,
-            "Workflow changed or has unknown fields. Reopen before saving"
+            previous.profile == graph.profile && previous.workspace == graph.workspace,
+            "Workflow belongs to another workspace"
         );
+        check_saved(&path, previous)?;
     } else {
         ensure!(!path.try_exists()?, "Workflow already exists");
     }
