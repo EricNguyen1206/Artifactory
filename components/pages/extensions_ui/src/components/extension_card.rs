@@ -446,6 +446,7 @@ impl Component for ExtensionCard {
                 capabilities: Vec::new(),
                 debug_adapters: Default::default(),
                 debug_locators: Default::default(),
+                workflow: None,
                 language_model_providers: Default::default(),
             })
         }

@@ -84,6 +84,8 @@ impl From<&str> for ExtensionSnippets {
 
 #[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
 pub struct ExtensionManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowManifest>,
     pub id: Arc<str>,
     pub name: String,
     pub version: Arc<str>,
@@ -118,6 +120,14 @@ pub struct ExtensionManifest {
     pub debug_locators: BTreeMap<Arc<str>, DebugLocatorManifestEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub language_model_providers: BTreeMap<Arc<str>, LanguageModelProviderManifestEntry>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowManifest {
+    pub api_version: u32,
+    pub entry: String,
+    pub capabilities: Vec<String>,
 }
 
 impl ExtensionManifest {
@@ -368,6 +378,7 @@ fn manifest_from_old_manifest(
         capabilities: Vec::new(),
         debug_adapters: Default::default(),
         debug_locators: Default::default(),
+        workflow: None,
         language_model_providers: Default::default(),
     }
 }
@@ -400,6 +411,7 @@ mod tests {
             capabilities: vec![],
             debug_adapters: Default::default(),
             debug_locators: Default::default(),
+            workflow: None,
             language_model_providers: BTreeMap::default(),
         }
     }

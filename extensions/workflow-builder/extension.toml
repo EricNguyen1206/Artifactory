@@ -1,0 +1,9 @@
+id = "workflow-builder"
+name = "Workflow Builder"
+version = "1.0.0"
+schema_version = 1
+
+[workflow]
+api_version = 1
+entry = "workflow.json"
+capabilities = ["editor", "run"]

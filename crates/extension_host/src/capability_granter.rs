@@ -110,6 +110,7 @@ mod tests {
             capabilities: vec![],
             debug_adapters: Default::default(),
             debug_locators: Default::default(),
+            workflow: None,
             language_model_providers: BTreeMap::default(),
         }
     }

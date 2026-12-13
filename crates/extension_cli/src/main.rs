@@ -714,6 +714,7 @@ mod tests {
             capabilities: Vec::new(),
             debug_adapters: BTreeMap::default(),
             debug_locators: BTreeMap::default(),
+            workflow: None,
             language_model_providers: BTreeMap::default(),
         }
     }

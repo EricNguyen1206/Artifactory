@@ -6,7 +6,7 @@ pub mod wasm_host;
 #[cfg(test)]
 mod extension_store_test;
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use async_compression::futures::bufread::GzipDecoder;
 use async_tar::Archive;
 use client::{Client, proto};
@@ -63,6 +63,7 @@ use util::{
     PathExt, ResultExt,
     paths::{PathStyle, RemotePathBuf},
 };
+use uuid::Uuid;
 use wasm_host::{
     WasmExtension, WasmHost,
     wit::{is_supported_wasm_api_version, wasm_api_version_range},
@@ -155,6 +156,9 @@ pub fn is_version_compatible(
 }
 
 pub struct ExtensionStore {
+    workflow: WorkflowInstallation,
+    workflow_error: Option<String>,
+    workflow_commit: Shared<Task<()>>,
     pub proxy: Arc<ExtensionHostProxy>,
     pub builder: Arc<ExtensionBuilder>,
     pub extension_index: ExtensionIndex,
@@ -345,7 +349,359 @@ pub fn init(
     .detach();
 }
 
+const WORKFLOW_ID: &str = "workflow-builder";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowContribution {
+    pub digest: String,
+    pub version: String,
+    pub api_version: u32,
+    pub entry: String,
+    pub capabilities: Vec<String>,
+    pub configuration: Arc<WorkflowConfiguration>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowConfiguration {
+    pub panel: String,
+    #[serde(deserialize_with = "deserialize_workflow_commands")]
+    pub commands: BTreeMap<String, String>,
+    pub palette: Vec<WorkflowNodeSchema>,
+    pub templates: Vec<WorkflowTemplate>,
+}
+
+fn deserialize_workflow_commands<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Commands {
+        open: String,
+        new: String,
+        run: String,
+    }
+    let commands = Commands::deserialize(deserializer)?;
+    Ok(BTreeMap::from([
+        ("open".into(), commands.open),
+        ("new".into(), commands.new),
+        ("run".into(), commands.run),
+    ]))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowNodeSchema {
+    pub id: String,
+    pub label: String,
+    pub category: String,
+    pub ports: Vec<workflow_core::Port>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowTemplate {
+    pub id: String,
+    pub label: String,
+    pub nodes: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Enable Workflow Builder before starting a new run")]
+pub struct WorkflowLaunchDenied;
+
+impl WorkflowContribution {
+    async fn load(fs: Arc<dyn Fs>, root: &Path) -> Result<Self> {
+        for name in ["extension.toml", "workflow.json"] {
+            let metadata = fs
+                .metadata(&root.join(name))
+                .await?
+                .context("Missing workflow package file")?;
+            ensure!(
+                !metadata.is_symlink
+                    && !metadata.is_dir
+                    && !metadata.is_fifo
+                    && metadata.len <= 2 * 1024 * 1024,
+                "Expected a regular package file up to 2 MiB: {name}"
+            );
+        }
+        let manifest = ExtensionManifest::load(fs.clone(), root)
+            .await
+            .map_err(|_| anyhow!("Missing or invalid Workflow Builder manifest"))?;
+        ensure!(
+            manifest.id.as_ref() == WORKFLOW_ID
+                && manifest.schema_version == SchemaVersion::CURRENT,
+            "Expected a Workflow Builder manifest with schema version 1"
+        );
+        ensure!(
+            manifest.lib == Default::default()
+                && manifest.provides().is_empty()
+                && manifest.capabilities.is_empty()
+                && manifest.debug_locators.is_empty()
+                && manifest.language_model_providers.is_empty(),
+            "Workflow Builder only accepts declarative workflow contributions"
+        );
+        let workflow = manifest
+            .workflow
+            .context("Missing [workflow] declaration")?;
+        ensure!(
+            workflow.entry == "workflow.json",
+            "Workflow Builder requires workflow.json at the package root"
+        );
+        let contents = fs.load(&root.join(&workflow.entry)).await?;
+        let configuration = serde_json::from_str(&contents).map_err(|error| {
+            anyhow!(
+                "Invalid workflow.json at line {}, column {}",
+                error.line(),
+                error.column()
+            )
+        })?;
+        let mut package = Self {
+            version: manifest.version.to_string(),
+            api_version: workflow.api_version,
+            entry: workflow.entry,
+            capabilities: workflow.capabilities,
+            configuration,
+            digest: String::new(),
+        };
+        package.digest = package.validated_digest()?;
+        Ok(package)
+    }
+
+    fn validated_digest(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        Version::parse(&self.version).context("Invalid workflow package version")?;
+        ensure!(
+            self.api_version == 1 && self.entry == "workflow.json",
+            "Unsupported workflow API or entry"
+        );
+        ensure!(
+            self.capabilities.len() == 2
+                && ["editor", "run"]
+                    .iter()
+                    .all(|required| self.capabilities.iter().any(|name| name == required)),
+            "Workflow API 1 requires only editor and run capabilities"
+        );
+        let config = &self.configuration;
+        let commands = [
+            ("open", "ai_workflow::ToggleFocus"),
+            ("new", "ai_workflow::NewWorkflow"),
+            ("run", "ai_workflow::RunWorkflow"),
+        ];
+        ensure!(
+            config.panel == WORKFLOW_ID
+                && config.commands.len() == commands.len()
+                && commands.iter().all(|(key, value)| config
+                    .commands
+                    .get(*key)
+                    .map(String::as_str)
+                    == Some(*value)),
+            "Invalid workflow panel or command bindings"
+        );
+        ensure!(!config.palette.is_empty(), "Workflow palette is empty");
+        let mut catalog = workflow_core::validation::Catalog::default();
+        let mut ids = HashSet::default();
+        for node in &config.palette {
+            ensure!(
+                !node.label.trim().is_empty()
+                    && matches!(node.category.as_str(), "actor" | "utility" | "domain")
+                    && !node.ports.is_empty(),
+                "Invalid workflow palette entry"
+            );
+            catalog
+                .register(&node.id, 1, node.ports.clone())
+                .map_err(|_| anyhow!("Duplicate node or invalid workflow port schema"))?;
+            ids.insert(&node.id);
+        }
+        let mut templates = HashSet::default();
+        for template in &config.templates {
+            ensure!(
+                !template.id.trim().is_empty()
+                    && templates.insert(&template.id)
+                    && !template.label.trim().is_empty()
+                    && !template.nodes.is_empty()
+                    && template.nodes.iter().all(|id| ids.contains(id)),
+                "Invalid workflow template or unknown palette reference"
+            );
+        }
+        let canonical = serde_json::to_vec(&(
+            WORKFLOW_ID,
+            &self.version,
+            self.api_version,
+            &self.entry,
+            &self.capabilities,
+            config,
+        ))?;
+        Ok(format!("{:x}", Sha256::digest(canonical)))
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowInstallation {
+    active: Option<String>,
+    enabled: bool,
+    packages: BTreeMap<String, WorkflowContribution>,
+    pins: BTreeMap<Uuid, String>,
+}
+
+impl WorkflowInstallation {
+    async fn restore(fs: &dyn Fs, path: &Path) -> Result<Self> {
+        let contents = match fs.load(path).await {
+            Ok(contents) => contents,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error),
+        };
+        let saved: Self = serde_json::from_str(&contents)
+            .map_err(|_| anyhow!("Unreadable Workflow Builder installation"))?;
+        for (digest, package) in &saved.packages {
+            ensure!(
+                *digest == package.digest && *digest == package.validated_digest()?,
+                "Workflow package digest mismatch"
+            );
+        }
+        ensure!(
+            saved
+                .active
+                .iter()
+                .chain(saved.pins.values())
+                .all(|digest| saved.packages.contains_key(digest)),
+            "Missing installed workflow package"
+        );
+        Ok(saved)
+    }
+}
+
 impl ExtensionStore {
+    pub fn workflow_contribution(&self) -> Option<WorkflowContribution> {
+        if !self.workflow.enabled {
+            return None;
+        }
+        self.workflow
+            .packages
+            .get(self.workflow.active.as_ref()?)
+            .cloned()
+    }
+
+    pub fn installed_workflow_version(&self) -> Option<&str> {
+        self.workflow
+            .packages
+            .get(self.workflow.active.as_ref()?)
+            .map(|package| package.version.as_str())
+    }
+
+    pub fn workflow_load_error(&self) -> Option<&str> {
+        self.workflow_error.as_deref()
+    }
+
+    pub fn set_workflow_enabled(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.change_workflow(cx, move |state| {
+            ensure!(state.active.is_some(), "Workflow Builder is not installed");
+            state.enabled = enabled;
+            Ok(())
+        })
+    }
+
+    pub fn uninstall_workflow(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.change_workflow(cx, |state| {
+            state.active = None;
+            state.enabled = false;
+            Ok(())
+        })
+    }
+
+    pub fn pin_workflow(
+        &mut self,
+        run: Uuid,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<WorkflowContribution>> {
+        self.change_workflow(cx, move |state| {
+            let digest = match state.pins.entry(run) {
+                btree_map::Entry::Occupied(pin) => pin.into_mut(),
+                btree_map::Entry::Vacant(pin) => {
+                    let digest = state
+                        .active
+                        .as_ref()
+                        .filter(|_| state.enabled)
+                        .ok_or(WorkflowLaunchDenied)?;
+                    pin.insert(digest.clone())
+                }
+            };
+            state
+                .packages
+                .get(digest)
+                .cloned()
+                .context("Missing pinned workflow package")
+        })
+    }
+
+    pub fn release_workflow(&mut self, run: Uuid, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.change_workflow(cx, move |state| {
+            state.pins.remove(&run);
+            Ok(())
+        })
+    }
+
+    // Serialize the whole read-modify-write transaction and keep the commit alive if its UI closes.
+    fn change_workflow<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut WorkflowInstallation) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
+        let previous = self.workflow_commit.clone();
+        let path = self.index_path.with_file_name("workflow-builder.json");
+        let fs = self.fs.clone();
+        let (sender, receiver) = oneshot::channel();
+        self.workflow_commit = cx
+            .spawn(async move |this, cx| {
+                previous.await;
+                let result = async {
+                    let mut state = this.read_with(cx, |store, _| {
+                        if let Some(error) = &store.workflow_error {
+                            bail!("{error}");
+                        }
+                        Ok(store.workflow.clone())
+                    })??;
+                    let (state, value) = cx
+                        .background_spawn(async move {
+                            let value = change(&mut state)?;
+                            state.packages.retain(|digest, _| {
+                                state.active.as_ref() == Some(digest)
+                                    || state.pins.values().any(|pin| pin == digest)
+                            });
+                            fs.create_dir(path.parent().context("Missing extensions directory")?)
+                                .await?;
+                            fs.atomic_write(path, serde_json::to_string(&state)?)
+                                .await?;
+                            anyhow::Ok((state, value))
+                        })
+                        .await?;
+                    this.update(cx, |store, cx| {
+                        store.workflow = state;
+                        cx.notify();
+                    })?;
+                    anyhow::Ok(value)
+                }
+                .await;
+                if let Err(Err(error)) = sender.send(result) {
+                    log::error!("Workflow package update failed: {error}");
+                }
+            })
+            .shared();
+        cx.spawn(async move |_, _| receiver.await.context("Workflow package store closed")?)
+    }
+
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalExtensionStore>()
             .map(|store| store.0.clone())
@@ -372,7 +728,33 @@ impl ExtensionStore {
         let index_path = extensions_dir.join("index.json");
 
         let (reload_tx, mut reload_rx) = unbounded();
+        let workflow_commit = {
+            let fs = fs.clone();
+            let path = index_path.with_file_name("workflow-builder.json");
+            cx.spawn(async move |this, cx| {
+                let restored = cx
+                    .background_spawn(async move {
+                        WorkflowInstallation::restore(fs.as_ref(), &path).await
+                    })
+                    .await;
+                this.update(cx, |store, cx| {
+                    match restored {
+                        Ok(state) => store.workflow = state,
+                        Err(error) => {
+                            store.workflow_error =
+                                Some(format!("Failed to restore Workflow Builder: {error}"))
+                        }
+                    }
+                    cx.notify();
+                })
+                .log_err();
+            })
+            .shared()
+        };
         let mut this = Self {
+            workflow: WorkflowInstallation::default(),
+            workflow_error: None,
+            workflow_commit,
             proxy: extension_host_proxy.clone(),
             extension_index: Default::default(),
             installed_dir,
@@ -1081,6 +1463,30 @@ impl ExtensionStore {
         })
     }
 
+    pub fn install_workflow(
+        &mut self,
+        source: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let fs = self.fs.clone();
+        let validation =
+            cx.background_spawn(async move { WorkflowContribution::load(fs, &source).await });
+        cx.spawn(async move |this, cx| {
+            let package = validation.await?;
+            this.update(cx, |store, cx| {
+                store.change_workflow(cx, move |state| {
+                    if state.active.is_none() {
+                        state.enabled = true;
+                    }
+                    state.active = Some(package.digest.clone());
+                    state.packages.insert(package.digest.clone(), package);
+                    Ok(())
+                })
+            })?
+            .await
+        })
+    }
+
     pub fn install_dev_extension(
         &mut self,
         extension_source_path: PathBuf,
@@ -1092,7 +1498,18 @@ impl ExtensionStore {
 
         cx.spawn(async move |this, cx| {
             let mut extension_manifest =
-                ExtensionManifest::load(fs.clone(), &extension_source_path).await?;
+                ExtensionManifest::load(fs.clone(), &extension_source_path)
+                    .await
+                    .map_err(|_| anyhow!("Missing or invalid local extension manifest"))?;
+            if extension_manifest.workflow.is_some()
+                || extension_manifest.id.as_ref() == WORKFLOW_ID
+            {
+                return this
+                    .update(cx, |store, cx| {
+                        store.install_workflow(extension_source_path, cx)
+                    })?
+                    .await;
+            }
             let extension_id = extension_manifest.id.clone();
 
             if let Some(uninstall_task) = this
@@ -1230,6 +1647,9 @@ impl ExtensionStore {
         mut new_index: ExtensionIndex,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        new_index
+            .extensions
+            .retain(|id, entry| id.as_ref() != WORKFLOW_ID && entry.manifest.workflow.is_none());
         let old_index = &self.extension_index;
 
         let suppressed_extensions_to_remove = new_index
@@ -1735,6 +2155,10 @@ impl ExtensionStore {
     ) -> Result<()> {
         let mut extension_manifest = ExtensionManifest::load(fs.clone(), &extension_dir).await?;
         let extension_id = extension_manifest.id.clone();
+        ensure!(
+            extension_id.as_ref() != WORKFLOW_ID && extension_manifest.workflow.is_none(),
+            "Install workflow contributions using the local extension picker"
+        );
 
         // TODO: distinguish dev extensions more explicitly, by the absence
         // of a checksum file that we'll create when downloading normal extensions.

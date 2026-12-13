@@ -396,6 +396,7 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                         capabilities: Vec::new(),
                         debug_adapters: Default::default(),
                         debug_locators: Default::default(),
+                        workflow: None,
                         language_model_providers: BTreeMap::default(),
                     }),
                     dev: false,
@@ -425,6 +426,7 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                         capabilities: Vec::new(),
                         debug_adapters: Default::default(),
                         debug_locators: Default::default(),
+                        workflow: None,
                         language_model_providers: BTreeMap::default(),
                     }),
                     dev: false,
@@ -608,6 +610,7 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                 capabilities: Vec::new(),
                 debug_adapters: Default::default(),
                 debug_locators: Default::default(),
+                workflow: None,
                 language_model_providers: BTreeMap::default(),
             }),
             dev: false,
@@ -4159,6 +4162,7 @@ impl Extension for FakeExtension {
             capabilities: Vec::new(),
             debug_adapters: BTreeMap::default(),
             debug_locators: BTreeMap::default(),
+            workflow: None,
             language_model_providers: BTreeMap::default(),
         })
     }
@@ -4305,4 +4309,327 @@ impl Extension for FakeExtension {
     ) -> anyhow::Result<DebugRequest> {
         anyhow::bail!("not supported by FakeExtension")
     }
+}
+
+#[test]
+fn workflow_package_manifest_survives_index_cache() -> anyhow::Result<()> {
+    let manifest: ExtensionManifest = toml::from_str(
+        r#"
+        id = "workflow-builder"
+        name = "Workflow Builder"
+        version = "1.0.0"
+        schema_version = 1
+        [workflow]
+        api_version = 1
+        entry = "workflow.json"
+        capabilities = ["editor", "run"]
+    "#,
+    )?;
+    let cached = serde_json::to_value(manifest)?;
+    assert_eq!(cached.pointer("/workflow/api_version"), Some(&json!(1)));
+    Ok(())
+}
+
+const BUILDER_MANIFEST: &str = include_str!("../../../extensions/workflow-builder/extension.toml");
+const BUILDER_ENTRY: &str = include_str!("../../../extensions/workflow-builder/workflow.json");
+
+async fn install_builder(
+    store: &Entity<ExtensionStore>,
+    fs: &Arc<FakeFs>,
+    manifest: &str,
+    entry: &str,
+    cx: &mut TestAppContext,
+) -> anyhow::Result<()> {
+    fs.insert_tree(
+        "/builder",
+        json!({"extension.toml":manifest,"workflow.json":entry}),
+    )
+    .await;
+    store
+        .update(cx, |store, cx| {
+            store.install_dev_extension("/builder".into(), cx)
+        })
+        .await
+}
+
+#[gpui::test]
+async fn workflow_package_failed_upgrade_keeps_old_digest(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    install_builder(&store, &fs, BUILDER_MANIFEST, BUILDER_ENTRY, cx)
+        .await
+        .expect("workflow operation failed");
+    let old = store
+        .read_with(cx, |store, _| store.workflow_contribution())
+        .expect("missing package");
+    assert_eq!(old.digest.len(), 64);
+    let upgrade = BUILDER_MANIFEST.replace("1.0.0", "1.1.0");
+    let mut invalid_schema: serde_json::Value =
+        serde_json::from_str(BUILDER_ENTRY).expect("valid package");
+    invalid_schema["palette"][0]["ports"] =
+        json!([{"name":"","direction":"input","kind":"text","required":true}]);
+    for (manifest, entry) in [
+        (
+            upgrade.replace("api_version = 1", "api_version = 2"),
+            BUILDER_ENTRY.into(),
+        ),
+        (
+            upgrade.replace("workflow.json", "../workflow.json"),
+            BUILDER_ENTRY.into(),
+        ),
+        (upgrade.replace("editor", "shell"), BUILDER_ENTRY.into()),
+        (
+            format!("{upgrade}\n[lib]\nkind = \"Rust\""),
+            BUILDER_ENTRY.into(),
+        ),
+        (
+            upgrade.clone(),
+            BUILDER_ENTRY.replace("ai_workflow::ToggleFocus", "workspace::Close"),
+        ),
+        (upgrade.clone(), invalid_schema.to_string()),
+        (upgrade.clone(), "{".into()),
+    ] {
+        assert!(
+            install_builder(&store, &fs, &manifest, &entry, cx)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .read_with(cx, |store, _| store.workflow_contribution())
+                .map(|package| package.digest),
+            Some(old.digest.clone())
+        );
+    }
+    let restarted =
+        create_extension_store_with(fs.clone(), Arc::new(ExtensionHostProxy::new()), cx);
+    assert_eq!(
+        restarted
+            .read_with(cx, |store, _| store.workflow_contribution())
+            .map(|package| package.digest),
+        Some(old.digest)
+    );
+}
+
+#[gpui::test]
+async fn workflow_package_pinned_run_survives_disable_and_uninstall_preserves_graph(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    fs.insert_tree("/ai_workflows", json!({"graph.json":"saved"}))
+        .await;
+    install_builder(&store, &fs, BUILDER_MANIFEST, BUILDER_ENTRY, cx)
+        .await
+        .expect("workflow operation failed");
+    let run = uuid::Uuid::new_v4();
+    let pinned = store
+        .update(cx, |store, cx| store.pin_workflow(run, cx))
+        .await
+        .expect("workflow operation failed");
+    store
+        .update(cx, |store, cx| store.set_workflow_enabled(false, cx))
+        .await
+        .expect("workflow operation failed");
+    install_builder(
+        &store,
+        &fs,
+        &BUILDER_MANIFEST.replace("1.0.0", "1.1.0"),
+        BUILDER_ENTRY,
+        cx,
+    )
+    .await
+    .expect("workflow operation failed");
+    assert!(
+        store
+            .read_with(cx, |store, _| store.workflow_contribution())
+            .is_none()
+    );
+    assert!(
+        store
+            .update(cx, |store, cx| store.pin_workflow(uuid::Uuid::new_v4(), cx))
+            .await
+            .is_err()
+    );
+    store
+        .update(cx, |store, cx| store.set_workflow_enabled(true, cx))
+        .await
+        .expect("workflow operation failed");
+    let upgraded = store
+        .read_with(cx, |store, _| store.workflow_contribution())
+        .expect("upgrade missing");
+    assert_ne!(pinned.digest, upgraded.digest);
+    store
+        .update(cx, |store, cx| store.uninstall_workflow(cx))
+        .await
+        .expect("workflow operation failed");
+    let restarted =
+        create_extension_store_with(fs.clone(), Arc::new(ExtensionHostProxy::new()), cx);
+    assert!(
+        restarted
+            .read_with(cx, |store, _| store.workflow_contribution())
+            .is_none()
+    );
+    assert_eq!(
+        restarted
+            .update(cx, |store, cx| store.pin_workflow(run, cx))
+            .await
+            .expect("workflow operation failed")
+            .digest,
+        pinned.digest
+    );
+    restarted
+        .update(cx, |store, cx| store.release_workflow(run, cx))
+        .await
+        .expect("workflow operation failed");
+    assert!(
+        restarted
+            .update(cx, |store, cx| store.pin_workflow(run, cx))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fs.load(Path::new("/ai_workflows/graph.json"))
+            .await
+            .expect("workflow operation failed"),
+        "saved"
+    );
+}
+
+#[gpui::test]
+async fn workflow_package_legacy_manifests_parse(executor: BackgroundExecutor) {
+    let fs = FakeFs::new(executor);
+    fs.insert_tree(
+        "/legacy",
+        json!({"extension.json":r#"{"name":"Legacy","version":"0.1.0"}"#}),
+    )
+    .await;
+    assert!(
+        ExtensionManifest::load(fs, Path::new("/legacy"))
+            .await
+            .expect("workflow operation failed")
+            .workflow
+            .is_none()
+    );
+    assert!(remote_sync_entry("legacy", "").manifest.workflow.is_none());
+}
+
+#[gpui::test]
+async fn workflow_package_rejects_symlink_and_reserved_id_fallback(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    fs.insert_tree("/builder", json!({"extension.toml":BUILDER_MANIFEST}))
+        .await;
+    fs.insert_tree("/outside", json!({"payload":BUILDER_ENTRY}))
+        .await;
+    fs.insert_symlink("/builder/workflow.json", "/outside/payload".into())
+        .await;
+    assert!(
+        store
+            .update(cx, |store, cx| store
+                .install_dev_extension("/builder".into(), cx))
+            .await
+            .is_err()
+    );
+    fs.insert_tree("/unrelated",json!({"extension.toml":"id = 'other'\nname = 'Other'\nversion = '1.0.0'\nschema_version = 1"})).await;
+    assert!(
+        store
+            .update(cx, |store, cx| store
+                .install_workflow("/unrelated".into(), cx))
+            .await
+            .is_err()
+    );
+    let (stripped, _) = BUILDER_MANIFEST
+        .split_once("[workflow]")
+        .expect("package declaration");
+    fs.insert_tree("/stripped", json!({"extension.toml":stripped}))
+        .await;
+    assert!(
+        store
+            .update(cx, |store, cx| store
+                .install_dev_extension("/stripped".into(), cx))
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .read_with(cx, |store, _| store.workflow_contribution())
+            .is_none()
+    );
+}
+
+#[gpui::test]
+async fn workflow_package_concurrent_pins_survive_until_last_release(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    install_builder(&store, &fs, BUILDER_MANIFEST, BUILDER_ENTRY, cx)
+        .await
+        .expect("install");
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    let one = store.update(cx, |store, cx| store.pin_workflow(first, cx));
+    let two = store.update(cx, |store, cx| store.pin_workflow(second, cx));
+    let digest = one.await.expect("first pin").digest;
+    assert_eq!(two.await.expect("second pin").digest, digest);
+    store
+        .update(cx, |store, cx| store.uninstall_workflow(cx))
+        .await
+        .expect("remove");
+    store
+        .update(cx, |store, cx| store.release_workflow(first, cx))
+        .await
+        .expect("release");
+    assert_eq!(
+        store
+            .update(cx, |store, cx| store.pin_workflow(second, cx))
+            .await
+            .expect("still pinned")
+            .digest,
+        digest
+    );
+    store
+        .update(cx, |store, cx| store.release_workflow(second, cx))
+        .await
+        .expect("last release");
+    assert!(store.read_with(cx, |store, _| store.workflow.packages.is_empty()));
+}
+
+#[gpui::test]
+async fn workflow_package_rejects_duplicate_commands_and_redacts_invalid_manifest(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    let duplicate = BUILDER_ENTRY.replace("\"open\":", "\"open\": \"workspace::Close\", \"open\":");
+    assert!(
+        install_builder(&store, &fs, BUILDER_MANIFEST, &duplicate, cx)
+            .await
+            .is_err()
+    );
+    let malformed = BUILDER_MANIFEST.replace("api_version = 1", "api_version = \"fixture-secret\"");
+    let error = install_builder(&store, &fs, &malformed, BUILDER_ENTRY, cx)
+        .await
+        .expect_err("invalid version");
+    assert!(!format!("{error:#}").contains("fixture-secret"));
+}
+
+#[gpui::test]
+async fn workflow_package_restore_rejects_tampered_snapshot(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    install_builder(&store, &fs, BUILDER_MANIFEST, BUILDER_ENTRY, cx)
+        .await
+        .expect("install");
+    let path = Path::new("/extensions/workflow-builder.json");
+    let contents = fs.load(path).await.expect("snapshot");
+    fs.atomic_write(path.into(), contents.replace("1.0.0", "1.0.1"))
+        .await
+        .expect("tamper");
+    let restarted = create_extension_store_with(fs, Arc::new(ExtensionHostProxy::new()), cx);
+    assert!(restarted.read_with(cx, |store, _| store.workflow_load_error().is_some()));
+    assert!(
+        restarted
+            .read_with(cx, |store, _| store.workflow_contribution())
+            .is_none()
+    );
 }

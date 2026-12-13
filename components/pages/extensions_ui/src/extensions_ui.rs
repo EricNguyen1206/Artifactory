@@ -51,6 +51,8 @@ actions!(
     [
         /// Installs an extension from a local directory for development.
         InstallDevExtension,
+        /// Install or update the declarative Workflow Builder package from a local folder.
+        InstallWorkflowBuilder,
     ]
 );
 
@@ -91,6 +93,78 @@ impl WorkspaceError for DevExtensionNotInstalledError {
     fn severity(&self) -> ErrorSeverity {
         ErrorSeverity::Warning
     }
+}
+
+fn install_from_folder(
+    workspace: &mut Workspace,
+    workflow_only: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let store = ExtensionStore::global(cx);
+    let prompt = workspace.prompt_for_open_path(
+        gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        },
+        DirectoryLister::Local(
+            workspace.project().clone(),
+            workspace.app_state().fs.clone(),
+        ),
+        window,
+        cx,
+    );
+
+    let workspace_handle = cx.entity().downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let extension_path = match prompt.await.map_err(anyhow::Error::from) {
+                Ok(Some(mut paths)) => paths.pop()?,
+                Ok(None) => return None,
+                Err(err) => {
+                    workspace_handle
+                        .update(cx, |workspace, cx| {
+                            workspace.show_error(
+                                workspace::workspace_error::PortalError::new(err.to_string()),
+                                cx,
+                            );
+                        })
+                        .ok();
+                    return None;
+                }
+            };
+
+            let install_task = store.update(cx, |store, cx| {
+                if workflow_only {
+                    store.install_workflow(extension_path, cx)
+                } else {
+                    store.install_dev_extension(extension_path, cx)
+                }
+            });
+
+            match install_task.await {
+                Ok(_) => {}
+                Err(err) => {
+                    log::error!("Failed to install local extension: {:?}", err);
+                    workspace_handle
+                        .update(cx, |workspace, cx| {
+                            // NOTE: using `anyhow::context` here ends up not printing
+                            // the error
+                            workspace.show_error(
+                                t!("Failed to install local extension: {error}", error = err)
+                                    .to_string(),
+                                cx,
+                            );
+                        })
+                        .ok();
+                }
+            }
+
+            Some(())
+        })
+        .detach();
 }
 
 fn update_rebuild_dev_extension_visibility(store: &Entity<ExtensionStore>, cx: &mut App) {
@@ -170,71 +244,10 @@ pub fn init(cx: &mut App) {
                 },
             )
             .register_action(move |workspace, _: &InstallDevExtension, window, cx| {
-                let store = ExtensionStore::global(cx);
-                let prompt = workspace.prompt_for_open_path(
-                    gpui::PathPromptOptions {
-                        files: false,
-                        directories: true,
-                        multiple: false,
-                        prompt: None,
-                    },
-                    DirectoryLister::Local(
-                        workspace.project().clone(),
-                        workspace.app_state().fs.clone(),
-                    ),
-                    window,
-                    cx,
-                );
-
-                let workspace_handle = cx.entity().downgrade();
-                window
-                    .spawn(cx, async move |cx| {
-                        let extension_path = match prompt.await.map_err(anyhow::Error::from) {
-                            Ok(Some(mut paths)) => paths.pop()?,
-                            Ok(None) => return None,
-                            Err(err) => {
-                                workspace_handle
-                                    .update(cx, |workspace, cx| {
-                                        workspace.show_error(
-                                            workspace::workspace_error::PortalError::new(
-                                                err.to_string(),
-                                            ),
-                                            cx,
-                                        );
-                                    })
-                                    .ok();
-                                return None;
-                            }
-                        };
-
-                        let install_task = store.update(cx, |store, cx| {
-                            store.install_dev_extension(extension_path, cx)
-                        });
-
-                        match install_task.await {
-                            Ok(_) => {}
-                            Err(err) => {
-                                log::error!("Failed to install dev extension: {:?}", err);
-                                workspace_handle
-                                    .update(cx, |workspace, cx| {
-                                        // NOTE: using `anyhow::context` here ends up not printing
-                                        // the error
-                                        workspace.show_error(
-                                            t!(
-                                                "Failed to install dev extension: {error}",
-                                                error = err
-                                            )
-                                            .to_string(),
-                                            cx,
-                                        );
-                                    })
-                                    .ok();
-                            }
-                        }
-
-                        Some(())
-                    })
-                    .detach();
+                install_from_folder(workspace, false, window, cx);
+            })
+            .register_action(move |workspace, _: &InstallWorkflowBuilder, window, cx| {
+                install_from_folder(workspace, true, window, cx);
             })
             .register_action(move |workspace, action: &RebuildDevExtension, window, cx| {
                 if let Some(target_id) = action.extension_id.as_deref() {
@@ -1241,8 +1254,30 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
     }
 }
 
+impl ExtensionsPage {
+    fn change_workflow(&self, enabled: Option<bool>, cx: &mut Context<Self>) {
+        let operation = ExtensionStore::global(cx).update(cx, |store, cx| match enabled {
+            Some(enabled) => store.set_workflow_enabled(enabled, cx),
+            None => store.uninstall_workflow(cx),
+        });
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = operation.await {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_error(error.to_string(), cx);
+                    })
+                    .log_err();
+            }
+        })
+        .detach();
+    }
+}
+
 impl Render for ExtensionsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = ExtensionStore::global(cx).read(cx);
+        let enabled = store.workflow_contribution().is_some();
         v_flex()
             .size_full()
             .bg(cx.theme().colors().editor_background)
@@ -1267,6 +1302,66 @@ impl Render for ExtensionsPage {
                                     }),
                             ),
                     )
+                    .when_some(store.workflow_load_error(), |header, error| {
+                        header.child(Typography::new(error.to_owned()).color(Color::Error))
+                    })
+                    .when(
+                        store.installed_workflow_version().is_none()
+                            && store.workflow_load_error().is_none(),
+                        |header| {
+                            header.child(
+                                h_flex().child(
+                                    Button::new(
+                                        "install-workflow",
+                                        t!("Install Workflow Builder from Folder"),
+                                    )
+                                    .on_click(
+                                        |_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(InstallWorkflowBuilder),
+                                                cx,
+                                            )
+                                        },
+                                    ),
+                                ),
+                            )
+                        },
+                    )
+                    .when_some(store.installed_workflow_version(), |header, version| {
+                        header.child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(Typography::new(format!("Workflow Builder v{version}")))
+                                .child(
+                                    Button::new(
+                                        "toggle-workflow",
+                                        if enabled { t!("Disable") } else { t!("Enable") },
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.change_workflow(Some(!enabled), cx)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    Button::new("update-workflow", t!("Update from Folder"))
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(InstallWorkflowBuilder),
+                                                cx,
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    Button::new("uninstall-workflow", t!("Uninstall")).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.change_workflow(None, cx)
+                                        }),
+                                    ),
+                                ),
+                        )
+                    })
                     .child(
                         h_flex()
                             .w_full()

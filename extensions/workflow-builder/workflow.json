@@ -1,0 +1,22 @@
+{
+  "panel": "workflow-builder",
+  "commands": {
+    "open": "ai_workflow::ToggleFocus",
+    "new": "ai_workflow::NewWorkflow",
+    "run": "ai_workflow::RunWorkflow"
+  },
+  "palette": [
+    {
+      "id": "agent",
+      "label": "Agent",
+      "category": "actor",
+      "ports": [
+        { "name": "task", "direction": "input", "kind": "text", "required": true },
+        { "name": "result", "direction": "output", "kind": "text", "required": false }
+      ]
+    }
+  ],
+  "templates": [
+    { "id": "single-agent", "label": "Single agent", "nodes": ["agent"] }
+  ]
+}
