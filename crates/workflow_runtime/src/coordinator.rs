@@ -574,7 +574,8 @@ async fn dispatch(
         database,
     } = request;
     ensure!(
-        profile == grant.scope.profile
+        grant.trust == crate::worker::Trust::Trusted
+            && profile == grant.scope.profile
             && grant.worker == local_worker_id(root, profile)
             && store.owns_run(profile, grant.run).await?
             && duration <= Duration::from_secs(86400),
@@ -586,6 +587,14 @@ async fn dispatch(
         .into_iter()
         .find(|pending| pending.id == attempt)
         .ok_or(WorkerError::Stale)?;
+    let graph = store.graph(grant.run).await?;
+    ensure!(
+        graph.workspace == Some(grant.scope.workspace)
+            && attempt.node == grant.node.id
+            && graph.nodes.contains(&grant.node),
+        WorkerError::Denied
+    );
+    let provider_home;
     let (service, mut host) = match grant.node.node_type.as_str() {
         "harness_step" | "skill" => {
             let kind: NodeKind = serde_json::from_value(grant.node.configuration.clone())?;
@@ -593,13 +602,9 @@ async fn dispatch(
             else {
                 return Err(WorkerError::Denied.into());
             };
-            let endpoint = crate::worker::local_harness_endpoint(grant.worker, harness);
-            ensure!(Some(endpoint) == grant.endpoint, WorkerError::Denied);
+            provider_home = tempfile::tempdir()?;
             (
-                Service::Harness {
-                    endpoint,
-                    adapter: crate::harness::create_harness(harness),
-                },
+                crate::providers::service(&grant, harness, provider_home.path()).await?,
                 None,
             )
         }

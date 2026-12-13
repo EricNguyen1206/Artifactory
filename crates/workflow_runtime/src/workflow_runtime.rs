@@ -10,4 +10,6 @@ pub use coordinator::{Coordinator, CoordinatorError, Launch};
 pub mod artifacts;
 pub mod harness;
 #[cfg(unix)]
+pub mod providers;
+#[cfg(unix)]
 pub mod worker;

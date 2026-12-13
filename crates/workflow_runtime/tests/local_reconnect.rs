@@ -426,6 +426,12 @@ if [ -d "$2" ]; then touch "$2/stopped"; fi
         let mut launch = launch(scope.profile)?;
         launch.revision.workspace = Some(scope.workspace);
         let file = launch.revision.nodes.first().expect("file").clone();
+        let mut unsupported = launch.clone();
+        unsupported.key = Uuid::new_v4();
+        unsupported.revision.edges.clear();
+        let mut agent = unsupported.revision.nodes.pop().expect("agent");
+        agent.configuration["harness"] = serde_json::to_value(agent_harness::HarnessId::Codex)?;
+        unsupported.revision.nodes = vec![agent.clone()];
         let db = launch.revision.nodes.last_mut().expect("agent");
         db.configuration = serde_json::json!({"type":"db_query","connection_name":"selected","query":"SELECT 1","max_rows":1});
         db.node_type = "db_query".into();
@@ -438,6 +444,7 @@ if [ -d "$2" ]; then touch "$2/stopped"; fi
         let project = tempfile::tempdir()?;
         std::fs::write(project.path().join("AGENTS.md"), "local data")?;
         let mut grant = Grant {
+            trust: workflow_runtime::worker::Trust::Trusted,
             id: Uuid::new_v4(),
             worker: Uuid::new_v4(),
             root: project.path().to_owned(),
@@ -457,6 +464,36 @@ if [ -d "$2" ]; then touch "$2/stopped"; fi
             .expect_err("unknown worker");
         assert_eq!(mismatched.downcast_ref(), Some(&WorkerError::Denied));
         grant.worker = client.local_worker_id();
+        let unsupported_run = client.submit(unsupported).await?;
+        let pending = client.pending(unsupported_run).await?;
+        let unsupported_grant = Grant {
+            id: Uuid::new_v4(),
+            run: unsupported_run,
+            endpoint: Some(Uuid::new_v4()),
+            credential: Some(Uuid::new_v4()),
+            node: agent,
+            ..grant.clone()
+        };
+        let error = client
+            .dispatch_trusted(
+                &unsupported_grant,
+                pending.first().expect("agent").id,
+                duration,
+                cancel.clone(),
+                None,
+            )
+            .await
+            .expect_err("unsupported provider");
+        assert_eq!(error.downcast_ref(), Some(&WorkerError::Denied));
+        assert_eq!(client.pending(unsupported_run).await?, pending);
+        grant.trust = workflow_runtime::worker::Trust::RequiresIsolation;
+        let error = client
+            .dispatch_trusted(&grant, attempt, duration, cancel.clone(), None)
+            .await
+            .expect_err("untrusted");
+        assert_eq!(error.downcast_ref(), Some(&WorkerError::Denied));
+        assert_eq!(client.pending(run).await?.len(), 1);
+        grant.trust = workflow_runtime::worker::Trust::Trusted;
         let sibling = Coordinator::new(root.path(), Uuid::new_v4())?;
         assert!(sibling.pending(run).await.is_err());
         assert!(

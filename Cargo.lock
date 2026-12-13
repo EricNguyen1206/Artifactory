@@ -17003,6 +17003,7 @@ dependencies = [
  "futures",
  "regex",
  "rustix",
+ "security-framework 3.5.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -17010,6 +17011,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.17",
  "tokio",
+ "url",
  "uuid",
  "workflow_core",
 ]

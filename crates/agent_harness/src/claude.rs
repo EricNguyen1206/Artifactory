@@ -86,6 +86,7 @@ fn option_is_on(options: &serde_json::Map<String, Value>, key: &str) -> bool {
 
 pub struct ClaudeHarness {
     executable: Option<PathBuf>,
+    scoped_provider: Option<(PathBuf, String, String)>,
     config_dir: Option<PathBuf>,
     titles: Arc<history::TitleCache>,
     interrupt_grace: Duration,
@@ -98,6 +99,7 @@ impl Default for ClaudeHarness {
     fn default() -> Self {
         Self {
             executable: None,
+            scoped_provider: None,
             config_dir: None,
             titles: Arc::default(),
             interrupt_grace: Duration::from_secs(2),
@@ -121,6 +123,30 @@ impl ClaudeHarness {
     pub fn with_config_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.config_dir = Some(path.into());
         self
+    }
+
+    pub fn with_scoped_provider(mut self, home: PathBuf, endpoint: String, key: String) -> Self {
+        self.config_dir = Some(home.join(".claude"));
+        self.scoped_provider = Some((home, endpoint, key));
+        self
+    }
+
+    fn command(&self, exe: &std::path::Path) -> Command {
+        let mut command = crate::process::command(exe);
+        if let Some((home, endpoint, key)) = &self.scoped_provider {
+            // A checkout can supply its own provider overrides and MCP servers.
+            command
+                .args(["--setting-sources", "user", "--strict-mcp-config"])
+                .env_clear()
+                .env("HOME", home)
+                .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+                .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+                .env("ANTHROPIC_BASE_URL", endpoint)
+                .env("ANTHROPIC_API_KEY", key);
+        } else {
+            crate::compose_child_path(&mut command, exe);
+        }
+        command
     }
 
     fn config_dir(&self) -> PathBuf {
@@ -160,8 +186,7 @@ impl ClaudeHarness {
         request: &RunRequest,
         discovered: Option<&[crate::Model]>,
     ) -> Command {
-        let mut cmd = crate::process::command(exe);
-        crate::compose_child_path(&mut cmd, exe);
+        let mut cmd = self.command(exe);
         cmd.args([
             "--print",
             "--input-format",
@@ -238,11 +263,10 @@ impl ClaudeHarness {
 
     async fn probe_initialize(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
         let exe = self.resolve_executable()?;
-        let mut cmd = crate::process::command(&exe);
+        let mut cmd = self.command(&exe);
         cmd.current_dir(
             cwd.map_or_else(crate::executable::scratch_dir, std::path::Path::to_path_buf),
         );
-        crate::compose_child_path(&mut cmd, &exe);
         cmd.args([
             "--print",
             "--input-format",
@@ -734,9 +758,13 @@ impl ClaudeHarness {
         let stderr_tail = crate::StderrTail::default();
         if let Some(stderr) = child.stderr.take() {
             let tail = stderr_tail.clone();
+            let scoped = self.scoped_provider.is_some();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    if scoped {
+                        continue;
+                    }
                     log::debug!("stderr: {line}");
                     tail.push(&line);
                 }
@@ -746,8 +774,8 @@ impl ClaudeHarness {
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<StdinMsg>();
         tokio::spawn(stdin_writer(stdin, stdin_rx));
 
-        let commands_scan =
-            (!request.cwd.is_empty()).then(|| (PathBuf::from(&request.cwd), self.config_dir()));
+        let commands_scan = (self.scoped_provider.is_none() && !request.cwd.is_empty())
+            .then(|| (PathBuf::from(&request.cwd), self.config_dir()));
         if commands_scan.is_some() {
             let line = wire::initialize_request_line(RUN_INITIALIZE_REQUEST);
             stdin_tx.send(StdinMsg::Line(line)).ok();
@@ -1771,6 +1799,37 @@ mod tests {
         let without_chrome = args(&request);
         assert!(without_chrome.contains(&"--no-chrome".to_string()));
         assert!(!without_chrome.contains(&"--chrome".to_string()));
+    }
+
+    #[test]
+    fn worker_scope_provider_controls_environment_for_probe_and_run() {
+        let harness = ClaudeHarness::new().with_scoped_provider(
+            "/private/profile".into(),
+            "https://approved.invalid".into(),
+            "fake-key".into(),
+        );
+        let command = harness.command(&PathBuf::from("/private/cli"));
+        let variables = command
+            .as_std()
+            .get_envs()
+            .collect::<std::collections::HashMap<_, _>>();
+        for (key, expected) in [
+            ("ANTHROPIC_BASE_URL", "https://approved.invalid"),
+            ("ANTHROPIC_API_KEY", "fake-key"),
+            ("HOME", "/private/profile"),
+        ] {
+            assert_eq!(
+                variables.get(std::ffi::OsStr::new(key)).copied().flatten(),
+                Some(std::ffi::OsStr::new(expected))
+            );
+        }
+        let args = command.as_std().get_args().collect::<Vec<_>>();
+        assert!(!args.iter().any(|arg| *arg == "fake-key"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--setting-sources", "user"])
+        );
+        assert!(args.contains(&std::ffi::OsStr::new("--strict-mcp-config")));
     }
 
     #[test]

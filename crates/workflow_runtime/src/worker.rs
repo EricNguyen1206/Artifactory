@@ -3,9 +3,7 @@ use crate::{
     artifacts::{ArtifactRef, Artifacts, Scope, scoped_file},
     harness,
 };
-use agent_harness::{
-    AgentEvent, CancellationToken, DoneStatus, Harness, HarnessId, PermissionMode, SkillRef,
-};
+use agent_harness::{AgentEvent, CancellationToken, DoneStatus, Harness, PermissionMode, SkillRef};
 use anyhow::{Context, Result, ensure};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -20,9 +18,7 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 use uuid::Uuid;
-use workflow_core::{
-    Attempt, Command, EdgeBranch, EdgeKind, GraphV2, Node, NodeKind, OutputRef, RunEvent,
-};
+use workflow_core::{Attempt, Command, GraphV2, Node, NodeKind, OutputRef, RunEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum WorkerError {
@@ -44,8 +40,15 @@ pub enum WorkerError {
     Stale,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Trust {
+    Trusted,
+    RequiresIsolation,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
+    pub trust: Trust,
     pub id: Uuid,
     pub run: Uuid,
     pub worker: Uuid,
@@ -73,20 +76,11 @@ pub struct DatabaseRequest {
     pub reply: oneshot::Sender<std::result::Result<ArtifactRef, WorkerError>>,
 }
 
-/// Authorizes this worker's default CLI provider only. Alternate credentials need a scoped adapter.
-pub fn local_harness_endpoint(worker: Uuid, id: HarnessId) -> Uuid {
-    let name = match id {
-        HarnessId::ClaudeCode => "claude-code",
-        HarnessId::Codex => "codex",
-        HarnessId::Opencode => "opencode",
-        HarnessId::Antigravity => "antigravity",
-    };
-    Uuid::new_v5(&worker, name.as_bytes())
-}
-
 pub enum Service {
     None,
     Harness {
+        profile: Uuid,
+        credential: Uuid,
         endpoint: Uuid,
         adapter: Arc<dyn Harness>,
     },
@@ -115,7 +109,8 @@ impl Worker {
     /// A disposable checkout is not a sandbox for third-party code.
     pub fn trusted(mut grant: Grant, cache: PathBuf, service: Service) -> Result<Self> {
         ensure!(
-            !grant.id.is_nil()
+            grant.trust == Trust::Trusted
+                && !grant.id.is_nil()
                 && !grant.worker.is_nil()
                 && !grant.run.is_nil()
                 && grant.quota > 0
@@ -152,7 +147,9 @@ impl Worker {
             .credential
             .map(|id| serde_json::json!({"profile":grant.scope.profile,"id":id}));
         ensure!(
-            configuration.get("secret_ref") == expected.as_ref(),
+            configuration
+                .get("secret_ref")
+                .is_none_or(|reference| Some(reference) == expected.as_ref()),
             WorkerError::Denied
         );
         match (&kind, &self.service) {
@@ -174,12 +171,19 @@ impl Worker {
             }
             (
                 NodeKind::Skill { harness, .. } | NodeKind::HarnessStep { harness, .. },
-                Service::Harness { endpoint, adapter },
+                Service::Harness {
+                    profile,
+                    credential,
+                    endpoint,
+                    adapter,
+                },
             ) => {
                 ensure!(
                     Some(*endpoint) == grant.endpoint
                         && *harness == adapter.id()
-                        && grant.credential.is_none(),
+                        && *profile == grant.scope.profile
+                        && !credential.is_nil()
+                        && grant.credential == Some(*credential),
                     WorkerError::Denied
                 );
                 ensure!(
@@ -200,7 +204,6 @@ impl Worker {
 
     async fn inputs(
         &self,
-        store: &Store,
         graph: &GraphV2,
         attempt: &Attempt,
     ) -> Result<Vec<(String, String, ArtifactRef)>> {
@@ -212,48 +215,18 @@ impl Worker {
                 self.artifacts.lookup(output.id).await?,
             ));
         }
-        let previous = store.succeeded(self.grant.run).await?;
-        for edge in &graph.edges {
-            if edge.to.node != attempt.node
-                || edge.kind != EdgeKind::Flow
-                || inputs.iter().any(|(id, _, _)| id == &edge.from.node)
-            {
-                continue;
-            }
-            let Some((
-                _,
-                RunEvent::Succeeded {
-                    outputs, condition, ..
-                },
-            )) = previous
+        for (id, output) in &attempt.flow_inputs {
+            ensure!(output.revision == graph.revision, WorkerError::Denied);
+            let node = graph
+                .nodes
                 .iter()
-                .find(|(parent, _)| parent.node == edge.from.node)
-            else {
-                continue;
-            };
-            if !matches!(
-                (edge.branch, condition),
-                (EdgeBranch::Always, _)
-                    | (EdgeBranch::OnTrue, Some(true))
-                    | (EdgeBranch::OnFalse, Some(false))
-            ) {
-                continue;
-            }
-            if let Some(output) = outputs
-                .iter()
-                .find(|output| output.port == "output" && output.revision == graph.revision)
-            {
-                let node = graph
-                    .nodes
-                    .iter()
-                    .find(|node| node.id == edge.from.node)
-                    .ok_or(WorkerError::Denied)?;
-                inputs.push((
-                    node.id.clone(),
-                    node.label.clone(),
-                    self.artifacts.lookup(output.id).await?,
-                ));
-            }
+                .find(|node| &node.id == id)
+                .ok_or(WorkerError::Denied)?;
+            inputs.push((
+                id.clone(),
+                node.label.clone(),
+                self.artifacts.lookup(output.id).await?,
+            ));
         }
         Ok(inputs)
     }
@@ -296,7 +269,7 @@ impl Worker {
             NodeKind::ContextFile { .. } | NodeKind::ConditionLoop { .. } => Effect::Idempotent,
             _ => Effect::Write,
         };
-        let inputs = self.inputs(store, &graph, attempt).await?;
+        let inputs = self.inputs(&graph, attempt).await?;
         let deadline = SystemTime::now()
             .checked_add(timeout)
             .ok_or(WorkerError::Timeout)?;
@@ -320,7 +293,10 @@ impl Worker {
                 i64::try_from(deadline.duration_since(UNIX_EPOCH)?.as_millis())?,
             )
             .await?;
-        let result = self.execute(job, cancel.clone()).await;
+        let mut effect_started = false;
+        let result = self
+            .execute_tracking(job, cancel.clone(), &mut effect_started)
+            .await;
         let event = match &result {
             Ok(artifacts) => {
                 let mut outputs = Vec::new();
@@ -348,7 +324,7 @@ impl Worker {
                     condition,
                 }
             }
-            Err(error) if effect == Effect::Write => {
+            Err(error) if effect == Effect::Write && effect_started => {
                 return Err(error
                     .downcast_ref::<WorkerError>()
                     .copied()
@@ -375,6 +351,15 @@ impl Worker {
     }
 
     pub async fn execute(&self, job: Job, cancel: CancellationToken) -> Result<Vec<ArtifactRef>> {
+        self.execute_tracking(job, cancel, &mut false).await
+    }
+
+    async fn execute_tracking(
+        &self,
+        job: Job,
+        cancel: CancellationToken,
+        effect_started: &mut bool,
+    ) -> Result<Vec<ArtifactRef>> {
         ensure!(
             job.grant == self.grant.id
                 && job.scope == self.grant.scope
@@ -394,7 +379,7 @@ impl Worker {
             _ = self.revoked.cancelled() => Err(WorkerError::Canceled.into()),
             _ = cancel.cancelled() => Err(WorkerError::Canceled.into()),
             _ = tokio::time::sleep(remaining) => Err(WorkerError::Timeout.into()),
-            result = self.run(kind, job, interrupt) => {
+            result = self.run(kind, job, interrupt,effect_started) => {
                 result.map_err(|error| error.downcast::<WorkerError>().unwrap_or(WorkerError::Failed).into())
             }
         }
@@ -405,6 +390,7 @@ impl Worker {
         kind: NodeKind,
         job: Job,
         cancel: CancellationToken,
+        effect_started: &mut bool,
     ) -> Result<Vec<ArtifactRef>> {
         let limit = self.grant.quota;
         let mut inputs = Vec::new();
@@ -470,6 +456,7 @@ impl Worker {
                     })
                     .await
                     .map_err(|_| WorkerError::WaitingForHost)?;
+                *effect_started = true;
                 let artifact = response.await.map_err(|_| WorkerError::Uncertain)??;
                 ensure!(
                     artifact.media_type == "application/json"
@@ -496,7 +483,7 @@ impl Worker {
                     &interpolate(&prompt)?,
                     Path::new(""),
                 );
-                self.agent(request, None, cancel).await
+                self.agent(request, None, cancel, effect_started).await
             }
             NodeKind::Skill {
                 model,
@@ -515,8 +502,13 @@ impl Worker {
                     &interpolate(&prompt)?,
                     Path::new(""),
                 );
-                self.agent(request, Some((skill_name, skill_path)), cancel)
-                    .await
+                self.agent(
+                    request,
+                    Some((skill_name, skill_path)),
+                    cancel,
+                    effect_started,
+                )
+                .await
             }
         }
     }
@@ -526,6 +518,7 @@ impl Worker {
         mut request: agent_harness::RunRequest,
         skill: Option<(String, String)>,
         cancel: CancellationToken,
+        effect_started: &mut bool,
     ) -> Result<Vec<ArtifactRef>> {
         let Service::Harness { adapter, .. } = &self.service else {
             return Err(WorkerError::Denied.into());
@@ -599,6 +592,7 @@ impl Worker {
             WorkerError::Quota
         );
         let (controls, _senders) = harness::controls(request.permission, cancel);
+        *effect_started = true;
         let mut stream = adapter.run(request, controls).await?;
         let mut output = String::new();
         let mut complete = false;
@@ -670,6 +664,7 @@ fn git(cwd: &Path) -> Process {
 #[cfg(test)]
 mod worker_scope {
     use super::*;
+    use agent_harness::HarnessId;
     use agent_harness::{
         HarnessError, Model, ReasoningLevel, RunControls, RunRequest, Skill, SteeringMode,
     };
@@ -728,6 +723,7 @@ mod worker_scope {
                 .next()
                 .context("dispatch")?;
             let grant = Grant {
+                trust: Trust::Trusted,
                 id: Uuid::new_v4(),
                 run,
                 scope,
@@ -1000,6 +996,43 @@ mod worker_scope {
     }
 
     #[tokio::test]
+    async fn provider_and_credential_must_belong_to_grant_before_claim() -> Result<()> {
+        let mut fixture = Fixture::new(None).await?;
+        fixture.command = fixture
+            .dispatch(&fixture.worker(Service::None)?)
+            .await?
+            .into_iter()
+            .next()
+            .context("next")?;
+        fixture.grant.node = fixture
+            .store
+            .graph(fixture.grant.run)
+            .await?
+            .nodes
+            .pop()
+            .context("skill")?;
+        let endpoint = Uuid::new_v4();
+        fixture.grant.endpoint = Some(endpoint);
+        let credential = Uuid::new_v4();
+        fixture.grant.credential = Some(credential);
+        for (profile, credential) in [
+            (Uuid::new_v4(), credential),
+            (fixture.grant.scope.profile, Uuid::new_v4()),
+        ] {
+            let worker = fixture.worker(Service::Harness {
+                profile,
+                credential,
+                endpoint,
+                adapter: Arc::new(Fake::default()),
+            })?;
+            let error = fixture.dispatch(&worker).await.expect_err("wrong provider");
+            assert_eq!(error.downcast_ref(), Some(&WorkerError::Denied));
+            assert_eq!(fixture.store.pending(fixture.grant.run).await?.len(), 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn amplified_context_exceeds_quota_before_agent_launch() -> Result<()> {
         let mut fixture = Fixture::new(None).await?;
         fixture.command = fixture
@@ -1019,13 +1052,23 @@ mod worker_scope {
         let endpoint = Uuid::new_v4();
         fixture.grant.endpoint = Some(endpoint);
         let fake = Arc::new(Fake::default());
+        let credential = Uuid::new_v4();
+        fixture.grant.credential = Some(credential);
         let worker = fixture.worker(Service::Harness {
+            profile: fixture.grant.scope.profile,
+            credential,
             endpoint,
             adapter: fake.clone(),
         })?;
         let error = fixture.dispatch(&worker).await.expect_err("amplified");
         assert_eq!(error.downcast_ref(), Some(&WorkerError::Quota));
         assert!(fake.0.lock().expect("capture").is_none());
+        assert!(matches!(
+            fixture.store.events(fixture.grant.run, 2).await?.last(),
+            Some((_, RunEvent::Failed(_)))
+        ));
+        assert!(fixture.store.recover().await?.is_empty());
+        assert!(fixture.store.uncertain(fixture.grant.run).await?.is_empty());
         Ok(())
     }
 
@@ -1072,7 +1115,11 @@ mod worker_scope {
         let endpoint = Uuid::new_v4();
         fixture.grant.endpoint = Some(endpoint);
         let fake = Arc::new(Fake::default());
+        let credential = Uuid::new_v4();
+        fixture.grant.credential = Some(credential);
         let worker = fixture.worker(Service::Harness {
+            profile: fixture.grant.scope.profile,
+            credential,
             endpoint,
             adapter: fake.clone(),
         })?;

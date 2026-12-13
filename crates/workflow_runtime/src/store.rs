@@ -166,22 +166,6 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
     }
 
     #[cfg(unix)]
-    pub(crate) async fn succeeded(&self, run: Uuid) -> Result<Vec<(Attempt, RunEvent)>> {
-        let rows = sqlx::query_as::<_, (Json<Attempt>, Json<RunEvent>)>(
-            "SELECT attempt,event FROM events JOIN attempts USING (run)
-             WHERE run=? AND json_extract(event,'$.Succeeded.attempt')=json_extract(attempt,'$.id')
-             ORDER BY sequence DESC",
-        )
-        .bind(run)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(attempt, event)| (attempt.0, event.0))
-            .collect())
-    }
-
-    #[cfg(unix)]
     pub(crate) async fn sequence(&self, run: Uuid) -> Result<u64> {
         let sequence = sqlx::query_scalar::<_, i64>("SELECT sequence FROM runs WHERE run=?")
             .bind(run)

@@ -11,6 +11,8 @@ pub struct Attempt {
     pub iteration: BTreeMap<String, u32>,
     pub number: u32,
     pub inputs: BTreeMap<String, OutputRef>,
+    #[serde(default)]
+    pub flow_inputs: BTreeMap<String, OutputRef>,
     pub exchanges: Vec<Exchange>,
     pub async_parents: Vec<Uuid>,
 }
@@ -281,6 +283,7 @@ impl Scheduler {
                         number: 1,
                         iteration: scopes.remove(node.id.as_str()).unwrap_or_default(),
                         inputs: BTreeMap::new(),
+                        flow_inputs: BTreeMap::new(),
                         exchanges: vec![],
                         async_parents: vec![],
                     },
@@ -781,6 +784,7 @@ impl Scheduler {
         }
         let mut attempt = step.attempt.clone();
         attempt.inputs.clear();
+        attempt.flow_inputs.clear();
         attempt.exchanges.clear();
         attempt.async_parents.clear();
         let mut controls = 0;
@@ -858,6 +862,15 @@ impl Scheduler {
                 }
             }
             if taken > previously_taken {
+                // Keep the exact activating output when parallel loop frames overlap.
+                if matches!(dependency, Dependency::Control(_) | Dependency::Async)
+                    && let Some((_, outputs)) = result
+                    && let Some(output) = outputs.iter().find(|output| output.port == "output")
+                {
+                    attempt
+                        .flow_inputs
+                        .insert(source.attempt.node.clone(), output.clone());
+                }
                 attempt
                     .async_parents
                     .extend_from_slice(&source.attempt.async_parents);
@@ -1152,6 +1165,64 @@ mod schedule_branches {
         Ok(())
     }
     #[test]
+    fn worker_scope_activating_outputs_follow_the_taken_branch() -> Result<()> {
+        let mut graph = graph(
+            &["body", "gate_choice", "left", "right", "join", "gate_loop"],
+            &[
+                ("body", "gate_choice", Always),
+                ("gate_choice", "left", Always),
+                ("gate_choice", "right", OnFalse),
+                ("left", "join", Always),
+                ("right", "join", Always),
+                ("join", "gate_loop", Always),
+                ("gate_loop", "body", OnTrue),
+            ],
+        )?;
+        graph
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "gate_choice")
+            .context("gate")?
+            .configuration["max_iterations"] = 10.into();
+        let mut run = scheduler(&graph)?;
+        let mut commands = run.advance(RunEvent::Start, 1)?;
+        for branch in ["left", "right"] {
+            commands = run.advance(success(dispatch(&commands, "body")?), 1)?;
+            commands = run.advance(
+                RunEvent::Succeeded {
+                    attempt: dispatch(&commands, "gate_choice")?,
+                    condition: Some(branch == "left"),
+                    outputs: vec![],
+                },
+                1,
+            )?;
+            let output = OutputRef {
+                id: Uuid::new_v4(),
+                port: "output".into(),
+                revision: 1,
+            };
+            commands = run.advance(
+                RunEvent::Succeeded {
+                    attempt: dispatch(&commands, branch)?,
+                    condition: None,
+                    outputs: vec![output.clone()],
+                },
+                1,
+            )?;
+            let [Command::Dispatch(join)] = commands.as_slice() else {
+                anyhow::bail!("join")
+            };
+            assert_eq!(
+                join.flow_inputs,
+                BTreeMap::from([(branch.to_owned(), output)])
+            );
+            commands = run.advance(success(join.id), 1)?;
+            commands = run.advance(success(dispatch(&commands, "gate_loop")?), 1)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn overlapping_async_iteration_preserves_inflight_and_pending_children() -> Result<()> {
         let mut graph = graph(
             &["body", "gate", "child", "grandchild"],
@@ -1165,9 +1236,56 @@ mod schedule_branches {
         graph.edges.get_mut(2).context("async")?.kind = EdgeKind::Async;
         let mut run = scheduler(&graph)?;
         let body = dispatch(&run.advance(RunEvent::Start, 2)?, "body")?;
-        let first = run.advance(success(body), 2)?;
+        let original = OutputRef {
+            id: Uuid::new_v4(),
+            port: "output".into(),
+            revision: 1,
+        };
+        let first = run.advance(
+            RunEvent::Succeeded {
+                attempt: body,
+                condition: None,
+                outputs: vec![original.clone()],
+            },
+            2,
+        )?;
         let next = run.advance(success(dispatch(&first, "gate")?), 2)?;
         let next_body = dispatch(&next, "body")?;
+        let old_child = dispatch(&first, "child")?;
+        let mut overlap = run.clone();
+        let newer = OutputRef {
+            id: Uuid::new_v4(),
+            ..original.clone()
+        };
+        let later = overlap.advance(
+            RunEvent::Succeeded {
+                attempt: next_body,
+                condition: None,
+                outputs: vec![newer.clone()],
+            },
+            3,
+        )?;
+        let new_child = dispatch(&later, "child")?;
+        assert_eq!(
+            overlap
+                .steps
+                .get(&new_child)
+                .context("new child")?
+                .attempt
+                .flow_inputs
+                .get("body"),
+            Some(&newer)
+        );
+        assert_eq!(
+            overlap
+                .steps
+                .get(&old_child)
+                .context("child")?
+                .attempt
+                .flow_inputs
+                .get("body"),
+            Some(&original)
+        );
         let resumed = run.advance(success(dispatch(&first, "child")?), 2)?;
         let grandchild = dispatch(&resumed, "grandchild")?;
         assert!(run.advance(RunEvent::Failed(grandchild), 2)?.is_empty());
