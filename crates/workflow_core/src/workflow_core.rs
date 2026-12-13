@@ -632,36 +632,7 @@ impl WorkflowGraph {
                 .get("type")
                 .and_then(|value| value.as_str())
                 .ok_or_else(|| anyhow::anyhow!("Missing node type for {}", node.id))?;
-            let mut ports = vec![
-                Port {
-                    name: "in".into(),
-                    direction: PortDirection::Input,
-                    kind: PortType::Flow,
-                    required: false,
-                },
-                Port {
-                    name: "out".into(),
-                    direction: PortDirection::Output,
-                    kind: PortType::Flow,
-                    required: false,
-                },
-                Port {
-                    name: "output".into(),
-                    direction: PortDirection::Output,
-                    kind: PortType::Text,
-                    required: false,
-                },
-            ];
-            if matches!(node.kind, NodeKind::ConditionLoop { .. }) {
-                for name in ["true", "false"] {
-                    ports.push(Port {
-                        name: name.into(),
-                        direction: PortDirection::Output,
-                        kind: PortType::Flow,
-                        required: false,
-                    });
-                }
-            }
+            let ports = migrated_ports(node_type);
             nodes.push(Node {
                 id: node.id.clone(),
                 label: node.label.clone(),
@@ -729,3 +700,41 @@ impl WorkflowGraph {
         })
     }
 }
+
+fn migrated_ports(node_type: &str) -> Vec<Port> {
+    let mut ports = vec![
+        Port {
+            name: "in".into(),
+            direction: PortDirection::Input,
+            kind: PortType::Flow,
+            required: false,
+        },
+        Port {
+            name: "out".into(),
+            direction: PortDirection::Output,
+            kind: PortType::Flow,
+            required: false,
+        },
+        Port {
+            name: "output".into(),
+            direction: PortDirection::Output,
+            kind: PortType::Text,
+            required: false,
+        },
+    ];
+    if node_type == "condition_loop" {
+        for name in ["true", "false"] {
+            ports.push(Port {
+                name: name.into(),
+                direction: PortDirection::Output,
+                kind: PortType::Flow,
+                required: false,
+            });
+        }
+    }
+
+    ports
+}
+
+pub mod validation;
+pub use validation::{Catalog, ExecutionPlan, try_connect, validate};
