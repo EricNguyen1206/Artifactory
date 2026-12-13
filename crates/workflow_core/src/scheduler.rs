@@ -201,6 +201,7 @@ enum State {
     Ready,
     Running,
     Skipped,
+    Excluded,
     Failed,
     Done {
         condition: Option<bool>,
@@ -472,8 +473,8 @@ impl Scheduler {
                 matches!(step.state, State::Pending),
                 "Overlapping loop checkpoints cannot be reused"
             );
-            // Cancellation can leave a parallel write pending. Only the confirmed
-            // repair scope may become runnable in the new revision.
+            // Later repairs must distinguish an inactive branch from unfinished
+            // work that was outside the confirmed scope.
             step.state = match &previous.state {
                 State::Done { condition, outputs } => State::Done {
                     condition: *condition,
@@ -485,13 +486,23 @@ impl Scheduler {
                         })
                         .collect(),
                 },
-                _ => State::Skipped,
+                State::Skipped => State::Skipped,
+                _ => State::Excluded,
             };
             fork.pending -= 1;
         }
         fork.candidates.clear();
         for (node, id) in ids {
             if invalid.contains(&node) {
+                let step = fork.steps.get(&id).context("Missing repair attempt")?;
+                for (source, _) in &step.dependencies {
+                    let producer = fork.steps.get(source).context("Missing prerequisite")?;
+                    ensure!(
+                        !matches!(producer.state, State::Excluded),
+                        "Include unfinished prerequisite {} in the repair",
+                        producer.attempt.node
+                    );
+                }
                 fork.count_remaining(id);
             } else {
                 ensure!(
@@ -1117,6 +1128,46 @@ mod schedule_branches {
             condition: Some(true),
             outputs: vec![],
         }
+    }
+
+    #[test]
+    fn approval_revision_rejects_canceled_prerequisite_outside_repair() -> Result<()> {
+        let source = Uuid::new_v4();
+        let selected = Uuid::new_v4();
+        let names = [source, selected].map(|id| id.to_string());
+        let [producer, consumer] = names.each_ref().map(String::as_str);
+        let independent = Uuid::new_v4();
+        let graph = graph(
+            &[producer, consumer, &independent.to_string()],
+            &[(producer, consumer, Always)],
+        )?;
+        let mut parent = scheduler(&graph)?;
+        dispatch(&parent.advance(RunEvent::Start, 2)?, producer)?;
+        parent.advance(RunEvent::Cancel, 2)?;
+        let plan = validate(&graph, &Catalog::default())?;
+        assert_eq!(repair_scope(&plan, &[selected])?, [selected]);
+        assert!(
+            parent
+                .fork(Uuid::new_v4(), plan.clone(), &[selected])
+                .is_err()
+        );
+
+        let mut parallel = parent.fork(Uuid::new_v4(), plan.clone(), &[independent])?;
+        let only = dispatch(
+            &parallel.advance(RunEvent::Start, 1)?,
+            &independent.to_string(),
+        )?;
+        parallel.advance(success(only), 1)?;
+        assert!(
+            parallel
+                .fork(Uuid::new_v4(), plan.clone(), &[selected])
+                .is_err()
+        );
+
+        let mut child = parent.fork(Uuid::new_v4(), plan, &[source])?;
+        let first = dispatch(&child.advance(RunEvent::Start, 1)?, producer)?;
+        dispatch(&child.advance(success(first), 1)?, consumer)?;
+        Ok(())
     }
 
     #[test]
