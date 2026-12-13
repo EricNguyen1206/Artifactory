@@ -24,9 +24,21 @@ struct Registration {
     api_key: String,
 }
 
-#[cfg(any(target_os = "macos", test, feature = "test-support"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "linux",
+    test,
+    feature = "test-support"
+))]
 impl Registration {
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
+    fn decode(bytes: &[u8], reference: ProviderRef) -> Result<Self> {
+        let registration: Self = serde_json::from_slice(bytes).map_err(|_| WorkerError::Denied)?;
+        registration.check(reference)?;
+        Ok(registration)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     fn new(
         profile: Uuid,
         harness: HarnessId,
@@ -74,13 +86,13 @@ impl Registration {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn service_name(profile: Uuid) -> String {
     format!("Wu.Workflow.Providers.{profile}")
 }
 
 /// Call only for a user-approved executable, compatible HTTPS endpoint and dedicated API key.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub async fn register(
     profile: Uuid,
     harness: HarnessId,
@@ -88,37 +100,23 @@ pub async fn register(
     base_url: String,
     api_key: String,
 ) -> Result<ProviderRef> {
-    tokio::task::spawn_blocking(move || {
-        let registration = Registration::new(profile, harness, executable, base_url, api_key)?;
-        let reference = registration.reference;
-        security_framework::passwords::set_generic_password(
-            &service_name(profile),
-            &reference.endpoint.to_string(),
-            &serde_json::to_vec(&registration)?,
-        )
-        .map_err(|_| WorkerError::Denied)?;
-        Ok(reference)
-    })
-    .await?
+    let registration = Registration::new(profile, harness, executable, base_url, api_key)?;
+    crate::registry::store(
+        service_name(profile),
+        registration.reference.endpoint,
+        serde_json::to_vec(&registration)?,
+    )
+    .await?;
+    Ok(registration.reference)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn resolve(reference: ProviderRef) -> Result<Registration> {
-    tokio::task::spawn_blocking(move || {
-        let bytes = security_framework::passwords::get_generic_password(
-            &service_name(reference.profile),
-            &reference.endpoint.to_string(),
-        )
-        .map_err(|_| WorkerError::Denied)?;
-        let registration: Registration =
-            serde_json::from_slice(&bytes).map_err(|_| WorkerError::Denied)?;
-        registration.check(reference)?;
-        Ok(registration)
-    })
-    .await?
+    let bytes = crate::registry::load(service_name(reference.profile), reference.endpoint).await?;
+    Registration::decode(&bytes, reference)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 async fn resolve(_: ProviderRef) -> Result<Registration> {
     Err(WorkerError::Denied.into())
 }
@@ -225,6 +223,18 @@ mod worker_scope {
         ] {
             assert!(approved.check(changed).is_err());
         }
+        let bytes = serde_json::to_vec(&approved)?;
+        Registration::decode(&bytes, reference)?;
+        assert!(
+            Registration::decode(
+                &bytes,
+                ProviderRef {
+                    profile: Uuid::new_v4(),
+                    ..reference
+                }
+            )
+            .is_err()
+        );
         approved.check(reference)
     }
 }

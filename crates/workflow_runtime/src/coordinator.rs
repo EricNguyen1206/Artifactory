@@ -103,6 +103,7 @@ pub(crate) enum Reply {
         artifact: ArtifactRef,
         encoded: String,
     },
+    PreviewStream(ArtifactRef),
     Supervision(Supervision),
     Status(Option<RunStatus>),
     Pending(Vec<workflow_core::Attempt>),

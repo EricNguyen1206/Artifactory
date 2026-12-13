@@ -473,6 +473,15 @@ async fn workflow_journeys_server_restart_replays_once_pending_approval_survives
 
 #[tokio::test]
 async fn workflow_journeys_resident_requires_enrollment_and_pins_endpoints() -> Result<()> {
+    resident_youtube(false).await
+}
+
+#[tokio::test]
+async fn workflow_journeys_resident_cancels_leased_renderer() -> Result<()> {
+    resident_youtube(true).await
+}
+
+async fn resident_youtube(cancel: bool) -> Result<()> {
     let mut server = Fixture::start().await?;
     let graph = &server.launch.revision;
     let scope = Scope {
@@ -480,7 +489,16 @@ async fn workflow_journeys_resident_requires_enrollment_and_pins_endpoints() -> 
         workspace: graph.workspace.context("workspace")?,
     };
     let root = tempfile::tempdir()?;
-    let providers = Providers::start(root.path(), "youtube", scope).await?;
+    let mut providers = Providers::start(root.path(), "youtube", scope).await?;
+    let renderer = providers.wrap_renderer(if cancel {
+        r#"echo $$ > "$0.pid"
+exec /bin/sleep 20"#
+    } else {
+        // An MP4 free box adds two MiB without making the encoder run longer.
+        r#""${0%/*}/ffmpeg" "$@"
+printf '\000\040\000\010free' >> preview.mp4
+dd if=/dev/zero bs=1048576 count=2 >> preview.mp4"#
+    })?;
     let mut launch = template("youtube", scope)?;
     providers.configure(&mut launch.revision)?;
     launch.owner = server.launch.owner.clone();
@@ -536,6 +554,51 @@ async fn workflow_journeys_resident_requires_enrollment_and_pins_endpoints() -> 
     tokio::time::timeout(Duration::from_secs(8), server.poll(false)).await??;
     let script = wait_for_review(&server.client, run).await?;
     decide(&server.client, run, Decision::Approve(script.intent)).await?;
+    if cancel {
+        let pid_path = renderer.with_extension("pid");
+        let process = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(pid) = fs::read_to_string(&pid_path)
+                    && let Ok(pid) = pid.trim().parse::<i32>()
+                {
+                    return Ok::<_, anyhow::Error>(
+                        rustix::process::Pid::from_raw(pid).context("pid")?,
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await??;
+        let render = launch
+            .revision
+            .nodes
+            .iter()
+            .find(|node| node.node_type == "render")
+            .context("render")?;
+        assert!(
+            server
+                .client
+                .activity(run)
+                .await?
+                .iter()
+                .any(|(_, node, leased)| *leased && *node == render.id)
+        );
+        server.client.cancel(run).await?;
+        assert_eq!(server.client.status(run).await?, Some(RunStatus::Canceled));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while rustix::process::test_kill_process(process).is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .context("leased renderer survived cancel")?;
+        assert_eq!(
+            rustix::process::test_kill_process(process),
+            Err(rustix::io::Errno::SRCH)
+        );
+        assert!(providers.media_calls()?.1.is_empty());
+        return Ok(());
+    }
     let review = wait_for_review(&server.client, run).await?;
     let video = review.preview.context("rendered video")?;
     server.restart().await?;
@@ -545,9 +608,20 @@ async fn workflow_journeys_resident_requires_enrollment_and_pins_endpoints() -> 
     assert_eq!(server.client.status(run).await?, Some(RunStatus::Rejected));
     let (media, bytes) = server.client.preview(scope, run, video).await?;
     assert_eq!(media, "video/mp4");
+    assert!(bytes.len() > 2 * 1024 * 1024);
     assert_eq!(
         review.intent.digest,
         <[u8; 32]>::from(Sha256::digest(bytes))
+    );
+    server.corrupt_artifact(video)?;
+    assert_eq!(
+        server
+            .client
+            .preview(scope, run, video)
+            .await
+            .expect_err("tampered video")
+            .downcast::<workflow_runtime::CoordinatorError>()?,
+        workflow_runtime::CoordinatorError::Invalid
     );
     let (prompts, uploads) = providers.media_calls()?;
     assert_eq!(prompts.len(), 1);

@@ -177,7 +177,15 @@ pub struct Registration {
 }
 
 impl Registration {
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
+    fn decode(bytes: &[u8], reference: &Reference) -> Result<Self> {
+        let registration: Self = serde_json::from_slice(bytes).map_err(|_| WorkerError::Denied)?;
+        ensure!(registration.reference == *reference, WorkerError::Denied);
+        registration.check()?;
+        Ok(registration)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     fn new(scope: Scope, target: Target) -> Result<Self> {
         let authenticated = target.bearer().is_some() || matches!(target, Target::S3 { .. });
         let reference = Reference {
@@ -279,44 +287,31 @@ impl Registration {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn service_name(scope: Scope) -> String {
     format!("Wu.Workflow.Adapters.{}.{}", scope.profile, scope.workspace)
 }
 
 /// Register only a trusted, fixed target approved for this workspace. CLI and Python run as the host user.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub async fn register(scope: Scope, target: Target) -> Result<Reference> {
-    tokio::task::spawn_blocking(move || {
-        let registration = Registration::new(scope, target)?;
-        security_framework::passwords::set_generic_password(
-            &service_name(scope),
-            &registration.reference.endpoint.to_string(),
-            &serde_json::to_vec(&registration)?,
-        )
-        .map_err(|_| WorkerError::Denied)?;
-        Ok(registration.reference)
-    })
-    .await?
+    let registration = Registration::new(scope, target)?;
+    crate::registry::store(
+        service_name(scope),
+        registration.reference.endpoint,
+        serde_json::to_vec(&registration)?,
+    )
+    .await?;
+    Ok(registration.reference)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) async fn resolve(reference: Reference) -> Result<Service> {
-    tokio::task::spawn_blocking(move || {
-        let bytes = security_framework::passwords::get_generic_password(
-            &service_name(reference.scope),
-            &reference.endpoint.to_string(),
-        )
-        .map_err(|_| WorkerError::Denied)?;
-        let registration: Registration =
-            serde_json::from_slice(&bytes).map_err(|_| WorkerError::Denied)?;
-        ensure!(registration.reference == reference, WorkerError::Denied);
-        Ok(Service::External(registration))
-    })
-    .await?
+    let bytes = crate::registry::load(service_name(reference.scope), reference.endpoint).await?;
+    Ok(Service::External(Registration::decode(&bytes, &reference)?))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) async fn resolve(_: Reference) -> Result<Service> {
     Err(WorkerError::Denied.into())
 }
@@ -1006,6 +1001,30 @@ mod adapter_contract {
         net::TcpListener,
     };
     use workflow_core::{Attempt, ExecutionPolicy};
+
+    #[test]
+    fn registered_adapter_must_match_workspace_and_endpoint() -> Result<()> {
+        let scope = Scope {
+            profile: Uuid::new_v4(),
+            workspace: Uuid::new_v4(),
+        };
+        let registered = Registration::new(
+            scope,
+            Target::Render {
+                executable: std::env::current_exe()?,
+            },
+        )?;
+        let bytes = serde_json::to_vec(&registered)?;
+        let reference = registered.reference;
+        Registration::decode(&bytes, &reference)?;
+        let mut changed = reference.clone();
+        changed.scope.workspace = Uuid::new_v4();
+        assert!(Registration::decode(&bytes, &changed).is_err());
+        let mut changed = reference;
+        changed.endpoint = Uuid::new_v4();
+        assert!(Registration::decode(&bytes, &changed).is_err());
+        Ok(())
+    }
 
     fn fixture(root: &Path, target: Target) -> Result<(Worker, Job)> {
         let scope = Scope {

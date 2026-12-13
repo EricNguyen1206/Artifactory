@@ -5,6 +5,7 @@ use crate::{
     providers::{ProviderRef, ProviderSource},
     worker::{Grant, Service, Trust, Worker, WorkerError, adapters, media},
 };
+use agent_harness::CancellationToken;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rustls::{
@@ -24,7 +25,7 @@ use std::{
 use tokio::{
     io::AsyncReadExt,
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{Mutex, Semaphore},
     time::{sleep, timeout},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, client::TlsStream};
@@ -406,16 +407,36 @@ impl Coordinator {
                 scope == peer.endpoint.destination.scope,
                 CoordinatorError::Denied
             );
-            let Reply::Preview { artifact, encoded } =
-                peer.call(Request::Preview { run, id }).await?
-            else {
-                return Err(CoordinatorError::Incompatible.into());
-            };
-            let bytes = STANDARD.decode(encoded)?;
+            let (artifact, bytes) = timeout(Duration::from_secs(35), async {
+                let mut stream = peer.connect().await?;
+                send(
+                    &mut stream,
+                    &serde_json::to_vec(&Message::Control(Request::Preview { run, id }))?,
+                )
+                .await?;
+                match receive::<Response>(&mut stream).await?? {
+                    Reply::Preview { artifact, encoded } if artifact.size <= LIMIT => {
+                        Ok((artifact, STANDARD.decode(encoded)?))
+                    }
+                    Reply::PreviewStream(artifact) => {
+                        ensure!(
+                            artifact.scope == scope
+                                && artifact.id == id
+                                && artifact.media_type == "video/mp4"
+                                && artifact.size <= media::MEDIA_LIMIT,
+                            CoordinatorError::Invalid
+                        );
+                        let mut bytes = vec![0; usize::try_from(artifact.size)?];
+                        stream.read_exact(&mut bytes).await?;
+                        Ok((artifact, bytes))
+                    }
+                    _ => Err(anyhow::Error::from(CoordinatorError::Incompatible)),
+                }
+            })
+            .await??;
             ensure!(
                 artifact.scope == scope
                     && artifact.id == id
-                    && artifact.size <= LIMIT
                     && artifact.size == bytes.len() as u64
                     && artifact.hash == <[u8; 32]>::from(Sha256::digest(&bytes)),
                 CoordinatorError::Invalid
@@ -533,6 +554,7 @@ struct Output {
 struct Server {
     policy: Policy,
     provider: ProviderSource,
+    active: Mutex<BTreeMap<Uuid, CancellationToken>>,
     root: PathBuf,
     store: Store,
     editor: CertificateDer<'static>,
@@ -620,6 +642,7 @@ impl Server {
         Ok(Self {
             policy,
             provider: ProviderSource::System,
+            active: Mutex::default(),
             root: root.to_owned(),
             store,
             editor,
@@ -749,10 +772,19 @@ impl Server {
             );
             let artifacts = Artifacts::open(&self.root.join("artifacts"), destination.scope)?;
             let artifact = artifacts.lookup(id).await?;
+            if artifact.media_type == "video/mp4" && artifact.size > LIMIT {
+                ensure!(artifact.size <= media::MEDIA_LIMIT, WorkerError::Quota);
+                return Ok(Reply::PreviewStream(artifact));
+            }
             let encoded = STANDARD.encode(artifacts.read(&artifact, LIMIT).await?);
             return Ok(Reply::Preview { artifact, encoded });
         }
-        handle(&self.store, destination.scope.profile, request).await
+        let cancel = matches!(request, Request::Cancel { .. });
+        let reply = handle(&self.store, destination.scope.profile, request).await?;
+        if cancel && let Some(token) = self.active.lock().await.get(&run) {
+            token.cancel();
+        }
+        Ok(reply)
     }
 
     async fn reserve(&self, offer: &WorkerOffer) -> Result<Option<Lease>> {
@@ -991,7 +1023,19 @@ impl Server {
                     .unwrap_or(CoordinatorError::Unavailable)
             }
         });
-        send(&mut stream, &serde_json::to_vec(&response)?).await
+        send(&mut stream, &serde_json::to_vec(&response)?).await?;
+        if let Ok(Reply::PreviewStream(artifact)) = response {
+            let artifacts =
+                Artifacts::open(&self.root.join("artifacts"), self.policy.destination.scope)?;
+            let file = artifacts.file(&artifact.id.to_string(), rustix::fs::OFlags::RDONLY)?;
+            ensure!(
+                file.metadata().await?.len() == artifact.size,
+                CoordinatorError::Invalid
+            );
+            let sent = tokio::io::copy(&mut file.take(artifact.size), &mut stream).await?;
+            ensure!(sent == artifact.size, CoordinatorError::Invalid);
+        }
+        Ok(())
     }
 
     async fn resident_worker(
@@ -1022,6 +1066,7 @@ impl Server {
         resident: &Resident,
         run: Uuid,
         attempt: Attempt,
+        cancel: CancellationToken,
     ) -> Result<()> {
         let id = attempt.id;
         let node = resident
@@ -1037,7 +1082,7 @@ impl Server {
                     &self.store,
                     &workflow_core::Command::Dispatch(attempt),
                     Duration::from_secs(300),
-                    agent_harness::CancellationToken::new(),
+                    cancel,
                 )
                 .await
         }
@@ -1083,20 +1128,21 @@ impl Server {
                 if digest != expected || self.store.graph(run).await? != resident.revision {
                     continue;
                 }
+                let cancel = CancellationToken::new();
+                self.active.lock().await.insert(run, cancel.clone());
                 stream::iter(self.store.pending(run).await?)
-                    .for_each_concurrent(
-                        usize::from(self.policy.concurrency),
-                        |attempt| async move {
-                            if self
-                                .dispatch_resident(resident, run, attempt)
-                                .await
-                                .is_err()
-                            {
-                                eprintln!("Workflow server dispatch failed");
-                            }
-                        },
-                    )
+                    .for_each_concurrent(usize::from(self.policy.concurrency), |attempt| async {
+                        let token = cancel.child_token();
+                        if self
+                            .dispatch_resident(resident, run, attempt, token)
+                            .await
+                            .is_err()
+                        {
+                            eprintln!("Workflow server dispatch failed");
+                        }
+                    })
                     .await;
+                self.active.lock().await.remove(&run);
             }
             sleep(Duration::from_millis(100)).await;
         }
@@ -1752,6 +1798,24 @@ pub mod coordinator_ownership {
             let listener = TcpListener::bind(&server.policy.address).await?;
             self.server = tokio::spawn(server.listen(listener));
             self.client = Coordinator::remote(self._temporary.path(), &self.launch)?;
+            Ok(())
+        }
+
+        #[cfg(feature = "test-support")]
+        pub fn corrupt_artifact(&self, id: Uuid) -> Result<()> {
+            use std::os::unix::fs::FileExt;
+            let scope = Destination::from_launch(&self.launch)?.scope;
+            let path = self
+                ._temporary
+                .path()
+                .join("server/artifacts")
+                .join(scope.profile.to_string())
+                .join(scope.workspace.to_string())
+                .join(id.to_string());
+            let file = fs::File::options().read(true).write(true).open(path)?;
+            let mut byte = [0];
+            file.read_exact_at(&mut byte, 0)?;
+            file.write_all_at(&[!byte[0]], 0)?;
             Ok(())
         }
 

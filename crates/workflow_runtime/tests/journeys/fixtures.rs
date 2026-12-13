@@ -132,6 +132,20 @@ echo '{"type":"result","subtype":"success","result":"A lighthouse near the sea",
         )
     }
 
+    pub fn wrap_renderer(&mut self, script: &str) -> Result<PathBuf> {
+        let renderer = self.root.join("renderer");
+        fs::write(&renderer, format!("#!/bin/sh\nset -e\n{script}\n"))?;
+        fs::set_permissions(&renderer, fs::Permissions::from_mode(0o700))?;
+        std::os::unix::fs::symlink(media::tool("ffmpeg")?, self.root.join("ffmpeg"))?;
+        let record = self
+            .records
+            .iter_mut()
+            .find(|record| record["reference"]["type"] == "render")
+            .context("render")?;
+        record["target"]["Render"]["executable"] = json!(renderer);
+        Ok(renderer)
+    }
+
     pub fn project(&self) -> PathBuf {
         self.root.join("project")
     }

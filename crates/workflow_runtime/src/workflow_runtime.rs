@@ -14,6 +14,8 @@ pub mod artifacts;
 pub mod harness;
 #[cfg(unix)]
 pub mod providers;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod registry;
 #[cfg(unix)]
 pub mod remote;
 #[cfg(unix)]
