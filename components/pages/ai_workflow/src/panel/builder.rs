@@ -242,6 +242,18 @@ impl Drop for RunControls {
 #[cfg(unix)]
 impl WorkflowPanel {
     fn launch_builder(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        self.launch_builder_with(client::connect_local, window, cx)
+    }
+
+    fn launch_builder_with<F>(
+        &mut self,
+        connect: impl FnOnce(Uuid) -> F + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = Result<client::Coordinator>> + Send + 'static,
+    {
         if self.builder.run.active.is_some() {
             anyhow::bail!("Stop the active run before launching another")
         }
@@ -318,8 +330,7 @@ impl WorkflowPanel {
                 if token.is_cancelled() {
                     return Ok(None);
                 }
-                let client =
-                    gpui_tokio::Tokio::spawn_result(cx, client::connect_local(profile)).await?;
+                let client = gpui_tokio::Tokio::spawn_result(cx, connect(profile)).await?;
                 uncertain = true;
                 let report = gpui_tokio::Tokio::spawn_result(cx, async move {
                     approved.execute(client, token).await
@@ -915,6 +926,42 @@ impl BuilderState {
             }
             _ => anyhow::bail!("Choose a wire operation"),
         };
+        let data = edge.kind == EdgeKind::Data;
+        if data != (find_port(graph, &edge.from)?.kind != PortType::Flow) {
+            let from = graph
+                .nodes
+                .iter()
+                .find(|node| node.id == edge.from.node)
+                .context("Missing source")?;
+            let to = graph
+                .nodes
+                .iter()
+                .find(|node| node.id == edge.to.node)
+                .context("Missing destination")?;
+            let mut pairs = from
+                .ports
+                .iter()
+                .filter(|port| {
+                    port.direction == PortDirection::Output && (port.kind != PortType::Flow) == data
+                })
+                .flat_map(|output| {
+                    to.ports
+                        .iter()
+                        .filter(move |input| {
+                            input.direction == PortDirection::Input && input.kind == output.kind
+                        })
+                        .map(move |input| (output, input))
+                });
+            let (output, input) = pairs
+                .next()
+                .context("No compatible ports for that wire type")?;
+            ensure!(
+                pairs.next().is_none(),
+                "Several port pairs match. Connect the specific ports instead"
+            );
+            edge.from.port = output.name.clone();
+            edge.to.port = input.name.clone();
+        }
         edge.branch = branch(&edge.from, &edge.kind);
         Ok(edge)
     }
@@ -1037,6 +1084,55 @@ impl BuilderCanvas {
             }
         }
         Ok(())
+    }
+    fn handles_key(&self, event: &KeyDownEvent, cx: &App) -> bool {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let plain = modifiers == gpui::Modifiers::none();
+        if plain && key == "escape" {
+            return true;
+        }
+        let Some(panel) = self.panel.upgrade() else {
+            return false;
+        };
+        let state = &panel.read(cx).builder;
+        if state.refresh_failed || !state.enabled {
+            return plain && key == "s";
+        }
+        if self.palette.is_some() {
+            return plain && matches!(key, "up" | "down" | "enter");
+        }
+        if modifiers == gpui::Modifiers::command() || modifiers == gpui::Modifiers::control() {
+            return matches!(key, "s" | "z" | "enter");
+        }
+        if modifiers == gpui::Modifiers::shift() {
+            return matches!(key, "up" | "down" | "left" | "right" | "tab" | "+");
+        }
+        plain
+            && matches!(
+                key,
+                "a" | "w"
+                    | "delete"
+                    | "backspace"
+                    | "="
+                    | "+"
+                    | "-"
+                    | "f"
+                    | "d"
+                    | "b"
+                    | "r"
+                    | "y"
+                    | "s"
+                    | "tab"
+                    | "left"
+                    | "right"
+                    | "up"
+                    | "down"
+                    | "e"
+                    | "p"
+                    | "enter"
+                    | "c"
+            )
     }
     fn key(
         &mut self,
@@ -1277,6 +1373,7 @@ impl BuilderCanvas {
             .h(px(height(node) * zoom))
             .items_center()
             .justify_center()
+            .debug_selector(|| format!("node-{}", node.node_type))
             .id(SharedString::from(format!("node-{id}")))
             .cursor_pointer()
             .on_mouse_down(
@@ -1445,6 +1542,7 @@ impl BuilderCanvas {
         &self,
         state: &BuilderState,
         graph: &GraphV2,
+        origin: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
         cx: &Context<WorkflowView>,
     ) -> AnyElement {
         let mut preview;
@@ -1564,8 +1662,6 @@ impl BuilderCanvas {
         {
             wires.push((start, start + *delta, colors.text_accent, false));
         }
-        let origin = std::rc::Rc::new(std::cell::Cell::new(Point::default()));
-        let layout_origin = origin.clone();
         div()
             .id("builder-board")
             .relative()
@@ -1575,7 +1671,7 @@ impl BuilderCanvas {
             .min_w_0()
             .child(
                 canvas(
-                    move |bounds, _, _| layout_origin.set(bounds.origin),
+                    |_, _, _| (),
                     move |bounds, _, window, _| {
                         for (start, end, color, bidi) in wires {
                             paint_wire(
@@ -1714,8 +1810,12 @@ impl WorkflowView {
                     .and_then(|canvas| canvas.settings.as_ref())
                 {
                     let key = event.keystroke.key.as_str();
-                    let control = event.keystroke.modifiers.control;
-                    if key == "tab" {
+                    let modifiers = event.keystroke.modifiers;
+                    let control = modifiers == gpui::Modifiers::control();
+                    if key == "tab"
+                        && (modifiers == gpui::Modifiers::none()
+                            || modifiers == gpui::Modifiers::shift())
+                    {
                         let mut fields = vec![&settings.worker];
                         if settings.node.configuration["type"] == "harness_step"
                             || settings.node.node_type == "context_file"
@@ -1761,7 +1861,12 @@ impl WorkflowView {
                         return;
                     }
                 }
-                if view.focus_handle.is_focused(window) || event.keystroke.key == "escape" {
+                if (view.focus_handle.is_focused(window) || event.keystroke.key == "escape")
+                    && view
+                        .builder
+                        .as_ref()
+                        .is_some_and(|canvas| canvas.handles_key(event, cx))
+                {
                     cx.stop_propagation();
                     view.interact(window, cx, |canvas, window, cx| {
                         canvas.key(event, window, cx)
@@ -1845,7 +1950,17 @@ impl WorkflowView {
                 )
                 .into_any_element();
         }
-        let mut main = h_flex().flex_1().min_h_0().w_full();
+        // The palette closes on drop. Measure from the origin the board will have after it closes.
+        let origin = std::rc::Rc::new(std::cell::Cell::new(Point::default()));
+        let layout_origin = origin.clone();
+        let mut main = h_flex().relative().flex_1().min_h_0().w_full().child(
+            gpui::canvas(
+                move |bounds, _, _| layout_origin.set(bounds.origin),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
         if let Some(index) = canvas.palette {
             let mut palette = v_flex()
                 .id("node-palette")
@@ -1878,7 +1993,7 @@ impl WorkflowView {
             }
             main = main.child(palette);
         }
-        main = main.child(canvas.board(state, graph, cx));
+        main = main.child(canvas.board(state, graph, origin, cx));
         if let Some(settings) = &canvas.settings {
             let mut drawer = v_flex()
                 .id("worker-settings")
@@ -1975,6 +2090,54 @@ mod builder_canvas {
         edge.from.port = "output".into();
         assert!(state.edit(GraphEdit::Connect(edge)).is_err());
         assert_eq!(state.document, original);
+        Ok(())
+    }
+
+    #[test]
+    fn wire_conversion_uses_the_only_matching_pair_or_preserves_the_edge() -> Result<()> {
+        for ambiguous in [false, true] {
+            let root = tempfile::tempdir()?;
+            let mut state = fixture(root.path())?;
+            let library = state.library.as_mut().context("library")?;
+            let mut template = Template {
+                name: "Receiver".into(),
+                ..Default::default()
+            };
+            for name in if ambiguous {
+                vec!["body", "title"]
+            } else {
+                vec!["body"]
+            } {
+                template.ports.push(workflow_core::Port {
+                    name: name.into(),
+                    direction: PortDirection::Input,
+                    kind: PortType::Text,
+                    required: false,
+                });
+            }
+            let id = library.save(None, template)?;
+            let receiver = library.instantiate(id, 1)?;
+            let graph = state.document.as_mut().context("graph")?;
+            let wire = graph.edges.first_mut().context("wire")?;
+            wire.to.node = receiver.id.clone();
+            let original = wire.clone();
+            *graph.nodes.last_mut().context("receiver")? = receiver;
+            let converted = state.rewire(&original.id, ActionKind::Data);
+            if ambiguous {
+                assert!(converted.is_err());
+                assert_eq!(state.graph()?.edges.first(), Some(&original));
+                continue;
+            }
+            state.edit(GraphEdit::Connect(converted?))?;
+            let data = state.graph()?.edges.first().context("data")?;
+            assert_eq!(data.from.port, "output");
+            assert_eq!(data.to.port, "body");
+            assert_eq!(data.kind, EdgeKind::Data);
+            state.edit(GraphEdit::Connect(
+                state.rewire(&original.id, ActionKind::Flow)?,
+            ))?;
+            assert_eq!(state.graph()?.edges.first(), Some(&original));
+        }
         Ok(())
     }
 
@@ -2088,6 +2251,27 @@ mod builder_canvas {
         let (view, cx) =
             cx.add_window_view(|window, cx| WorkflowView::new_builder(&panel, window, cx));
         view.update_in(cx, |view, window, cx| view.focus_handle.focus(window, cx));
+        let keys = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _watch = cx.update(|_, cx| {
+            cx.observe_keystrokes({
+                let keys = keys.clone();
+                move |event, _, _| keys.borrow_mut().push(event.keystroke.key.clone())
+            })
+        });
+        cx.simulate_keystrokes("cmd-k cmd-shift-s ctrl-tab");
+        assert_eq!(keys.borrow().as_slice(), ["k", "s", "tab"]);
+        let toggled = std::rc::Rc::new(std::cell::Cell::new(false));
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "cmd-b",
+                workspace::ToggleLeftDock,
+                None,
+            )]);
+            let toggled = toggled.clone();
+            cx.on_action(move |_: &workspace::ToggleLeftDock, _| toggled.set(true));
+        });
+        cx.simulate_keystrokes("cmd-b");
+        assert!(toggled.get());
         let first = point(px(140.), px(200.));
         let end = point(px(172.), px(212.));
         cx.simulate_mouse_down(first, MouseButton::Left, Default::default());
@@ -2194,6 +2378,11 @@ mod builder_canvas {
         cx.simulate_mouse_down(choice, MouseButton::Left, Default::default());
         cx.simulate_mouse_move(target, MouseButton::Left, Default::default());
         cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+        let center = cx
+            .debug_bounds("node-context_file")
+            .expect("dropped node")
+            .center();
+        assert_eq!(center, target);
         assert_eq!(
             panel.read_with(cx, |panel, _| panel
                 .builder
@@ -2245,25 +2434,46 @@ mod builder_canvas {
         );
     }
     #[cfg(unix)]
-    #[tokio::test]
-    async fn fake_agent_grant_yields_reviewable_diff() -> Result<()> {
-        run_fake_agent(false).await
+    #[gpui::test]
+    async fn fake_agent_grant_yields_reviewable_diff(cx: &mut gpui::TestAppContext) {
+        run_fake_agent(false, cx).await.expect("agent journey");
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[gpui::test]
     #[ignore = "requires Docker and the pinned Bun image"]
-    async fn reopened_agent_to_bun_preserves_read_only_fallback() -> Result<()> {
-        run_fake_agent(true).await
+    async fn reopened_agent_to_bun_preserves_read_only_fallback(cx: &mut gpui::TestAppContext) {
+        run_fake_agent(true, cx)
+            .await
+            .expect("agent and Bun journey");
     }
 
     #[cfg(unix)]
-    async fn run_fake_agent(chain_bun: bool) -> Result<()> {
-        use std::{fs, os::unix::fs::PermissionsExt, process::Command, sync::Arc, time::Duration};
-        use workflow_runtime::{
-            Store,
-            worker::{Service, Worker},
-        };
+    async fn run_fake_agent(chain_bun: bool, cx: &mut gpui::TestAppContext) -> Result<()> {
+        use gpui_tokio::Tokio;
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+        cx.executor().allow_parking();
+        let files = ::fs::FakeFs::new(cx.executor());
+        let store = cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            extension::init(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            gpui_tokio::init(cx);
+            extension_host::init(
+                extension::ExtensionHostProxy::global(cx),
+                files.clone(),
+                ::client::Client::new(http_client::FakeHttpClient::with_200_response()),
+                node_runtime::NodeRuntime::unavailable(),
+                cx,
+            );
+            ExtensionStore::global(cx)
+        });
+        files.insert_tree("/builder",serde_json::json!({
+            "extension.toml":include_str!("../../../../../extensions/workflow-builder/extension.toml"),
+            "workflow.json":include_str!("../../../../../extensions/workflow-builder/workflow.json")
+        })).await;
         let root = tempfile::tempdir()?;
         let project = root.path().join("project");
         fs::create_dir(&project)?;
@@ -2301,112 +2511,178 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
 "#,
         )?;
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
-        let mut state = fixture(root.path())?;
-        let graph = state.document.as_mut().context("draft")?;
-        if !chain_bun {
-            graph.nodes.truncate(1);
-            graph.edges.clear();
-        }
-        graph.nodes.first_mut().context("agent")?.configuration["harness"] = "claude-code".into();
-        crate::graph::save_builder(root.path(), None, graph)?;
-        let Some(Document::V2(reopened)) = load_workflows(root.path())?.pop() else {
-            anyhow::bail!("Missing workflow")
-        };
-        state.document = None;
-        state.open(reopened, true)?;
-        let launch = state.launch()?;
+        let library = TemplateStore::bind(root.path(), &project, Profile::Personal)?;
         let provider = ProviderRef {
-            profile: launch.revision.profile,
+            profile: library.profile,
             harness: agent_harness::HarnessId::ClaudeCode,
             credential: Uuid::new_v4(),
             endpoint: Uuid::new_v4(),
         };
-        assert!(
-            ApprovedRun::new(
-                launch.clone(),
-                project.clone(),
-                Some(ProviderRef {
-                    profile: Uuid::new_v4(),
-                    ..provider
+        let open_panel = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                cx.new(|cx| {
+                    WorkflowPanel::with_root(
+                        WeakEntity::new_invalid(),
+                        project.clone(),
+                        Some(project.clone()),
+                        root.path().to_owned(),
+                        cx,
+                    )
                 })
-            )
-            .is_err()
-        );
-        let approved = ApprovedRun::new(launch.clone(), project.clone(), Some(provider))?;
+            })
+        };
+        let panel = open_panel(cx);
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, _| panel.builder.enabled));
+        store
+            .update(cx, |store, cx| {
+                store.install_workflow("/builder".into(), cx)
+            })
+            .await?;
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| -> Result<()> {
+            ensure!(panel.builder.enabled, "Install not observed");
+            let mut presets = vec!["agent".to_owned()];
+            if chain_bun {
+                presets.push("bun".into());
+            }
+            panel.builder.start("Installed workflow", &presets)?;
+            panel
+                .builder
+                .document
+                .as_mut()
+                .context("draft")?
+                .nodes
+                .first_mut()
+                .context("actor")?
+                .configuration["harness"] = "claude-code".into();
+            panel.save_draft(cx)
+        })?;
+        cx.run_until_parked();
+        let saved = panel
+            .read_with(cx, |panel, _| panel.builder.saved.clone())
+            .context("save failed")?;
+        drop(panel);
+        let panel = open_panel(cx);
+        cx.run_until_parked();
+        let open = |panel: &mut WorkflowPanel| -> Result<()> {
+            let Some(Document::V2(graph)) = panel.workflows.first() else {
+                anyhow::bail!("Missing workflow")
+            };
+            ensure!(graph == &saved, "Saved graph changed");
+            panel.builder.open(graph.clone(), true)
+        };
+        panel.update(cx, |panel, _| -> Result<()> {
+            open(panel)?;
+            panel.builder.provider = Some(provider);
+            let launch = panel.builder.launch()?;
+            assert!(
+                ApprovedRun::new(
+                    launch,
+                    project.clone(),
+                    Some(ProviderRef {
+                        profile: Uuid::new_v4(),
+                        ..provider
+                    })
+                )
+                .is_err()
+            );
+            Ok(())
+        })?;
         let path = root.path().join("daemon");
         let client = client::Coordinator::new(&path, provider.profile)?;
-        let server = tokio::spawn({
-            let path = path.clone();
-            async move { workflow_runtime::coordinator::serve(&path).await }
+        let server = cx.update(|cx| {
+            Tokio::handle(cx).spawn(async move {
+                workflow_runtime::coordinator::serve_with_test_provider(&path, provider, script)
+                    .await
+            })
         });
-        let run = client.submit(launch).await?;
-        let store = Store::open(&path.join("runs.sqlite")).await?;
-        let attempt = client.pending(run).await?.pop().context("agent")?;
-        let grant = approved.grant(run, client.local_worker_id(), &attempt.node)?;
-        let adapter = agent_harness::ClaudeHarness::new()
-            .with_executable(script)
-            .with_scoped_provider(
-                root.path().to_owned(),
-                "https://example.invalid".into(),
-                "dummy".into(),
+        let window = cx.add_empty_window();
+        let (launch, scope, task) = window.update(|window, cx| {
+            panel.update(cx, |panel, cx| -> Result<_> {
+                let connection = client.clone();
+                panel.launch_builder_with(move |_| async move { Ok(connection) }, window, cx)?;
+                let controls = &mut panel.builder.run;
+                let (run, _) = controls.active.as_ref().context("No access request")?;
+                Ok((
+                    run.launch.clone(),
+                    run.scope,
+                    controls.task.take().context("No run task")?,
+                ))
+            })
+        })?;
+        window.run_until_parked();
+        let (_, detail) = window.pending_prompt().context("No grant prompt")?;
+        assert!(detail.contains(&provider.endpoint.to_string()));
+        window.simulate_prompt_answer("Grant and run");
+        task.await;
+        let launch_key = launch.key;
+        let diff = panel.read_with(window, |panel, _| -> Result<_> {
+            let controls = &panel.builder.run;
+            ensure!(
+                controls.active.is_none() && controls.message.contains("Succeeded"),
+                "Run failed: {}",
+                controls.message
             );
-        let worker = Worker::trusted(
-            grant,
-            path.join("artifacts"),
-            Service::Harness {
-                adapter: Arc::new(adapter),
-                profile: provider.profile,
-                endpoint: provider.endpoint,
-                credential: provider.credential,
-            },
-        )?;
-        worker
-            .dispatch(
-                &store,
-                &workflow_core::Command::Dispatch(attempt),
-                Duration::from_secs(15),
-                CancellationToken::new(),
-            )
+            controls.diffs.first().copied().context("No diff artifact")
+        })?;
+        window
+            .update(|_, cx| {
+                Tokio::spawn_result(cx, async move {
+                    let run = client.submit(launch).await?;
+                    let artifacts = client.artifacts(scope)?;
+                    let artifact = artifacts.lookup(diff).await?;
+                    let patch = String::from_utf8(artifacts.read(&artifact, 65536).await?)?;
+                    assert!(patch.contains("+candidate"));
+                    let events = client.events(run, 0).await?;
+                    assert_eq!(
+                        events
+                            .iter()
+                            .filter(|event| matches!(
+                                event,
+                                workflow_core::RunEvent::Succeeded { .. }
+                            ))
+                            .count(),
+                        if chain_bun { 2 } else { 1 }
+                    );
+                    if chain_bun {
+                        let Some(workflow_core::RunEvent::Succeeded { outputs, .. }) =
+                            events.last()
+                        else {
+                            anyhow::bail!("Missing Bun output")
+                        };
+                        let output = artifacts
+                            .lookup(outputs.first().context("normalized")?.id)
+                            .await?;
+                        assert_eq!(artifacts.read(&output, 4096).await?, b"finished");
+                    }
+                    Ok(())
+                })
+            })
             .await?;
-        let report = approved
-            .execute(client.clone(), CancellationToken::new())
-            .await?;
-        assert_eq!(report.run, run);
-        assert_eq!(report.status, workflow_core::RunStatus::Succeeded);
-        let artifacts = client.artifacts(approved.scope)?;
-        let artifact = artifacts
-            .lookup(*report.diffs.first().context("diff")?)
-            .await?;
-        let patch = String::from_utf8(artifacts.read(&artifact, 65536).await?)?;
-        assert!(patch.contains("+candidate"));
         assert!(!project.join("change.txt").exists());
-        if chain_bun {
-            let events = client.events(run, 0).await?;
-            assert_eq!(
-                events
-                    .iter()
-                    .filter(|event| matches!(event, workflow_core::RunEvent::Succeeded { .. }))
-                    .count(),
-                2
-            );
-            let Some(workflow_core::RunEvent::Succeeded { outputs, .. }) = events.last() else {
-                anyhow::bail!("Missing Bun output")
-            };
-            let output = artifacts
-                .lookup(outputs.first().context("normalized")?.id)
-                .await?;
-            assert_eq!(artifacts.read(&output, 4096).await?, b"finished");
-        }
-        state.set_enabled(false);
-        state.package = None;
-        let Some(Document::V2(reopened)) = load_workflows(root.path())?.pop() else {
-            anyhow::bail!("Missing workflow")
-        };
-        assert_eq!(state.graph()?, &reopened);
-        state.open(reopened, true)?;
-        assert!(state.launch().is_err());
         server.abort();
-        Ok(())
+        store
+            .update(cx, |store, cx| store.set_workflow_enabled(false, cx))
+            .await?;
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, _| panel.builder.enabled));
+        assert!(
+            store
+                .update(cx, |store, cx| store.pin_workflow(launch_key, cx))
+                .await
+                .is_err()
+        );
+        drop(panel);
+        let fallback = open_panel(cx);
+        cx.run_until_parked();
+        fallback.update(cx, |panel, _| -> Result<()> {
+            open(panel)?;
+            assert!(!panel.builder.enabled && panel.builder.package.is_none());
+            assert!(panel.builder.launch().is_err());
+            assert!(panel.builder.edit(panel.builder.nudge(16., 0.)?).is_err());
+            Ok(())
+        })
     }
     #[cfg(unix)]
     #[tokio::test]

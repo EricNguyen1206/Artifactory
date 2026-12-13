@@ -24,8 +24,9 @@ struct Registration {
     api_key: String,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test, feature = "test-support"))]
 impl Registration {
+    #[cfg(any(target_os = "macos", test))]
     fn new(
         profile: Uuid,
         harness: HarnessId,
@@ -122,7 +123,19 @@ async fn resolve(_: ProviderRef) -> Result<Registration> {
     Err(WorkerError::Denied.into())
 }
 
-pub(crate) async fn service(grant: &Grant, harness: HarnessId, home: &Path) -> Result<Service> {
+#[derive(Clone)]
+pub(crate) enum ProviderSource {
+    System,
+    #[cfg(feature = "test-support")]
+    Disposable(ProviderRef, PathBuf),
+}
+
+pub(crate) async fn service(
+    source: &ProviderSource,
+    grant: &Grant,
+    harness: HarnessId,
+    home: &Path,
+) -> Result<Service> {
     let reference = ProviderRef {
         profile: grant.scope.profile,
         harness,
@@ -130,7 +143,20 @@ pub(crate) async fn service(grant: &Grant, harness: HarnessId, home: &Path) -> R
         credential: grant.credential.ok_or(WorkerError::Denied)?,
     };
     ensure!(harness == HarnessId::ClaudeCode, WorkerError::Denied);
-    let registration = resolve(reference).await?;
+    let registration = match source {
+        ProviderSource::System => resolve(reference).await?,
+        #[cfg(feature = "test-support")]
+        ProviderSource::Disposable(approved, executable) => {
+            let registration = Registration {
+                reference: *approved,
+                executable: executable.clone(),
+                base_url: "https://example.invalid".into(),
+                api_key: "dummy".into(),
+            };
+            registration.check(reference)?;
+            registration
+        }
+    };
     let adapter = ClaudeHarness::new()
         .with_executable(registration.executable)
         .with_scoped_provider(home.to_owned(), registration.base_url, registration.api_key);

@@ -1,4 +1,4 @@
-use crate::{Store, StoreError};
+use crate::{Store, StoreError, providers::ProviderSource};
 use crate::{
     artifacts::{ArtifactRef, Artifacts, Scope},
     worker::{Grant, Service, Worker, WorkerError},
@@ -621,6 +621,7 @@ async fn dispatch(
     store: &Store,
     profile: Uuid,
     request: Dispatch,
+    provider: &ProviderSource,
 ) -> Result<()> {
     let Dispatch {
         grant,
@@ -659,7 +660,7 @@ async fn dispatch(
             };
             provider_home = tempfile::tempdir()?;
             (
-                crate::providers::service(&grant, harness, provider_home.path()).await?,
+                crate::providers::service(provider, &grant, harness, provider_home.path()).await?,
                 None,
             )
         }
@@ -715,18 +716,31 @@ async fn handshake(stream: &mut UnixStream, token: Uuid) -> Result<Option<(Uuid,
     Ok(Some((profile, request)))
 }
 
-async fn serve_one(mut stream: UnixStream, token: Uuid, store: &Store, root: &Path) -> Result<()> {
+async fn serve_one(
+    mut stream: UnixStream,
+    token: Uuid,
+    store: &Store,
+    root: &Path,
+    provider: &ProviderSource,
+) -> Result<()> {
     let Some((profile, request)) = timeout(DEADLINE, handshake(&mut stream, token)).await?? else {
         return Ok(());
     };
     if let Request::Dispatch(dispatch_request) = request {
-        let result = dispatch(&mut stream, root, store, profile, *dispatch_request)
-            .await
-            .map_err(|error| {
-                error
-                    .downcast::<WorkerError>()
-                    .unwrap_or(WorkerError::Uncertain)
-            });
+        let result = dispatch(
+            &mut stream,
+            root,
+            store,
+            profile,
+            *dispatch_request,
+            provider,
+        )
+        .await
+        .map_err(|error| {
+            error
+                .downcast::<WorkerError>()
+                .unwrap_or(WorkerError::Uncertain)
+        });
         let bytes = serde_json::to_vec(&DispatchReply::Finished(result))?;
         return timeout(DEADLINE, send(&mut stream, &bytes)).await?;
     }
@@ -747,6 +761,19 @@ async fn serve_one(mut stream: UnixStream, token: Uuid, store: &Store, root: &Pa
 }
 
 pub async fn serve(root: &Path) -> Result<()> {
+    serve_with(root, ProviderSource::System).await
+}
+
+#[cfg(feature = "test-support")]
+pub async fn serve_with_test_provider(
+    root: &Path,
+    reference: crate::providers::ProviderRef,
+    executable: PathBuf,
+) -> Result<()> {
+    serve_with(root, ProviderSource::Disposable(reference, executable)).await
+}
+
+async fn serve_with(root: &Path, provider: ProviderSource) -> Result<()> {
     private_directory(root)?;
     let root = root.canonicalize()?;
     let lock = File::options()
@@ -782,8 +809,9 @@ pub async fn serve(root: &Path) -> Result<()> {
                 let (stream, _) = connection?;
                 let store = store.clone();
                 let root=root.clone();
+                let provider=provider.clone();
                 tokio::spawn(async move {
-                    if serve_one(stream,token,&store,&root).await.is_err(){eprintln!("Workflow IPC request failed")}
+                    if serve_one(stream,token,&store,&root,&provider).await.is_err(){eprintln!("Workflow IPC request failed")}
                 });
             }
         }

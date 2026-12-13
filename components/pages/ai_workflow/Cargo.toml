@@ -39,3 +39,11 @@ tokio = { workspace = true, features = ["rt", "macros"] }
 settings = { workspace = true, features = ["test-support"] }
 theme.workspace = true
 theme_settings.workspace = true
+client.workspace = true
+extension.workspace = true
+fs = { workspace = true, features = ["test-support"] }
+http_client = { workspace = true, features = ["test-support"] }
+node_runtime.workspace = true
+release_channel.workspace = true
+semver.workspace = true
+workflow_runtime = { workspace = true, features = ["test-support"] }
