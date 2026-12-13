@@ -260,6 +260,46 @@ impl BuilderState {
                 });
             }
         }
+        if presets
+            == [
+                "frontend",
+                "backend",
+                "floci-docker",
+                "dev-tests",
+                "aws-deploy",
+            ]
+            && let [frontend, backend, floci, tests, deploy] = graph.nodes.as_mut_slice()
+        {
+            backend.x = frontend.x;
+            backend.y = 210.;
+            floci.x = frontend.x;
+            floci.y = 420.;
+            tests.x = frontend.x + 260.;
+            tests.y = 210.;
+            deploy.x = tests.x + 260.;
+            deploy.y = 210.;
+            graph.edges.clear();
+            for (source, target) in [
+                (&*frontend, &*tests),
+                (&*backend, &*tests),
+                (&*floci, &*tests),
+                (&*tests, &*deploy),
+            ] {
+                graph.edges.push(Edge {
+                    id: Uuid::new_v4().to_string(),
+                    from: Endpoint {
+                        node: source.id.clone(),
+                        port: "out".into(),
+                    },
+                    to: Endpoint {
+                        node: target.id.clone(),
+                        port: "in".into(),
+                    },
+                    branch: EdgeBranch::Always,
+                    kind: EdgeKind::Flow,
+                });
+            }
+        }
         self.open(graph, false)
     }
 

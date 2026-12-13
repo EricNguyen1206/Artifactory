@@ -72,6 +72,39 @@ async fn step_intent(
         .iter()
         .find(|node| node.id == attempt.node)
         .ok_or(StoreError::Denied)?;
+    if node.node_type == "aws-deploy" {
+        ensure!(
+            attempt.inputs.is_empty() && attempt.flow_inputs.len() == 1,
+            StoreError::Denied
+        );
+        let (source, report) = attempt
+            .flow_inputs
+            .first_key_value()
+            .ok_or(StoreError::Denied)?;
+        ensure!(
+            graph
+                .nodes
+                .iter()
+                .any(|node| node.id == *source && node.node_type == "dev-tests"),
+            StoreError::Denied
+        );
+        let (preview, digest) = sqlx::query_as::<_, (String, Vec<u8>)>(
+            "SELECT preview,digest FROM dev_reports WHERE artifact=?",
+        )
+        .bind(report.id)
+        .fetch_one(connection)
+        .await?;
+        let endpoint = node.configuration["endpoint"]
+            .as_str()
+            .ok_or(StoreError::Denied)?;
+        return Ok(WriteIntent {
+            profile: graph.profile,
+            revision: graph.revision,
+            attempt: attempt.id,
+            target: format!("{preview}\nAdapter {endpoint} · report {}", report.id),
+            digest: digest.try_into().map_err(|_| StoreError::Denied)?,
+        });
+    }
     if node.node_type == "publish" {
         ensure!(attempt.flow_inputs.len() == 1, StoreError::Denied);
         let (source, video) = attempt
@@ -165,6 +198,9 @@ CREATE TABLE IF NOT EXISTS repairs (
 CREATE TABLE IF NOT EXISTS comfy_prompts (
  run BLOB NOT NULL REFERENCES runs(run), client BLOB NOT NULL, prompt TEXT NOT NULL,
  PRIMARY KEY(run, client)
+);
+CREATE TABLE IF NOT EXISTS dev_reports (
+ artifact BLOB PRIMARY KEY, preview TEXT NOT NULL, digest BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS renders (
  artifact BLOB PRIMARY KEY, digest BLOB NOT NULL
@@ -613,6 +649,34 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
     }
 
     #[cfg(unix)]
+    pub(crate) async fn record_tests(
+        &self,
+        artifact: Uuid,
+        preview: &str,
+        digest: [u8; 32],
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO dev_reports(artifact,preview,digest) VALUES(?,?,?)")
+            .bind(artifact)
+            .bind(preview)
+            .bind(digest.as_slice())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn approval(&self, run: Uuid, attempt: Uuid) -> Result<Approval> {
+        let Json(approval) = sqlx::query_scalar::<_, Json<Approval>>(
+            "SELECT grant_json FROM approvals WHERE run=? AND attempt=? AND consumed=0",
+        )
+        .bind(run)
+        .bind(attempt)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(approval)
+    }
+
+    #[cfg(unix)]
     pub(crate) async fn authorize_video(
         &self,
         run: Uuid,
@@ -620,13 +684,7 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         digest: [u8; 32],
     ) -> Result<()> {
         let graph = self.graph(run).await?;
-        let Json(approval) = sqlx::query_scalar::<_, Json<Approval>>(
-            "SELECT grant_json FROM approvals WHERE run=? AND attempt=? AND consumed=0",
-        )
-        .bind(run)
-        .bind(attempt.id)
-        .fetch_one(&self.pool)
-        .await?;
+        let approval = self.approval(run, attempt.id).await?;
         let mut intent = step_intent(&mut *self.pool.acquire().await?, &graph, attempt).await?;
         intent.digest = digest;
         authorize(&approval, &intent)

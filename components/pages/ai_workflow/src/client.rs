@@ -398,18 +398,15 @@ impl ApprovedRun {
             });
             let result = async {
                 let grant = self.grant(run, client.local_worker_id(), &attempt.node)?;
-                if matches!(
-                    grant.node.node_type.as_str(),
-                    "comfyui" | "voiceover" | "music"
-                ) {
+                if let Some(branches) = adapters::PARALLEL_BRANCHES
+                    .iter()
+                    .find(|group| group.contains(&grant.node.node_type.as_str()))
+                {
                     let mut requests = Vec::new();
                     let client = &client;
                     for ready in pending {
                         let grant = self.grant(run, client.local_worker_id(), &ready.node)?;
-                        if !matches!(
-                            grant.node.node_type.as_str(),
-                            "comfyui" | "voiceover" | "music"
-                        ) {
+                        if !branches.contains(&grant.node.node_type.as_str()) {
                             continue;
                         }
                         if ready.id != attempt.id {

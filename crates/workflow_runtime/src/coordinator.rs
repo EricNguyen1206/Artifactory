@@ -731,10 +731,11 @@ pub(crate) async fn handle(store: &Store, profile: Uuid, request: Request) -> Re
         }
         Request::Submit(launch) => {
             let plan = launch.validate_plan(profile, &CoordinatorRef::Local)?;
-            let capacity = if ["comfyui", "voiceover", "music"]
-                .iter()
-                .all(|kind| plan.graph.nodes.iter().any(|node| node.node_type == *kind))
-            {
+            let capacity = if adapters::PARALLEL_BRANCHES.iter().any(|group| {
+                group
+                    .iter()
+                    .all(|kind| plan.graph.nodes.iter().any(|node| node.node_type == *kind))
+            }) {
                 3
             } else {
                 1

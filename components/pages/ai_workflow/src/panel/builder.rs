@@ -3729,7 +3729,8 @@ mod builder_canvas {
     fn viewport_roundtrip_v9_samples(cx: &mut gpui::TestAppContext) {
         let (_root, panel, view, cx) = native_fixture(cx);
         for (name, groups, expected) in [
-            ("fullstack", 1, 10),
+            ("fullstack", 1, 5),
+            ("fullstack-v9", 1, 10),
             ("youtube", 1, 7),
             ("youtube-v9", 1, 10),
             ("demo", 6, 60),
@@ -3747,10 +3748,26 @@ mod builder_canvas {
                         let id = if name != "demo" {
                             name
                         } else if index % 2 == 0 {
-                            "fullstack"
+                            "fullstack-v9"
                         } else {
                             "youtube-v9"
                         };
+                        if id == "fullstack-v9" {
+                            return [
+                                "start",
+                                "planner",
+                                "architect",
+                                "frontend",
+                                "backend",
+                                "floci-docker",
+                                "dev-tests",
+                                "reviewer",
+                                "approval",
+                                "aws-deploy",
+                            ]
+                            .map(str::to_owned)
+                            .to_vec();
+                        }
                         if id == "youtube-v9" {
                             return [
                                 "start",
@@ -4655,6 +4672,66 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         assert_eq!(context["task"], "summarize");
         assert_eq!(context["thread"], "earlier question");
         assert_eq!(context["iteration"], serde_json::json!({}));
+        server.abort();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn floci_boundary_native_parallel_join_and_review() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut state = fixture(root.path())?;
+        state.document = None;
+        let nodes = state
+            .package
+            .as_ref()
+            .context("installed")?
+            .configuration
+            .templates
+            .iter()
+            .find(|template| template.id == "fullstack")
+            .context("recipe")?
+            .nodes
+            .clone();
+        state.start("Fullstack", &nodes)?;
+        let graph = state.document.as_mut().context("draft")?;
+        let scope = workflow_runtime::artifacts::Scope {
+            profile: graph.profile,
+            workspace: graph.workspace.context("workspace")?,
+        };
+        for node in &mut graph.nodes {
+            if external(node) {
+                node.configuration = serde_json::json!({"type":node.node_type,"scope":scope,"endpoint":Uuid::new_v4(),"credential":null});
+            }
+        }
+        let join = graph
+            .nodes
+            .iter()
+            .find(|node| node.node_type == "dev-tests")
+            .context("join")?;
+        assert_eq!(
+            graph
+                .edges
+                .iter()
+                .filter(|edge| edge.to.node == join.id)
+                .count(),
+            3
+        );
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .any(|node| node.node_type == "aws-deploy"
+                    && node.policy == ExecutionPolicy::Approval)
+        );
+        state.saved = Some(graph.clone());
+        let approved = ApprovedRun::new(state.launch()?, root.path().to_owned(), None)?;
+        let path = root.path().join("runtime");
+        let client = client::Coordinator::new(&path, scope.profile)?;
+        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let run = approved.submit(&client).await?;
+        assert_eq!(client.pending(run).await?.len(), 3);
+        client.cancel(run).await?;
         server.abort();
         Ok(())
     }

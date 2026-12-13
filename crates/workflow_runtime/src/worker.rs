@@ -1,5 +1,7 @@
 #[path = "adapters.rs"]
 pub mod adapters;
+#[path = "aws.rs"]
+pub mod aws;
 #[path = "bun.rs"]
 mod bun;
 #[path = "media.rs"]
@@ -29,11 +31,14 @@ use workflow_core::{Attempt, Command, GraphV2, Node, NodeKind, OutputRef, RunEve
 
 pub fn runtime_catalog() -> Result<workflow_core::Catalog> {
     let mut catalog = bun::runtime_catalog()?;
-    for kind in
-        adapters::EXTERNAL
-            .into_iter()
-            .chain(["document", "context-bucket", "voiceover", "music"])
-    {
+    for kind in adapters::EXTERNAL.into_iter().chain([
+        "document",
+        "context-bucket",
+        "voiceover",
+        "music",
+        "frontend",
+        "backend",
+    ]) {
         catalog.register(kind, 1, adapters::ports(kind))?;
     }
     Ok(catalog)
@@ -53,6 +58,16 @@ pub enum WorkerError {
         "ComfyUI node type, link or mapped input is unavailable. Check the imported API workflow"
     )]
     InvalidWorkflow,
+    #[error(
+        "Floci is unavailable or isolated operation probe failed. Check the pinned Docker images and registered stack"
+    )]
+    EmulatorDown,
+    #[error("Unsupported Floci operation. No tests were run")]
+    UnsupportedOperation,
+    #[error("The feature or commit changed. Repeat development tests and review")]
+    Retest,
+    #[error("The deployment identity does not match the approved account")]
+    WrongAccount,
     #[error("The registered adapter is unavailable")]
     Unavailable,
     #[error("Bun requires a local Docker sandbox and the pinned workflow image")]
@@ -332,7 +347,10 @@ impl Worker {
                 .ok_or(WorkerError::Denied)?;
             inputs.push((
                 id.clone(),
-                if self.grant.node.node_type == "render" {
+                if matches!(
+                    self.grant.node.node_type.as_str(),
+                    "render" | "dev-tests" | "aws-deploy"
+                ) {
                     node.node_type.clone()
                 } else {
                     node.label.clone()

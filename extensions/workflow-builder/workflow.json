@@ -357,7 +357,7 @@
       ]
     },
     {
-      "id": "aws-deploy", "label": "AWS Deploy", "category": "domain",
+      "id": "aws-deploy", "label": "AWS deployment simulation", "category": "domain",
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},
@@ -376,6 +376,6 @@
   "templates": [
     {"id": "single-agent", "label": "Single agent", "nodes": ["agent"]},
     {"id": "youtube", "label": "YouTube", "nodes": ["document", "script", "comfyui", "voiceover", "music", "render", "publish"]},
-    {"id": "fullstack", "label": "Fullstack", "nodes": ["start", "planner", "architect", "frontend", "backend", "floci-docker", "dev-tests", "reviewer", "approval", "aws-deploy"]}
+    {"id": "fullstack", "label": "Fullstack", "nodes": ["frontend", "backend", "floci-docker", "dev-tests", "aws-deploy"]}
   ]
 }

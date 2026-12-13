@@ -13,13 +13,32 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 use workflow_core::{Binding, Port, PortDirection, PortType};
 
-pub const EXTERNAL: [&str; 10] = [
-    "comfyui", "render", "publish", "http", "n8n", "mcp", "cli", "python", "url", "s3",
+pub const PARALLEL_BRANCHES: [[&str; 3]; 2] = [
+    ["comfyui", "voiceover", "music"],
+    ["frontend", "backend", "floci-docker"],
+];
+
+pub const EXTERNAL: [&str; 13] = [
+    "floci-docker",
+    "dev-tests",
+    "aws-deploy",
+    "comfyui",
+    "render",
+    "publish",
+    "http",
+    "n8n",
+    "mcp",
+    "cli",
+    "python",
+    "url",
+    "s3",
 ];
 
 pub fn supports(kind: &str) -> bool {
-    matches!(kind, "document" | "context-bucket" | "voiceover" | "music")
-        || EXTERNAL.contains(&kind)
+    matches!(
+        kind,
+        "document" | "context-bucket" | "voiceover" | "music" | "frontend" | "backend"
+    ) || EXTERNAL.contains(&kind)
 }
 
 pub(super) fn ports(kind: &str) -> Vec<Port> {
@@ -66,6 +85,12 @@ pub struct Reference {
 
 #[derive(Serialize, Deserialize)]
 pub enum Target {
+    Floci(super::aws::Floci),
+    Integration(super::aws::Release),
+    DeploymentStub {
+        release: super::aws::Release,
+        identity: String,
+    },
     ComfyUI {
         url: String,
         workflow: Box<super::media::Workflow>,
@@ -107,6 +132,9 @@ pub enum Target {
 impl Target {
     fn kind(&self) -> &'static str {
         match self {
+            Self::Floci(_) => "floci-docker",
+            Self::Integration(_) => "dev-tests",
+            Self::DeploymentStub { .. } => "aws-deploy",
             Self::ComfyUI { .. } => "comfyui",
             Self::Render { .. } => "render",
             Self::YouTubeStub { .. } => "publish",
@@ -145,7 +173,7 @@ impl Target {
 #[derive(Serialize, Deserialize)]
 pub struct Registration {
     reference: Reference,
-    target: Target,
+    pub(super) target: Target,
 }
 
 impl Registration {
@@ -216,6 +244,10 @@ impl Registration {
             );
         }
         match target {
+            Target::Floci(config) => config.validate()?,
+            Target::Integration(release) | Target::DeploymentStub { release, .. } => {
+                release.validate()?
+            }
             Target::Mcp { tool, .. } => ensure!(
                 !tool.is_empty()
                     && tool.len() <= 128
@@ -297,6 +329,7 @@ pub fn validate(node: &Node, scope: Scope) -> Result<Option<Reference>> {
     );
     let config = &node.configuration;
     match kind {
+        "frontend" | "backend" => ensure!(config == &json!({"type":kind}), WorkerError::Denied),
         "document" | "voiceover" | "music" => {
             let path = config["path"]
                 .as_str()
@@ -344,12 +377,12 @@ pub fn validate(node: &Node, scope: Scope) -> Result<Option<Reference>> {
             );
             match kind {
                 "n8n" | "s3" => ensure!(reference.credential.is_some(), WorkerError::Denied),
-                "publish" => ensure!(
+                "publish" | "aws-deploy" => ensure!(
                     reference.credential.is_none()
                         && node.policy == workflow_core::ExecutionPolicy::Approval,
                     WorkerError::Denied
                 ),
-                "cli" | "python" | "url" | "comfyui" | "render" => {
+                "cli" | "python" | "url" | "comfyui" | "render" | "floci-docker" | "dev-tests" => {
                     ensure!(reference.credential.is_none(), WorkerError::Denied)
                 }
                 _ => {}
@@ -479,6 +512,12 @@ impl Worker {
     ) -> Result<Vec<ArtifactRef>> {
         let limit = self.grant.quota.min(1024 * 1024);
         let node = &self.grant.node;
+        if matches!(
+            node.node_type.as_str(),
+            "frontend" | "backend" | "floci-docker" | "dev-tests" | "aws-deploy"
+        ) {
+            return self.run_fullstack(execution).await;
+        }
         if matches!(node.node_type.as_str(), "document" | "voiceover" | "music") {
             execution.claim(Effect::Idempotent).await?;
             let path = node.configuration["path"]

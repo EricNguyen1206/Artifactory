@@ -6,7 +6,7 @@ use tokio::{io::AsyncReadExt, process::Command as Process};
 use uuid::Uuid;
 use workflow_core::Catalog;
 
-const IMAGE: &str =
+pub(super) const IMAGE: &str =
     "oven/bun@sha256:6111acec4c5a703f2069d6e681967c047920ff2883e7e5a5e64f4ac95ddeb27f";
 // Bun v1 pins its implementation in the helper. Never resolve code from a mutable installation.
 const MODULE: &[u8] = include_bytes!("../../../extensions/workflow-builder/normalize.ts");
@@ -91,7 +91,7 @@ impl Worker {
     }
 }
 
-fn docker_path() -> Result<&'static Path> {
+pub(super) fn docker_path() -> Result<&'static Path> {
     if cfg!(target_os = "macos") {
         Ok(Path::new(
             "/Applications/Docker.app/Contents/Resources/bin/docker",
@@ -103,7 +103,7 @@ fn docker_path() -> Result<&'static Path> {
     }
 }
 
-fn docker(binary: &Path) -> Process {
+pub(super) fn docker(binary: &Path) -> Process {
     let mut process = Process::new(binary);
     process
         .env_clear()
