@@ -13,14 +13,28 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 use workflow_core::{Binding, Port, PortDirection, PortType};
 
-pub const EXTERNAL: [&str; 7] = ["http", "n8n", "mcp", "cli", "python", "url", "s3"];
+pub const EXTERNAL: [&str; 10] = [
+    "comfyui", "render", "publish", "http", "n8n", "mcp", "cli", "python", "url", "s3",
+];
 
 pub fn supports(kind: &str) -> bool {
-    matches!(kind, "document" | "context-bucket") || EXTERNAL.contains(&kind)
+    matches!(kind, "document" | "context-bucket" | "voiceover" | "music")
+        || EXTERNAL.contains(&kind)
 }
 
 pub(super) fn ports(kind: &str) -> Vec<Port> {
     let mut ports = workflow_core::migrated_ports(kind);
+    let media = match kind {
+        "comfyui" => Some("visual"),
+        "music" | "voiceover" => Some("audio/wav"),
+        "render" => Some("video/mp4"),
+        _ => None,
+    };
+    if let Some(media) = media
+        && let Some(output) = ports.iter_mut().find(|port| port.name == "output")
+    {
+        output.kind = PortType::Artifact(media.into());
+    }
     if kind == "context-bucket" {
         for (index, name) in ["task", "thread", "iteration", "prior"]
             .into_iter()
@@ -52,6 +66,16 @@ pub struct Reference {
 
 #[derive(Serialize, Deserialize)]
 pub enum Target {
+    ComfyUI {
+        url: String,
+        workflow: Box<super::media::Workflow>,
+    },
+    Render {
+        executable: PathBuf,
+    },
+    YouTubeStub {
+        url: String,
+    },
     Http {
         url: String,
         bearer: Option<String>,
@@ -83,6 +107,9 @@ pub enum Target {
 impl Target {
     fn kind(&self) -> &'static str {
         match self {
+            Self::ComfyUI { .. } => "comfyui",
+            Self::Render { .. } => "render",
+            Self::YouTubeStub { .. } => "publish",
             Self::Http { .. } => "http",
             Self::N8n { .. } => "n8n",
             Self::Mcp { .. } => "mcp",
@@ -103,7 +130,9 @@ impl Target {
 
     fn url(&self) -> Option<&str> {
         match self {
-            Self::Http { url, .. }
+            Self::ComfyUI { url, .. }
+            | Self::YouTubeStub { url, .. }
+            | Self::Http { url, .. }
             | Self::N8n { url, .. }
             | Self::Mcp { url, .. }
             | Self::Url { url } => Some(url),
@@ -167,6 +196,9 @@ impl Registration {
                 Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
                 _ => false,
             };
+            if matches!(target, Target::YouTubeStub { .. }) {
+                ensure!(loopback && url.path() == "/youtube", WorkerError::Denied);
+            }
             ensure!(
                 url.has_host()
                     && (url.scheme() == "https" || url.scheme() == "http" && loopback)
@@ -192,7 +224,10 @@ impl Registration {
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
                 WorkerError::Denied
             ),
-            Target::Cli { executable } | Target::Python { executable, .. } => {
+            Target::ComfyUI { workflow, .. } => workflow.validate()?,
+            Target::Render { executable }
+            | Target::Cli { executable }
+            | Target::Python { executable, .. } => {
                 ensure!(
                     executable.is_absolute()
                         && executable.is_file()
@@ -262,7 +297,7 @@ pub fn validate(node: &Node, scope: Scope) -> Result<Option<Reference>> {
     );
     let config = &node.configuration;
     match kind {
-        "document" => {
+        "document" | "voiceover" | "music" => {
             let path = config["path"]
                 .as_str()
                 .ok_or(WorkerError::InputUnavailable)?;
@@ -309,7 +344,12 @@ pub fn validate(node: &Node, scope: Scope) -> Result<Option<Reference>> {
             );
             match kind {
                 "n8n" | "s3" => ensure!(reference.credential.is_some(), WorkerError::Denied),
-                "cli" | "python" | "url" => {
+                "publish" => ensure!(
+                    reference.credential.is_none()
+                        && node.policy == workflow_core::ExecutionPolicy::Approval,
+                    WorkerError::Denied
+                ),
+                "cli" | "python" | "url" | "comfyui" | "render" => {
                     ensure!(reference.credential.is_none(), WorkerError::Denied)
                 }
                 _ => {}
@@ -439,14 +479,19 @@ impl Worker {
     ) -> Result<Vec<ArtifactRef>> {
         let limit = self.grant.quota.min(1024 * 1024);
         let node = &self.grant.node;
-        if node.node_type == "document" {
+        if matches!(node.node_type.as_str(), "document" | "voiceover" | "music") {
             execution.claim(Effect::Idempotent).await?;
             let path = node.configuration["path"]
                 .as_str()
                 .ok_or(WorkerError::Denied)?;
             let file = scoped_file(&self.grant.root, Path::new(path))
                 .map_err(|_| WorkerError::InputUnavailable)?;
-            return Ok(vec![self.artifacts.write(file, "text/plain", limit).await?]);
+            let (kind, budget) = if node.node_type == "document" {
+                ("text/plain", limit)
+            } else {
+                ("audio/wav", self.grant.quota)
+            };
+            return Ok(vec![self.artifacts.write(file, kind, budget).await?]);
         }
         let bytes = if node.node_type == "context-bucket" {
             execution.claim(Effect::Idempotent).await?;
@@ -456,6 +501,9 @@ impl Worker {
                 return Err(WorkerError::Denied.into());
             };
             let target = &registration.target;
+            if super::media::supports(&node.node_type) {
+                return self.run_media(target, execution).await;
+            }
             let read = matches!(target, Target::Url { .. } | Target::S3 { .. });
             let body = if read {
                 Vec::new()
@@ -489,6 +537,11 @@ async fn request(
     limit: u64,
     execution: &mut Execution<'_>,
 ) -> Result<Vec<u8>> {
+    let client = http_client().await?;
+    request_with_client(client, target, body, limit, execution).await
+}
+
+pub(super) async fn http_client() -> Result<&'static reqwest::Client> {
     static CLIENT: tokio::sync::OnceCell<reqwest::Client> = tokio::sync::OnceCell::const_new();
     let client = CLIENT
         .get_or_try_init(|| async {
@@ -503,6 +556,16 @@ async fn request(
             Ok::<_, anyhow::Error>(client)
         })
         .await?;
+    Ok(client)
+}
+
+async fn request_with_client(
+    client: &reqwest::Client,
+    target: &Target,
+    body: Vec<u8>,
+    limit: u64,
+    execution: &mut Execution<'_>,
+) -> Result<Vec<u8>> {
     let url = target.url().ok_or(WorkerError::Denied)?;
     let output = if let Target::Mcp { tool, bearer, .. } = target {
         let mut session = Mcp {
@@ -572,7 +635,7 @@ async fn request(
     Ok(output)
 }
 
-async fn send(
+pub(super) async fn send(
     client: &reqwest::Client,
     request: reqwest::Request,
     read: bool,
@@ -610,7 +673,7 @@ async fn send(
     Ok(response)
 }
 
-async fn receive(
+pub(super) async fn receive(
     mut response: reqwest::Response,
     limit: u64,
     stream_id: Option<u64>,

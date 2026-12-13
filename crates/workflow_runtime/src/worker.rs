@@ -2,6 +2,8 @@
 pub mod adapters;
 #[path = "bun.rs"]
 mod bun;
+#[path = "media.rs"]
+pub mod media;
 use crate::{
     Effect, Store, StoreError,
     artifacts::{ArtifactRef, Artifacts, Scope, scoped_file},
@@ -27,9 +29,10 @@ use workflow_core::{Attempt, Command, GraphV2, Node, NodeKind, OutputRef, RunEve
 
 pub fn runtime_catalog() -> Result<workflow_core::Catalog> {
     let mut catalog = bun::runtime_catalog()?;
-    for kind in adapters::EXTERNAL
-        .into_iter()
-        .chain(["document", "context-bucket"])
+    for kind in
+        adapters::EXTERNAL
+            .into_iter()
+            .chain(["document", "context-bucket", "voiceover", "music"])
     {
         catalog.register(kind, 1, adapters::ports(kind))?;
     }
@@ -42,6 +45,14 @@ pub enum WorkerError {
     Denied,
     #[error("Adapter authentication failed. Check the registered credential")]
     Authentication,
+    #[error(
+        "ComfyUI lacks a required model or source. Check the registered workflow against the server's installed choices"
+    )]
+    MissingModel,
+    #[error(
+        "ComfyUI node type, link or mapped input is unavailable. Check the imported API workflow"
+    )]
+    InvalidWorkflow,
     #[error("The registered adapter is unavailable")]
     Unavailable,
     #[error("Bun requires a local Docker sandbox and the pinned workflow image")]
@@ -321,7 +332,11 @@ impl Worker {
                 .ok_or(WorkerError::Denied)?;
             inputs.push((
                 id.clone(),
-                node.label.clone(),
+                if self.grant.node.node_type == "render" {
+                    node.node_type.clone()
+                } else {
+                    node.label.clone()
+                },
                 self.artifacts.lookup(output.id).await?,
             ));
         }

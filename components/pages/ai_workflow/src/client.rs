@@ -234,6 +234,11 @@ impl ApprovedRun {
         } else {
             None
         };
+        let quota = if workflow_runtime::worker::media::supports(&node.node_type) {
+            workflow_runtime::worker::media::MEDIA_LIMIT
+        } else {
+            QUOTA
+        };
         Ok(Grant {
             trust: if node.node_type == "bun" {
                 Trust::RequiresIsolation
@@ -253,7 +258,7 @@ impl ApprovedRun {
             credential: adapter
                 .and_then(|reference| reference.credential)
                 .or_else(|| provider.map(|reference| reference.credential)),
-            quota: QUOTA,
+            quota,
         })
     }
 
@@ -362,7 +367,8 @@ impl ApprovedRun {
                 client.cancel(run).await?;
                 break;
             }
-            let attempt = client.pending(run).await?.into_iter().next();
+            let pending = client.pending(run).await?;
+            let attempt = pending.first().cloned();
             let Some(attempt) = attempt else {
                 if client.status(run).await?.is_some() {
                     break;
@@ -392,6 +398,42 @@ impl ApprovedRun {
             });
             let result = async {
                 let grant = self.grant(run, client.local_worker_id(), &attempt.node)?;
+                if matches!(
+                    grant.node.node_type.as_str(),
+                    "comfyui" | "voiceover" | "music"
+                ) {
+                    let mut requests = Vec::new();
+                    let client = &client;
+                    for ready in pending {
+                        let grant = self.grant(run, client.local_worker_id(), &ready.node)?;
+                        if !matches!(
+                            grant.node.node_type.as_str(),
+                            "comfyui" | "voiceover" | "music"
+                        ) {
+                            continue;
+                        }
+                        if ready.id != attempt.id {
+                            progress(RunDelta {
+                                events: Vec::new(),
+                                dispatch: Some((ready.id, ready.node)),
+                            });
+                        }
+                        let cancel = cancel.clone();
+                        requests.push(async move {
+                            client
+                                .dispatch_trusted(
+                                    &grant,
+                                    ready.id,
+                                    Duration::from_secs(1800),
+                                    cancel,
+                                    None,
+                                )
+                                .await
+                        });
+                    }
+                    futures::future::try_join_all(requests).await?;
+                    return Ok(());
+                }
                 if grant.node.node_type == "condition_loop" {
                     let limit =
                         serde_json::from_value(grant.node.configuration["max_iterations"].clone())?;

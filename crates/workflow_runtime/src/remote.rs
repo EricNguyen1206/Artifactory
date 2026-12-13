@@ -350,7 +350,12 @@ impl Coordinator {
             );
             let artifacts = self.artifacts(scope)?;
             let artifact = artifacts.lookup(id).await?;
-            let bytes = artifacts.read(&artifact, LIMIT).await?;
+            let limit = if artifact.media_type == "video/mp4" {
+                crate::worker::media::MEDIA_LIMIT
+            } else {
+                LIMIT
+            };
+            let bytes = artifacts.read(&artifact, limit).await?;
             Ok((artifact.media_type, bytes))
         }
     }

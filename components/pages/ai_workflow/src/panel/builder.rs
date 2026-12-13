@@ -990,7 +990,10 @@ impl BuilderCanvas {
             crate::templates::Template::from_node(&node)?.validate()?;
         } else if node.node_type == "context-bucket" {
             crate::templates::bind_context(&mut node, prompt, fields.thread.read(cx).text(cx))?;
-        } else if matches!(node.node_type.as_str(), "context_file" | "document") {
+        } else if matches!(
+            node.node_type.as_str(),
+            "context_file" | "document" | "voiceover" | "music"
+        ) {
             let file = file_node(&prompt)?;
             node.configuration["path"] = file.configuration["path"].clone();
             node.label = file.label;
@@ -2539,7 +2542,11 @@ impl WorkflowView {
                         if settings.node.configuration["type"] == "harness_step"
                             || matches!(
                                 settings.node.node_type.as_str(),
-                                "context_file" | "document" | "context-bucket"
+                                "context_file"
+                                    | "document"
+                                    | "voiceover"
+                                    | "music"
+                                    | "context-bucket"
                             )
                         {
                             fields.push(&settings.prompt);
@@ -2772,7 +2779,7 @@ impl WorkflowView {
                     .child(div().h(px(30.)).child(settings.thread.clone()));
             } else if matches!(
                 settings.node.node_type.as_str(),
-                "context_file" | "document"
+                "context_file" | "document" | "voiceover" | "music"
             ) {
                 drawer = drawer
                     .child("Project file")
@@ -3721,7 +3728,12 @@ mod builder_canvas {
     #[gpui::test]
     fn viewport_roundtrip_v9_samples(cx: &mut gpui::TestAppContext) {
         let (_root, panel, view, cx) = native_fixture(cx);
-        for (name, groups) in [("fullstack", 1), ("youtube", 1), ("demo", 6)] {
+        for (name, groups, expected) in [
+            ("fullstack", 1, 10),
+            ("youtube", 1, 7),
+            ("youtube-v9", 1, 10),
+            ("demo", 6, 60),
+        ] {
             panel.update(cx, |panel, cx| {
                 let state = &mut panel.builder;
                 let templates = &state
@@ -3737,8 +3749,24 @@ mod builder_canvas {
                         } else if index % 2 == 0 {
                             "fullstack"
                         } else {
-                            "youtube"
+                            "youtube-v9"
                         };
+                        if id == "youtube-v9" {
+                            return [
+                                "start",
+                                "planner",
+                                "script",
+                                "comfyui",
+                                "video",
+                                "voiceover",
+                                "music",
+                                "render",
+                                "approval",
+                                "publish",
+                            ]
+                            .map(str::to_owned)
+                            .to_vec();
+                        }
                         templates
                             .iter()
                             .find(|template| template.id == id)
@@ -3802,7 +3830,7 @@ mod builder_canvas {
                     })
                     .count()
             });
-            assert_eq!(count, groups * 10, "{name}");
+            assert_eq!(count, expected, "{name}");
         }
     }
 
@@ -4627,6 +4655,95 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         assert_eq!(context["task"], "summarize");
         assert_eq!(context["thread"], "earlier question");
         assert_eq!(context["iteration"], serde_json::json!({}));
+        server.abort();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn comfy_recovery_native_recipe() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut state = fixture(root.path())?;
+        state.document = None;
+        let nodes = state
+            .package
+            .as_ref()
+            .context("installed")?
+            .configuration
+            .templates
+            .iter()
+            .find(|template| template.id == "youtube")
+            .context("recipe")?
+            .nodes
+            .clone();
+        state.start("YouTube", &nodes)?;
+        let graph = state.document.as_mut().context("draft")?;
+        let scope = workflow_runtime::artifacts::Scope {
+            profile: graph.profile,
+            workspace: graph.workspace.context("workspace")?,
+        };
+        for node in &mut graph.nodes {
+            if external(node) {
+                node.configuration = serde_json::json!({"type":node.node_type,"scope":scope,"endpoint":Uuid::new_v4(),"credential":null});
+            } else if matches!(node.node_type.as_str(), "document" | "music" | "voiceover") {
+                node.configuration["path"] = node.node_type.clone().into();
+            }
+        }
+        let render = graph
+            .nodes
+            .iter()
+            .find(|node| node.node_type == "render")
+            .context("render")?;
+        assert_eq!(
+            graph
+                .edges
+                .iter()
+                .filter(|edge| edge.to.node == render.id)
+                .count(),
+            3
+        );
+        assert!(graph.nodes.iter().any(|node| {
+            node.node_type == "publish" && node.policy == ExecutionPolicy::Approval
+        }));
+        state.saved = Some(graph.clone());
+        let launch = state.launch()?;
+        launch
+            .revision
+            .nodes
+            .iter()
+            .find(|node| {
+                node.node_type == "harness_step" && node.policy == ExecutionPolicy::Approval
+            })
+            .context("approve the brief before scripting")?;
+        let client = client::Coordinator::new(&root.path().join("runtime"), scope.profile)?;
+        let path = root.path().join("runtime");
+        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let provider = ProviderRef {
+            profile: scope.profile,
+            harness: agent_harness::HarnessId::ClaudeCode,
+            endpoint: Uuid::new_v4(),
+            credential: Uuid::new_v4(),
+        };
+        let approved = ApprovedRun::new(launch, root.path().to_owned(), Some(provider))?;
+        let run = approved.submit(&client).await?;
+        let pending = client.pending(run).await?;
+        assert_eq!(pending.len(), 1);
+        std::fs::write(root.path().join("document"), "fixture brief")?;
+        let attempt = pending.first().context("brief")?;
+        let grant = approved.grant(run, client.local_worker_id(), &attempt.node)?;
+        client
+            .dispatch_trusted(
+                &grant,
+                attempt.id,
+                std::time::Duration::from_secs(10),
+                CancellationToken::new(),
+                None,
+            )
+            .await?;
+        let review = client.supervision(run).await?;
+        assert_eq!(review.waiting.len(), 1);
+        assert!(client.pending(run).await?.is_empty());
+        client.cancel(run).await?;
         server.abort();
         Ok(())
     }

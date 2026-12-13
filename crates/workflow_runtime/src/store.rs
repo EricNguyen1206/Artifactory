@@ -30,6 +30,15 @@ pub struct Gate {
     pub node: String,
     pub policy: ExecutionPolicy,
     pub intent: WriteIntent,
+    #[serde(default)]
+    pub preview: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ComfyPrompt {
+    pub endpoint: Uuid,
+    pub id: Uuid,
+    pub progress: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,6 +47,8 @@ pub struct Supervision {
     pub paused: bool,
     pub uncertain: bool,
     pub waiting: Vec<Gate>,
+    #[serde(default)]
+    pub prompts: Vec<ComfyPrompt>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,12 +60,51 @@ pub enum Decision {
     Resume,
 }
 
-fn step_intent(graph: &GraphV2, attempt: &Attempt) -> Result<WriteIntent> {
+async fn step_intent(
+    connection: &mut SqliteConnection,
+    graph: &GraphV2,
+    attempt: &Attempt,
+) -> Result<WriteIntent> {
     let node = graph
         .nodes
         .iter()
         .find(|node| node.id == attempt.node)
         .ok_or(StoreError::Denied)?;
+    if node.node_type == "publish" {
+        ensure!(attempt.flow_inputs.len() == 1, StoreError::Denied);
+        let (source, video) = attempt
+            .flow_inputs
+            .first_key_value()
+            .ok_or(StoreError::Denied)?;
+        ensure!(
+            attempt.inputs.is_empty()
+                && graph
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == *source && node.node_type == "render"),
+            StoreError::Denied
+        );
+        let digest =
+            sqlx::query_scalar::<_, Vec<u8>>("SELECT digest FROM renders WHERE artifact=?")
+                .bind(video.id)
+                .fetch_one(connection)
+                .await?
+                .try_into()
+                .map_err(|_| StoreError::Denied)?;
+        return Ok(WriteIntent {
+            profile: graph.profile,
+            revision: graph.revision,
+            attempt: attempt.id,
+            target: format!(
+                "YouTube simulation / {} / {}",
+                node.configuration["endpoint"]
+                    .as_str()
+                    .ok_or(StoreError::Denied)?,
+                video.id
+            ),
+            digest,
+        });
+    }
     Ok(WriteIntent {
         profile: graph.profile,
         revision: graph.revision,
@@ -109,6 +159,13 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE TABLE IF NOT EXISTS repairs (
  run BLOB PRIMARY KEY REFERENCES runs(run), repair TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS comfy_prompts (
+ run BLOB NOT NULL REFERENCES runs(run), client BLOB NOT NULL, prompt TEXT NOT NULL,
+ PRIMARY KEY(run, client)
+);
+CREATE TABLE IF NOT EXISTS renders (
+ artifact BLOB PRIMARY KEY, digest BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS approvals (
  attempt BLOB PRIMARY KEY, run BLOB NOT NULL REFERENCES runs(run), grant_json TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
@@ -504,7 +561,10 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
             .fetch_optional(&mut *transaction)
             .await?
             .ok_or(StoreError::Denied)?;
-            authorize(&grant, &step_intent(&graph, &active)?)?;
+            authorize(
+                &grant,
+                &step_intent(&mut transaction, &graph, &active).await?,
+            )?;
         }
         if let Some((worker, slots, concurrency)) = reservation {
             let (total, assigned) = sqlx::query_as::<_, (i64, i64)>(
@@ -540,6 +600,56 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         Ok(())
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn record_render(&self, artifact: Uuid, digest: [u8; 32]) -> Result<()> {
+        sqlx::query("INSERT INTO renders(artifact,digest) VALUES(?,?)")
+            .bind(artifact)
+            .bind(digest.as_slice())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn authorize_video(
+        &self,
+        run: Uuid,
+        attempt: &Attempt,
+        digest: [u8; 32],
+    ) -> Result<()> {
+        let graph = self.graph(run).await?;
+        let Json(approval) = sqlx::query_scalar::<_, Json<Approval>>(
+            "SELECT grant_json FROM approvals WHERE run=? AND attempt=? AND consumed=0",
+        )
+        .bind(run)
+        .bind(attempt.id)
+        .fetch_one(&self.pool)
+        .await?;
+        let mut intent = step_intent(&mut *self.pool.acquire().await?, &graph, attempt).await?;
+        intent.digest = digest;
+        authorize(&approval, &intent)
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn track_prompt(
+        &self,
+        run: Uuid,
+        client: Uuid,
+        prompt: Option<&ComfyPrompt>,
+    ) -> Result<()> {
+        if let Some(prompt) = prompt {
+            sqlx::query("INSERT INTO comfy_prompts(run,client,prompt) VALUES(?,?,?) ON CONFLICT(run,client) DO UPDATE SET prompt=excluded.prompt")
+                .bind(run).bind(client).bind(Json(prompt)).execute(&self.pool).await?;
+        } else {
+            sqlx::query("DELETE FROM comfy_prompts WHERE run=? AND client=?")
+                .bind(run)
+                .bind(client)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn supervision(&self, run: Uuid) -> Result<Supervision> {
         let (sequence, paused, closed, uncertain, Json(graph), Json(snapshot)) =
             sqlx::query_as::<_, (i64, bool, bool, bool, Json<GraphV2>, Json<Scheduler>)>(
@@ -550,18 +660,31 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
             .bind(run)
             .fetch_one(&self.pool)
             .await?;
-        let waiting = snapshot
-            .waiting()
-            .filter(|_| !closed)
-            .map(|(attempt, policy)| {
-                Ok(Gate {
-                    node: attempt.node.clone(),
-                    policy,
-                    intent: step_intent(&graph, attempt)?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut waiting = Vec::new();
+        for (attempt, policy) in snapshot.waiting().filter(|_| !closed) {
+            waiting.push(Gate {
+                node: attempt.node.clone(),
+                policy,
+                intent: step_intent(&mut *self.pool.acquire().await?, &graph, attempt).await?,
+                preview: graph
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == attempt.node && node.node_type == "publish")
+                    .and_then(|_| attempt.flow_inputs.values().next())
+                    .map(|output| output.id),
+            });
+        }
+        let prompts = sqlx::query_scalar::<_, Json<ComfyPrompt>>(
+            "SELECT prompt FROM comfy_prompts WHERE run=? ORDER BY client",
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|Json(prompt)| prompt)
+        .collect();
         Ok(Supervision {
+            prompts,
             sequence: u64::try_from(sequence)?,
             paused,
             uncertain,
@@ -594,7 +717,10 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
                     intent,
                     revoked: false,
                 };
-                authorize(&grant, &step_intent(&graph, attempt)?)?;
+                authorize(
+                    &grant,
+                    &step_intent(&mut transaction, &graph, attempt).await?,
+                )?;
                 sqlx::query("INSERT INTO approvals(run,attempt,grant_json) VALUES(?,?,?)")
                     .bind(run)
                     .bind(attempt.id)

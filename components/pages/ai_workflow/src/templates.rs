@@ -281,8 +281,8 @@ pub fn preset(schema: &WorkflowNodeSchema) -> Result<NodeV2> {
         use workflow_core::Binding;
         node.configuration = serde_json::json!({"type":"context-bucket","task":"","thread":""});
         node.bindings.insert("iteration".into(), Binding::Iteration);
-    } else if schema.id == "document" {
-        node.configuration = serde_json::json!({"type":"document","path":""});
+    } else if matches!(schema.id.as_str(), "document" | "voiceover" | "music") {
+        node.configuration = serde_json::json!({"type":schema.id,"path":""});
     } else if schema.category != "actor" {
         node.configuration = serde_json::json!({"type":schema.id,"shape":draft.shape});
     }

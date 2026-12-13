@@ -210,6 +210,56 @@ impl BuilderState {
             }
             graph.nodes.push(node);
         }
+        if presets
+            == [
+                "document",
+                "script",
+                "comfyui",
+                "voiceover",
+                "music",
+                "render",
+                "publish",
+            ]
+            && let [brief, script, visual, voice, music, render, publish] =
+                graph.nodes.as_mut_slice()
+        {
+            brief.label = "Brief".into();
+            script.policy = ExecutionPolicy::Approval;
+            script.configuration["harness"] = "claude-code".into();
+            script.configuration["prompt"] =
+                "Write a video script and visual description based on the approved brief.".into();
+            voice.x = visual.x;
+            voice.y = 210.;
+            music.x = visual.x;
+            music.y = 420.;
+            render.x = visual.x + 260.;
+            publish.x = render.x + 260.;
+            graph.edges.clear();
+            for (source, target) in [
+                (&*brief, &*script),
+                (&*script, &*visual),
+                (&*script, &*voice),
+                (&*script, &*music),
+                (&*visual, &*render),
+                (&*voice, &*render),
+                (&*music, &*render),
+                (&*render, &*publish),
+            ] {
+                graph.edges.push(Edge {
+                    id: Uuid::new_v4().to_string(),
+                    from: Endpoint {
+                        node: source.id.clone(),
+                        port: "out".into(),
+                    },
+                    to: Endpoint {
+                        node: target.id.clone(),
+                        port: "in".into(),
+                    },
+                    branch: EdgeBranch::Always,
+                    kind: EdgeKind::Flow,
+                });
+            }
+        }
         self.open(graph, false)
     }
 

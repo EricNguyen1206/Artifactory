@@ -81,7 +81,7 @@ impl Artifacts {
         })
     }
 
-    fn file(&self, name: &str, flags: OFlags) -> Result<tokio::fs::File> {
+    pub(super) fn file(&self, name: &str, flags: OFlags) -> Result<tokio::fs::File> {
         let file = File::from(openat(
             &self.directory,
             name,

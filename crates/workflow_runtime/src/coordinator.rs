@@ -731,8 +731,22 @@ pub(crate) async fn handle(store: &Store, profile: Uuid, request: Request) -> Re
         }
         Request::Submit(launch) => {
             let plan = launch.validate_plan(profile, &CoordinatorRef::Local)?;
+            let capacity = if ["comfyui", "voiceover", "music"]
+                .iter()
+                .all(|kind| plan.graph.nodes.iter().any(|node| node.node_type == *kind))
+            {
+                3
+            } else {
+                1
+            };
             let run = store
-                .submit(launch.key, plan, launch.owner, &launch.package_digest, 1)
+                .submit(
+                    launch.key,
+                    plan,
+                    launch.owner,
+                    &launch.package_digest,
+                    capacity,
+                )
                 .await?;
             Ok(Reply::Run(run))
         }

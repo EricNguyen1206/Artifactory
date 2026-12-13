@@ -269,7 +269,7 @@
       ]
     },
     {
-      "id": "script", "label": "Script", "category": "domain",
+      "id": "script", "label": "Script", "category": "actor",
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},
@@ -289,7 +289,7 @@
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},
-        {"name": "output", "direction": "output", "kind": "text", "required": false}
+        {"name": "output", "direction": "output", "kind": {"artifact": "audio/wav"}, "required": false}
       ]
     },
     {
@@ -297,7 +297,7 @@
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},
-        {"name": "output", "direction": "output", "kind": "text", "required": false}
+        {"name": "output", "direction": "output", "kind": {"artifact": "audio/wav"}, "required": false}
       ]
     },
     {
@@ -305,11 +305,11 @@
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},
-        {"name": "output", "direction": "output", "kind": "text", "required": false}
+        {"name": "output", "direction": "output", "kind": {"artifact": "video/mp4"}, "required": false}
       ]
     },
     {
-      "id": "publish", "label": "Publish", "category": "domain",
+      "id": "publish", "label": "YouTube upload simulation", "category": "domain",
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},
@@ -345,7 +345,7 @@
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},
-        {"name": "output", "direction": "output", "kind": "text", "required": false}
+        {"name": "output", "direction": "output", "kind": {"artifact": "visual"}, "required": false}
       ]
     },
     {
@@ -375,7 +375,7 @@
   ],
   "templates": [
     {"id": "single-agent", "label": "Single agent", "nodes": ["agent"]},
-    {"id": "youtube", "label": "YouTube", "nodes": ["start", "planner", "script", "comfyui", "video", "voiceover", "music", "render", "approval", "publish"]},
+    {"id": "youtube", "label": "YouTube", "nodes": ["document", "script", "comfyui", "voiceover", "music", "render", "publish"]},
     {"id": "fullstack", "label": "Fullstack", "nodes": ["start", "planner", "architect", "frontend", "backend", "floci-docker", "dev-tests", "reviewer", "approval", "aws-deploy"]}
   ]
 }

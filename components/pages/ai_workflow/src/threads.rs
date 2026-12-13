@@ -21,6 +21,7 @@ pub(super) enum Action {
 }
 
 enum Preview {
+    Video(Uuid, tempfile::TempPath),
     Image(Arc<gpui::Image>),
     Text(String),
 }
@@ -263,6 +264,14 @@ impl WorkflowPanel {
         let (client, run, scope) = threads.connection.clone().context("Reconnect this run")?;
         let task = Tokio::spawn_result(cx, async move {
             let (media_type, bytes) = client.preview(scope, run, id).await?;
+            if media_type == "video/mp4" {
+                let file = tempfile::Builder::new()
+                    .suffix(".mp4")
+                    .tempfile()?
+                    .into_temp_path();
+                tokio::fs::write(&file, bytes).await?;
+                return Ok(Preview::Video(id, file));
+            }
             let image = match media_type.as_str() {
                 "image/png" => Some(gpui::ImageFormat::Png),
                 "image/jpeg" => Some(gpui::ImageFormat::Jpeg),
@@ -294,6 +303,9 @@ impl WorkflowPanel {
                             && threads.read_replies.insert(id)
                         {
                             threads.conversation(&node.id).reply(text);
+                        }
+                        if let Preview::Video(_, path) = &preview {
+                            cx.open_with_system(path);
                         }
                         threads.preview = Some((node.id, preview));
                         threads.error = None;
@@ -335,15 +347,20 @@ impl BuilderCanvas {
                     }
                 }
                 Action::Start(id) => Decision::Start(id),
-                Action::Approve(id) => Decision::Approve(
-                    threads
+                Action::Approve(id) => {
+                    let gate = threads
                         .waiting()
                         .iter()
                         .find(|gate| gate.intent.attempt == id)
-                        .context("Review the latest gate")?
-                        .intent
-                        .clone(),
-                ),
+                        .context("Review the latest gate")?;
+                    if let Some(required) = gate.preview {
+                        ensure!(
+                            matches!(&threads.preview, Some((_, Preview::Video(video, _))) if *video == required),
+                            "Preview the Render output before approving this simulated upload"
+                        );
+                    }
+                    Decision::Approve(gate.intent.clone())
+                },
                 Action::Reject(id) => Decision::Reject(id),
                 Action::Preview(id) => return panel.preview_output(id, cx),
                 Action::Ask | Action::Suggestion => {
@@ -440,6 +457,21 @@ impl BuilderCanvas {
         if let Some(error) = &threads.error {
             drawer = drawer.child(Typography::new(error.clone()).color(Color::Error));
         }
+        if let Some(state) = &threads.state {
+            for prompt in &state.prompts {
+                let status = if threads.terminal {
+                    "Cancellation unconfirmed. Check the server queue".to_string()
+                } else if let Some((value, max)) = prompt.progress {
+                    format!("{value} / {max}")
+                } else {
+                    "Waiting for history".to_string()
+                };
+                drawer = drawer.child(format!(
+                    "ComfyUI {} · prompt {} · {status}",
+                    prompt.endpoint, prompt.id
+                ));
+            }
+        }
         if threads.state.as_ref().is_some_and(|state| state.uncertain) {
             drawer = drawer.child(
                 Typography::new("Outcome unknown · verify the last write").color(Color::Error),
@@ -525,6 +557,9 @@ impl BuilderCanvas {
             && *source == node.id
         {
             drawer = match preview {
+                Preview::Video(id, _) => {
+                    drawer.child(format!("Opened video {id} in the system player"))
+                }
                 Preview::Text(text) => drawer.child(text.clone()),
                 Preview::Image(image) => {
                     drawer.child(gpui::img(image.clone()).w_full().h(px(190.)))
