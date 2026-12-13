@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS attempts (
  state TEXT NOT NULL, expires INTEGER, idempotent INTEGER
 );
 CREATE TABLE IF NOT EXISTS canceled_launches (launch_key BLOB PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS remote_failures (
+ id BLOB PRIMARY KEY REFERENCES attempts(id), reason TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS remote_leases (
  id BLOB PRIMARY KEY REFERENCES attempts(id), worker BLOB NOT NULL
 );
@@ -387,6 +390,52 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         expected_sequence: u64,
         event: RunEvent,
     ) -> Result<Vec<Command>> {
+        self.apply_event(run, expected_sequence, event, None).await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn failure(
+        &self,
+        run: Uuid,
+    ) -> Result<Option<(String, crate::worker::WorkerError)>> {
+        use crate::worker::WorkerError;
+        let row = sqlx::query_as::<_, (String, Json<WorkerError>)>(
+            "SELECT json_extract(attempt,'$.node'),reason
+             FROM attempts JOIN remote_failures USING(id)
+             WHERE run=? ORDER BY remote_failures.rowid DESC LIMIT 1",
+        )
+        .bind(run)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(node, reason)| (node, reason.0)))
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn apply_with_failure(
+        &self,
+        run: Uuid,
+        expected_sequence: u64,
+        event: RunEvent,
+        reason: Option<crate::worker::WorkerError>,
+    ) -> Result<Vec<Command>> {
+        self.apply_event(
+            run,
+            expected_sequence,
+            event,
+            reason
+                .map(|reason| serde_json::to_string(&reason))
+                .transpose()?,
+        )
+        .await
+    }
+
+    async fn apply_event(
+        &self,
+        run: Uuid,
+        expected_sequence: u64,
+        event: RunEvent,
+        reason: Option<String>,
+    ) -> Result<Vec<Command>> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         match event {
             RunEvent::Retry(_) => return Err(StoreError::Denied.into()),
@@ -405,6 +454,16 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
                 ensure!(valid, StoreError::Stale);
             }
             _ => {}
+        }
+        if let Some(reason) = reason {
+            let RunEvent::Failed(attempt) = event else {
+                return Err(StoreError::Denied.into());
+            };
+            sqlx::query("INSERT INTO remote_failures(id,reason) VALUES(?,?)")
+                .bind(attempt)
+                .bind(reason)
+                .execute(&mut *transaction)
+                .await?;
         }
         let commands = Self::advance(
             &mut transaction,

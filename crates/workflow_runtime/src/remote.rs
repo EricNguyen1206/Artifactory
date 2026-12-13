@@ -555,7 +555,8 @@ impl Server {
 
     async fn control(&self, request: Request) -> Result<Reply> {
         let run = match &request {
-            Request::Activity { run }
+            Request::Failure { run }
+            | Request::Activity { run }
             | Request::Status { run }
             | Request::Cancel { run }
             | Request::Events { run, .. }
@@ -608,33 +609,6 @@ impl Server {
                 {
                     continue;
                 }
-                let file = if let Some(path) = file_path(node)? {
-                    let snapshot =
-                        tokio::fs::read(self.root.join(format!("{key}.snapshot"))).await?;
-                    ensure!(
-                        digest
-                            .ends_with(&format!(":{}", STANDARD.encode(Sha256::digest(&snapshot)))),
-                        CoordinatorError::Invalid
-                    );
-                    let mut files: Files = serde_json::from_slice(&snapshot)?;
-                    Some(files.remove(path).ok_or(CoordinatorError::Invalid)?)
-                } else {
-                    None
-                };
-                let artifacts = Artifacts::open(&self.root.join("artifacts"), scope)?;
-                let mut inputs = Vec::new();
-                let mut remaining = LIMIT;
-                for (id, output) in attempt.inputs.iter().chain(&attempt.flow_inputs) {
-                    let artifact = artifacts.lookup(output.id).await?;
-                    let bytes = artifacts.read(&artifact, remaining).await?;
-                    remaining -= artifact.size;
-                    let label = graph
-                        .nodes
-                        .iter()
-                        .find(|source| source.id == *id)
-                        .map_or(id, |source| &source.label);
-                    inputs.push((id.clone(), label.clone(), STANDARD.encode(bytes)));
-                }
                 // Size every slot for the largest tool the worker can run concurrently.
                 let slot_memory = if offer.tools.iter().any(|tool| tool == "bun") {
                     256 * LIMIT
@@ -660,13 +634,20 @@ impl Server {
                     .await
                 {
                     Ok(()) => {
-                        return Ok(Some(Lease {
-                            run,
-                            attempt,
-                            node: node.clone(),
-                            file,
-                            inputs,
-                        }));
+                        let id = attempt.id;
+                        match self
+                            .prepare_lease(run, key, &digest, &graph, node, attempt)
+                            .await
+                        {
+                            Ok(lease) => return Ok(Some(lease)),
+                            Err(error) => {
+                                let reason = error
+                                    .downcast::<WorkerError>()
+                                    .unwrap_or(WorkerError::InputUnavailable);
+                                self.record(run, RunEvent::Failed(id), Some(reason)).await?;
+                                break;
+                            }
+                        }
                     }
                     Err(error)
                         if matches!(
@@ -683,9 +664,61 @@ impl Server {
         Ok(None)
     }
 
-    async fn finish(&self, lease: Lease, output: Option<Output>) -> Result<()> {
+    async fn prepare_lease(
+        &self,
+        run: Uuid,
+        key: Uuid,
+        digest: &str,
+        graph: &workflow_core::GraphV2,
+        node: &Node,
+        attempt: Attempt,
+    ) -> Result<Lease> {
+        let scope = self.policy.destination.scope;
+        let file = if let Some(path) = file_path(node)? {
+            let snapshot = tokio::fs::read(self.root.join(format!("{key}.snapshot"))).await?;
+            ensure!(
+                digest.ends_with(&format!(":{}", STANDARD.encode(Sha256::digest(&snapshot)))),
+                CoordinatorError::Invalid
+            );
+            let mut files: Files = serde_json::from_slice(&snapshot)?;
+            Some(files.remove(path).ok_or(CoordinatorError::Invalid)?)
+        } else {
+            None
+        };
+        let artifacts = Artifacts::open(&self.root.join("artifacts"), scope)?;
+        let mut inputs = Vec::new();
+        let mut remaining = LIMIT;
+        for (id, output) in attempt.inputs.iter().chain(&attempt.flow_inputs) {
+            let artifact = artifacts.lookup(output.id).await?;
+            let bytes = artifacts.read(&artifact, remaining).await?;
+            remaining -= artifact.size;
+            let label = graph
+                .nodes
+                .iter()
+                .find(|source| source.id == *id)
+                .map_or(id, |source| &source.label);
+            inputs.push((id.clone(), label.clone(), STANDARD.encode(bytes)));
+        }
+        Ok(Lease {
+            run,
+            attempt,
+            node: node.clone(),
+            file,
+            inputs,
+        })
+    }
+
+    async fn finish(&self, lease: Lease, output: Result<Output, WorkerError>) -> Result<()> {
         let attempt = lease.attempt.id;
-        let event = if let Some(output) = output {
+        let output = match output {
+            Ok(output) => output,
+            Err(reason) => {
+                return self
+                    .record(lease.run, RunEvent::Failed(attempt), Some(reason))
+                    .await;
+            }
+        };
+        let event = {
             let bytes = STANDARD.decode(output.data)?;
             ensure!(
                 bytes.len() as u64 <= LIMIT
@@ -713,12 +746,18 @@ impl Server {
                     revision,
                 }],
             }
-        } else {
-            RunEvent::Failed(attempt)
         };
+        self.record(lease.run, event, None).await
+    }
+
+    async fn record(&self, run: Uuid, event: RunEvent, reason: Option<WorkerError>) -> Result<()> {
         loop {
-            let sequence = self.store.sequence(lease.run).await?;
-            match self.store.apply(lease.run, sequence, event.clone()).await {
+            let sequence = self.store.sequence(run).await?;
+            match self
+                .store
+                .apply_with_failure(run, sequence, event.clone(), reason)
+                .await
+            {
                 Err(error) if error.downcast_ref() == Some(&StoreError::Conflict) => continue,
                 result => return result.map(|_| ()),
             }
@@ -877,13 +916,11 @@ async fn poll(peer: &Peer, offer: &WorkerOffer) -> Result<()> {
     )
     .await?;
     if let Some(lease) = receive::<Option<Lease>>(&mut stream).await? {
-        let output = match execute(offer, lease).await {
-            Ok(output) => Some(output),
-            Err(_) => {
-                eprintln!("Workflow step failed");
-                None
-            }
-        };
+        let output = execute(offer, lease).await.map_err(|error| {
+            error
+                .downcast::<WorkerError>()
+                .unwrap_or(WorkerError::Failed)
+        });
         send(&mut stream, &serde_json::to_vec(&output)?).await?;
         ensure!(
             receive::<bool>(&mut stream).await?,
@@ -911,8 +948,8 @@ pub async fn worker(root: &Path) -> Result<()> {
         sleep(Duration::from_millis(500)).await;
     }
 }
-#[cfg(test)]
-mod coordinator_ownership {
+#[cfg(any(test, feature = "test-support"))]
+pub mod coordinator_ownership {
     use super::*;
     use workflow_core::WorkflowGraph;
 
@@ -1058,13 +1095,17 @@ mod coordinator_ownership {
         );
         Ok(())
     }
-    struct Fixture {
+    pub struct Fixture {
         _temporary: tempfile::TempDir,
+        #[cfg(test)]
         root: PathBuf,
-        launch: Launch,
-        client: Coordinator,
+        pub launch: Launch,
+        pub client: Coordinator,
+        #[cfg(test)]
         local: Coordinator,
+        #[cfg(test)]
         local_store: PathBuf,
+        #[cfg(test)]
         store: PathBuf,
         workers: Vec<(Peer, WorkerOffer)>,
         server: tokio::task::JoinHandle<Result<()>>,
@@ -1140,7 +1181,7 @@ mod coordinator_ownership {
     }
 
     impl Fixture {
-        async fn start() -> Result<Self> {
+        pub async fn start() -> Result<Self> {
             let temporary = tempfile::tempdir()?;
             let root = temporary.path();
             use std::os::unix::fs::PermissionsExt;
@@ -1228,22 +1269,30 @@ mod coordinator_ownership {
             fs::write(project.join("AGENTS.md"), "first")?;
             fs::write(project.join("second.txt"), "second")?;
             let launch = launch(&project, scope, server, worker, laptop)?;
+            #[cfg(test)]
             let local_store = root.join("runs.sqlite");
+            #[cfg(test)]
             Store::open(&local_store).await?;
             let client = Coordinator::remote(root, &launch)?;
+            #[cfg(test)]
             let local = Coordinator::new(root, profile)?;
             Ok(Self {
+                #[cfg(test)]
                 root: server_root.clone(),
                 _temporary: temporary,
                 launch,
                 client,
+                #[cfg(test)]
                 local,
+                #[cfg(test)]
                 local_store,
+                #[cfg(test)]
                 store: server_root.join("runs.sqlite"),
                 workers,
                 server: handle,
             })
         }
+        #[cfg(test)]
         async fn snapshot_bytes(&self) -> Result<u64> {
             let mut total = 0;
             for entry in fs::read_dir(&self.root)? {
@@ -1258,6 +1307,7 @@ mod coordinator_ownership {
             }
             Ok(total)
         }
+        #[cfg(test)]
         async fn run_count(&self, path: &Path) -> Result<i64> {
             use sqlx::Connection;
             let mut database = sqlx::SqliteConnection::connect_with(
@@ -1268,6 +1318,7 @@ mod coordinator_ownership {
                 .fetch_one(&mut database)
                 .await?)
         }
+        #[cfg(test)]
         async fn wait_for_runs(&self, count: i64) -> Result<()> {
             timeout(Duration::from_secs(4), async {
                 while self.run_count(&self.store).await? != count {
@@ -1277,13 +1328,72 @@ mod coordinator_ownership {
             })
             .await?
         }
-        async fn poll(&self, laptop: bool) -> Result<()> {
+        pub async fn poll(&self, laptop: bool) -> Result<()> {
             let (peer, offer) = self
                 .workers
                 .get(usize::from(laptop))
                 .context("missing worker")?;
             poll(peer, offer).await
         }
+    }
+
+    impl Fixture {
+        pub fn stale_client(&self) -> Result<Coordinator> {
+            let mut client = self.client.clone();
+            client.remote.as_mut().context("remote")?.certificate =
+                CertificateDer::from_pem_file(self._temporary.path().join("server/editor.pem"))?;
+            Ok(client)
+        }
+
+        pub async fn report_worker_failure(&self, reason: WorkerError) -> Result<()> {
+            let (peer, offer) = self.workers.first().context("worker")?;
+            let mut stream = peer.connect().await?;
+            send(
+                &mut stream,
+                &serde_json::to_vec(&Message::Poll(offer.clone()))?,
+            )
+            .await?;
+            receive::<Option<Lease>>(&mut stream)
+                .await?
+                .context("no attempt")?;
+            send(
+                &mut stream,
+                &serde_json::to_vec(&Result::<Output, WorkerError>::Err(reason))?,
+            )
+            .await?;
+            ensure!(receive::<bool>(&mut stream).await?, "No acknowledgment");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn broken_snapshot_does_not_starve_other_runs() -> Result<()> {
+        let fixture = Fixture::start().await?;
+        let launch = &fixture.launch;
+        let client = &fixture.client;
+        let bad = client
+            .submit_approved(launch, &preflight(launch).await?)
+            .await?;
+        fs::remove_file(fixture.root.join(format!("{}.snapshot", launch.key)))?;
+        let mut next = launch.clone();
+        next.key = Uuid::new_v4();
+        let good = client
+            .submit_approved(&next, &preflight(&next).await?)
+            .await?;
+        fixture.poll(false).await?;
+        assert_eq!(
+            client.status(bad).await?,
+            Some(workflow_core::RunStatus::Failed)
+        );
+        assert_eq!(
+            client.failure(bad).await?,
+            Some(("agents_md".into(), WorkerError::InputUnavailable))
+        );
+        assert!(matches!(
+            client.events(good, 1).await?.as_slice(),
+            [RunEvent::Succeeded { .. }]
+        ));
+        Ok(())
     }
 
     #[tokio::test]
@@ -1396,7 +1506,11 @@ mod coordinator_ownership {
             Some(run)
         );
         let output = execute(offer, lease).await?;
-        send(&mut stream, &serde_json::to_vec(&Some(output))?).await?;
+        send(
+            &mut stream,
+            &serde_json::to_vec(&Result::<_, WorkerError>::Ok(output))?,
+        )
+        .await?;
         assert!(receive::<bool>(&mut stream).await.is_err());
         assert_eq!(
             fixture.client.events(run, 0).await?,

@@ -58,6 +58,7 @@ pub(crate) enum Request {
     Ping,
     Pending { run: Uuid },
     Activity { run: Uuid },
+    Failure { run: Uuid },
     Status { run: Uuid },
     Cancel { run: Uuid },
     Dispatch(Box<Dispatch>),
@@ -71,6 +72,7 @@ pub(crate) enum Reply {
     Status(Option<RunStatus>),
     Pending(Vec<workflow_core::Attempt>),
     Activity(Vec<(Uuid, String, bool)>),
+    Failure(Option<(String, WorkerError)>),
     Run(Uuid),
     Events {
         page: Vec<RunEvent>,
@@ -402,6 +404,13 @@ impl Coordinator {
         }
     }
 
+    pub async fn failure(&self, run: Uuid) -> Result<Option<(String, WorkerError)>> {
+        match self.call(Request::Failure { run }).await? {
+            Reply::Failure(reason) => Ok(reason),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
     pub async fn activity(&self, run: Uuid) -> Result<Vec<(Uuid, String, bool)>> {
         match self.call(Request::Activity { run }).await? {
             Reply::Activity(activity) => Ok(activity),
@@ -580,6 +589,13 @@ pub(crate) async fn handle(store: &Store, profile: Uuid, request: Request) -> Re
                     Err(error) => return Err(error),
                 }
             }
+        }
+        Request::Failure { run } => {
+            ensure!(
+                store.owns_run(profile, run).await?,
+                CoordinatorError::Denied
+            );
+            Ok(Reply::Failure(store.failure(run).await?))
         }
         Request::Activity { run } => {
             ensure!(

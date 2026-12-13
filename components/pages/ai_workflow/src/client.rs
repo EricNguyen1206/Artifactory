@@ -64,6 +64,15 @@ pub(crate) struct ApprovedRun {
     provider: Option<ProviderRef>,
     pub preview: Option<std::sync::Arc<workflow_runtime::remote::TransferPreview>>,
 }
+#[derive(Debug)]
+pub(crate) struct ConnectionFailed;
+
+impl std::fmt::Display for ConnectionFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Could not connect to the workflow coordinator")
+    }
+}
+
 pub(crate) struct RunReport {
     pub run: Uuid,
     pub status: RunStatus,
@@ -217,18 +226,47 @@ impl ApprovedRun {
         })
     }
 
-    pub async fn execute(
-        &self,
-        client: Coordinator,
-        cancel: CancellationToken,
-        mut progress: impl FnMut(RunDelta),
-    ) -> Result<RunReport> {
+    pub async fn connect_and_submit(self) -> Result<(Coordinator, Uuid)> {
+        let client = if self.remote() {
+            self.server_client()
+        } else {
+            connect_local(self.scope.profile).await
+        }
+        .context(ConnectionFailed)?;
+        let run = self.submit(&client).await?;
+        Ok((client, run))
+    }
+
+    pub async fn submit(&self, client: &Coordinator) -> Result<Uuid> {
         if self.remote() {
             let preview = self
                 .preview
                 .as_ref()
                 .context("Review the snapshot before transfer")?;
-            let run = client.submit_approved(&self.launch, preview).await?;
+            client.submit_approved(&self.launch, preview).await
+        } else {
+            client.submit(self.launch.clone()).await
+        }
+    }
+
+    pub async fn execute(
+        &self,
+        client: Coordinator,
+        cancel: CancellationToken,
+        progress: impl FnMut(RunDelta),
+    ) -> Result<RunReport> {
+        let run = self.submit(&client).await?;
+        self.monitor(client, run, cancel, progress).await
+    }
+
+    pub async fn monitor(
+        &self,
+        client: Coordinator,
+        run: Uuid,
+        cancel: CancellationToken,
+        mut progress: impl FnMut(RunDelta),
+    ) -> Result<RunReport> {
+        if self.remote() {
             let mut cursor = 0;
             let mut announced = std::collections::HashSet::new();
             loop {
@@ -269,13 +307,19 @@ impl ApprovedRun {
                         run,
                         status,
                         diffs: Vec::new(),
-                        failure: None,
+                        failure: if status == RunStatus::Failed {
+                            client
+                                .failure(run)
+                                .await?
+                                .map(|(node, reason)| format!("{node} · {reason}"))
+                        } else {
+                            None
+                        },
                     });
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         }
-        let run = client.submit(self.launch.clone()).await?;
         let mut failure = None;
         let mut cursor = 0;
         let mut forced_exit = None;
@@ -375,6 +419,48 @@ fn collect_diffs(events: &[RunEvent], diffs: &mut Vec<Uuid>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn coordinator_ownership_remote_failure_is_visible() -> Result<()> {
+        use workflow_runtime::{
+            remote::{coordinator_ownership::Fixture, preflight},
+            worker::WorkerError,
+        };
+        let fixture = Fixture::start().await?;
+        for reason in [
+            WorkerError::IsolationUnavailable,
+            WorkerError::Quota,
+            WorkerError::InputUnavailable,
+        ] {
+            let mut launch = fixture.launch.clone();
+            launch.key = Uuid::new_v4();
+            let root = PathBuf::from(launch.revision.cwd.as_deref().context("root")?);
+            if reason == WorkerError::InputUnavailable {
+                std::fs::write(root.join("AGENTS.md"), [255, 254])?;
+            }
+            let mut approved = ApprovedRun::new(launch, root, None)?;
+            let preview = preflight(&approved.launch).await?;
+            fixture
+                .client
+                .submit_approved(&approved.launch, &preview)
+                .await?;
+            approved.preview = Some(std::sync::Arc::new(preview));
+            let node = if reason == WorkerError::InputUnavailable {
+                fixture.poll(false).await?;
+                fixture.poll(true).await?;
+                "implement"
+            } else {
+                fixture.report_worker_failure(reason).await?;
+                "agents_md"
+            };
+            let report = approved
+                .execute(fixture.client.clone(), CancellationToken::new(), |_| {})
+                .await?;
+            assert_eq!(report.status, RunStatus::Failed);
+            assert_eq!(report.failure, Some(format!("{node} · {reason}")));
+        }
+        Ok(())
+    }
 
     #[gpui::test]
     async fn local_reconnect_profile_switch_blocks_launch_before_starting_helper(

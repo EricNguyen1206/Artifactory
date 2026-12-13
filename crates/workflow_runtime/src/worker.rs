@@ -36,6 +36,8 @@ pub enum WorkerError {
     Canceled,
     #[error("Step deadline exceeded")]
     Timeout,
+    #[error("Step input is unavailable or damaged. Check the snapshot and upstream artifacts")]
+    InputUnavailable,
     #[error("Step exceeded the byte limit")]
     Quota,
     #[error("Step failed. Check workspace files and tool availability")]
@@ -476,7 +478,11 @@ impl Worker {
         for (id, label, artifact) in &job.inputs {
             let bytes = self.artifacts.read(artifact, remaining).await?;
             remaining -= artifact.size;
-            inputs.push((id.as_str(), label.as_str(), String::from_utf8(bytes)?));
+            inputs.push((
+                id.as_str(),
+                label.as_str(),
+                String::from_utf8(bytes).map_err(|_| WorkerError::InputUnavailable)?,
+            ));
         }
         let context = inputs
             .iter()

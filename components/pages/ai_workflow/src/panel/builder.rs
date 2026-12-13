@@ -257,17 +257,17 @@ impl Drop for RunControls {
 #[cfg(unix)]
 impl WorkflowPanel {
     fn launch_builder(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
-        self.launch_builder_with(client::connect_local, window, cx)
+        self.launch_builder_with(ApprovedRun::connect_and_submit, window, cx)
     }
 
     fn launch_builder_with<F>(
         &mut self,
-        connect: impl FnOnce(Uuid) -> F + 'static,
+        submit: impl FnOnce(ApprovedRun) -> F + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()>
     where
-        F: std::future::Future<Output = Result<client::Coordinator>> + Send + 'static,
+        F: std::future::Future<Output = Result<(client::Coordinator, Uuid)>> + Send + 'static,
     {
         let root = self.project_root.clone().context("Open a local project")?;
         let provider = self.builder.provider;
@@ -364,13 +364,27 @@ impl WorkflowPanel {
                     return Ok(None);
                 }
                 this.update(cx, |panel, cx| {
-                    panel.builder.editable()?;
-                    ensure!(
-                        panel.builder.graph()?.id == approved.launch.revision.id
-                            && panel.builder.graph()?.revision == approved.launch.revision.revision
-                            && panel.builder.document == panel.builder.saved,
-                        "Review this changed revision again"
-                    );
+                    let document = if retrying {
+                        let monitor = panel.builder.run.monitor.as_ref()
+                            .filter(|monitor| monitor.key == key)
+                            .context("Missing original run document")?;
+                        ensure!(
+                            panel.builder.library.as_ref().is_some_and(|library| library.owns(&monitor.document)),
+                            "Switch back to the original workspace"
+                        );
+                        monitor.document.clone()
+                    } else {
+                        panel.builder.editable()?;
+                        let document = panel.builder.graph()?;
+                        ensure!(
+                            document.id == approved.launch.revision.id
+                                && document.revision == approved.launch.revision.revision
+                                && document.coordinator == approved.launch.owner
+                                && panel.builder.document == panel.builder.saved,
+                            "Review this changed revision again"
+                        );
+                        document.clone()
+                    };
                     panel.builder.run.active = Some((approved.clone(), token.clone()));
                     panel.builder.run.message = if remote {
                         "Server run · waiting for enrolled workers…"
@@ -378,7 +392,6 @@ impl WorkflowPanel {
                         "Running locally…"
                     }.into();
                     panel.builder.run.diffs.clear();
-                    let document = panel.builder.graph()?.clone();
                     let mut previous = Activity::default();
                     previous.start(&document);
                     panel.builder.run.monitor = Some(Monitor {
@@ -406,19 +419,24 @@ impl WorkflowPanel {
                 if token.is_cancelled() {
                     return Ok(None);
                 }
-                let client = if remote {
-                    let approved = approved.clone();
-                    gpui_tokio::Tokio::spawn_result(cx, async move {
-                        approved.server_client()
-                    }).await?
-                } else {
-                    gpui_tokio::Tokio::spawn_result(cx, connect(profile)).await?
-                };
+                let submission = gpui_tokio::Tokio::spawn_result(cx, submit(approved.clone())).await;
+                if let Err(error) = &submission {
+                    uncertain = retrying || !(error.is::<client::ConnectionFailed>() || matches!(
+                        error.downcast_ref(),
+                        Some(
+                            client::CoordinatorError::Invalid
+                                | client::CoordinatorError::Denied
+                                | client::CoordinatorError::Conflict
+                        )
+                    ));
+                }
+                let (client, run) = submission?;
+                // Once the coordinator commits, even a denied status read must preserve ownership.
                 uncertain = true;
                 let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
                 let task = gpui_tokio::Tokio::spawn_result(cx, async move {
                     approved
-                        .execute(client, token, move |delta| {
+                        .monitor(client, run, token, move |delta| {
                             if sender.send(delta).is_err() {
                                 log::debug!("Workflow monitor closed");
                             }
@@ -446,18 +464,6 @@ impl WorkflowPanel {
                 Ok(Some(report))
             }
             .await;
-            if !retrying && result.as_ref().err().is_some_and(|error| {
-                matches!(
-                    error.downcast_ref(),
-                    Some(
-                        client::CoordinatorError::Invalid
-                            | client::CoordinatorError::Denied
-                            | client::CoordinatorError::Conflict
-                    )
-                )
-            }) {
-                uncertain = false;
-            }
             let release = if pinned && !uncertain {
                 store
                     .update(cx, |store, cx| store.release_workflow(key, cx))
@@ -2662,6 +2668,150 @@ mod builder_canvas {
 
     #[cfg(unix)]
     #[gpui::test]
+    async fn coordinator_ownership_reconnect_after_saved_owner_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        reconnect_after_edit(true, cx).await.expect("reconnect");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn coordinator_ownership_denial_after_commit(cx: &mut gpui::TestAppContext) {
+        reconnect_after_edit(false, cx)
+            .await
+            .expect("monitor denial");
+    }
+
+    #[cfg(unix)]
+    async fn reconnect_after_edit(lose_ack: bool, cx: &mut gpui::TestAppContext) -> Result<()> {
+        use gpui_tokio::Tokio;
+        use workflow_runtime::{remote::coordinator_ownership::Fixture, worker::WorkerError};
+        cx.executor().allow_parking();
+        let files = ::fs::FakeFs::new(cx.executor());
+        let (root, panel, _view, window) = native_fixture(cx);
+        let store = window.update(|_, cx| {
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            extension::init(cx);
+            gpui_tokio::init(cx);
+            extension_host::init(
+                extension::ExtensionHostProxy::global(cx),
+                files.clone(),
+                ::client::Client::new(http_client::FakeHttpClient::with_200_response()),
+                node_runtime::NodeRuntime::unavailable(),
+                cx,
+            );
+            ExtensionStore::global(cx)
+        });
+        files.insert_tree("/builder",serde_json::json!({
+            "extension.toml":include_str!("../../../../../extensions/workflow-builder/extension.toml"),
+            "workflow.json":include_str!("../../../../../extensions/workflow-builder/workflow.json")
+        })).await;
+        store
+            .update(window, |store, cx| {
+                store.install_workflow("/builder".into(), cx)
+            })
+            .await?;
+        let fixture = window
+            .update(|_, cx| Tokio::spawn_result(cx, Fixture::start()))
+            .await?;
+        let original = fixture.launch.revision.clone();
+        std::fs::write(root.path().join("AGENTS.md"), "first")?;
+        std::fs::write(root.path().join("second.txt"), "second")?;
+        let client = fixture.client.clone();
+        let stale = fixture.stale_client()?;
+        let (key, task) = window.update(|window, cx| {
+            panel.update(cx, |panel, cx| -> Result<_> {
+                let state = &mut panel.builder;
+                let library = state.library.as_mut().context("library")?;
+                library.profile = original.profile;
+                library.workspace = original.workspace.context("workspace")?;
+                state.document = Some(original.clone());
+                state.saved = state.document.clone();
+                state.package = Some(
+                    ExtensionStore::global(cx)
+                        .read(cx)
+                        .workflow_contribution()
+                        .context("package")?,
+                );
+                panel.launch_builder_with(
+                    move |approved: ApprovedRun| async move {
+                        let run = approved.submit(&client).await?;
+                        if lose_ack {
+                            return Err(client::CoordinatorError::Unavailable.into());
+                        }
+                        Ok((stale, run))
+                    },
+                    window,
+                    cx,
+                )?;
+                let controls = &mut panel.builder.run;
+                Ok((
+                    controls.active.as_ref().context("active")?.0.launch.key,
+                    controls.task.take().context("task")?,
+                ))
+            })
+        })?;
+        window
+            .condition(&panel, |panel, _| {
+                panel.builder.run.message == "Review file transfer"
+                    || panel.builder.run.active.is_none()
+            })
+            .await;
+        window.simulate_prompt_answer("Transfer and run");
+        task.await;
+        let client = fixture.client.clone();
+        let _server = window
+            .update(|_, cx| {
+                Tokio::spawn_result(cx, async move {
+                    fixture.report_worker_failure(WorkerError::Quota).await?;
+                    Ok(fixture)
+                })
+            })
+            .await?;
+        let retry = window.update(|window, cx| {
+            panel.update(cx, |panel, cx| -> Result<_> {
+                let state = &mut panel.builder;
+                assert_eq!(
+                    state.run.active.as_ref().map(|(run, _)| run.launch.key),
+                    Some(key),
+                    "{}",
+                    state.run.message
+                );
+                state.select_coordinator(None)?;
+                state.document.as_mut().context("document")?.revision += 1;
+                state.saved = state.document.clone();
+                panel.launch_builder_with(
+                    move |approved: ApprovedRun| async move {
+                        ensure!(approved.launch.key == key, "launch key changed");
+                        let run = approved.submit(&client).await?;
+                        Ok((client, run))
+                    },
+                    window,
+                    cx,
+                )?;
+                panel.builder.run.task.take().context("retry")
+            })
+        })?;
+        retry.await;
+        panel.read_with(window, |panel, _| -> Result<()> {
+            let controls = &panel.builder.run;
+            assert!(controls.active.is_none(), "{}", controls.message);
+            assert!(
+                controls.message.contains("byte limit"),
+                "{}",
+                controls.message
+            );
+            assert_eq!(
+                controls.monitor.as_ref().context("monitor")?.document,
+                original
+            );
+            assert_eq!(panel.builder.graph()?.coordinator, CoordinatorRef::Local);
+            Ok(())
+        })
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
     async fn coordinator_ownership_denied_transfer(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let files = ::fs::FakeFs::new(cx.executor());
@@ -3587,7 +3737,14 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         let (launch, scope, task) = window.update(|window, cx| {
             panel.update(cx, |panel, cx| -> Result<_> {
                 let connection = client.clone();
-                panel.launch_builder_with(move |_| async move { Ok(connection) }, window, cx)?;
+                panel.launch_builder_with(
+                    move |approved| async move {
+                        let run = approved.submit(&connection).await?;
+                        Ok((connection, run))
+                    },
+                    window,
+                    cx,
+                )?;
                 let controls = &mut panel.builder.run;
                 let (run, _) = controls.active.as_ref().context("No access request")?;
                 Ok((
