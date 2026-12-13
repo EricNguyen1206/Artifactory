@@ -504,39 +504,87 @@ async fn request(
         })
         .await?;
     let url = target.url().ok_or(WorkerError::Denied)?;
-    let read = matches!(target, Target::Url { .. } | Target::S3 { .. });
-    let mut request = if read {
-        client.get(url)
-    } else {
-        let body = if let Target::Mcp { tool, .. } = target {
-            let arguments: Value = serde_json::from_slice(&body)?;
-            serde_json::to_vec(&json!({
-                "jsonrpc":"2.0",
-                "id":1,
-                "method":"tools/call",
-                "params":{"name":tool,"arguments":arguments}
-            }))?
-        } else {
-            body
+    let output = if let Target::Mcp { tool, bearer, .. } = target {
+        let mut session = Mcp {
+            client,
+            url,
+            bearer: bearer.as_deref(),
+            session: None,
+            limit,
         };
-        ensure!(body.len() as u64 <= limit, WorkerError::Quota);
-        client
-            .post(url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream")
-            .body(body)
+        let result = session.call(tool, &body, execution).await;
+        if session.session.is_some() {
+            let cleanup = session.request(reqwest::Method::DELETE).send();
+            let result = tokio::time::timeout(std::time::Duration::from_secs(1), cleanup).await;
+            if !matches!(result, Ok(Ok(reply)) if reply.status().is_success() || reply.status().as_u16()==405)
+            {
+                eprintln!("Workflow MCP session cleanup could not be confirmed");
+            }
+        }
+        result?
+    } else {
+        let read = matches!(target, Target::Url { .. } | Target::S3 { .. });
+        let mut request = if read {
+            client.get(url)
+        } else {
+            client
+                .post(url)
+                .header("Content-Type", "application/json")
+                .body(body)
+        };
+        if let Some(token) = target.bearer() {
+            request = request.bearer_auth(token);
+        }
+        let request = request.build()?;
+        let response = send(client, request, read, execution).await?;
+        let bytes = receive(response, limit, None).await?;
+        if matches!(target, Target::N8n { .. }) {
+            #[derive(Deserialize)]
+            struct Reply {
+                output: String,
+            }
+            serde_json::from_slice::<Reply>(&bytes)?.output.into_bytes()
+        } else {
+            bytes
+        }
     };
+    let text = std::str::from_utf8(&output)?;
     if let Some(token) = target.bearer() {
-        request = request.bearer_auth(token);
+        ensure!(!text.contains(token), WorkerError::Denied);
     }
-    let request = request.build()?;
+    if matches!(target, Target::S3 { .. }) {
+        let url = url::Url::parse(url)?;
+        for (key, value) in url.query_pairs() {
+            if key.eq_ignore_ascii_case("X-Amz-Signature")
+                || key.eq_ignore_ascii_case("X-Amz-Security-Token")
+            {
+                ensure!(
+                    !value.is_empty()
+                        && !text.contains(value.as_ref())
+                        && !url::form_urlencoded::parse(&output)
+                            .any(|(name, field)| name.contains(value.as_ref())
+                                || field.contains(value.as_ref())),
+                    WorkerError::Denied
+                );
+            }
+        }
+    }
+    Ok(output)
+}
+
+async fn send(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    read: bool,
+    execution: &mut Execution<'_>,
+) -> Result<reqwest::Response> {
     if read {
         execution.claim(Effect::Idempotent).await?;
     } else {
         execution.claim(Effect::Write).await?;
         execution.phase = Phase::WriteStarted;
     }
-    let mut response = client.execute(request).await.map_err(|error| {
+    let response = client.execute(request).await.map_err(|error| {
         if error.is_connect() {
             execution.phase = Phase::Claimed;
             WorkerError::Unavailable
@@ -546,69 +594,220 @@ async fn request(
             WorkerError::Uncertain
         }
     })?;
-    let status = response.status();
-    if matches!(status.as_u16(), 401 | 403) {
+    if matches!(response.status().as_u16(), 401 | 403) {
         execution.phase = Phase::Claimed;
         return Err(WorkerError::Authentication.into());
     }
-    ensure!(!status.is_redirection(), WorkerError::Denied);
+    ensure!(!response.status().is_redirection(), WorkerError::Denied);
     ensure!(
-        status.is_success(),
+        response.status().is_success(),
         if read {
             WorkerError::Failed
         } else {
             WorkerError::Uncertain
         }
     );
+    Ok(response)
+}
+
+async fn receive(
+    mut response: reqwest::Response,
+    limit: u64,
+    stream_id: Option<u64>,
+) -> Result<Vec<u8>> {
     ensure!(
         response.content_length().is_none_or(|size| size <= limit),
         WorkerError::Quota
     );
     let mut bytes = Vec::new();
+    let mut received = 0;
+    let mut stream = EventStream::default();
     while let Some(chunk) = response.chunk().await? {
-        ensure!(
-            (bytes.len() + chunk.len()) as u64 <= limit,
-            WorkerError::Quota
-        );
-        bytes.extend_from_slice(&chunk);
-    }
-    let output = match target {
-        Target::N8n { .. } => {
-            #[derive(Deserialize)]
-            struct Reply {
-                output: String,
+        received += chunk.len() as u64;
+        ensure!(received <= limit, WorkerError::Quota);
+        if let Some(id) = stream_id {
+            if let Some(result) = stream.push(&chunk, id)? {
+                return Ok(result);
             }
-            serde_json::from_slice::<Reply>(&bytes)?.output.into_bytes()
+        } else {
+            bytes.extend_from_slice(&chunk);
         }
-        Target::Mcp { .. } => {
-            let response: Value = serde_json::from_slice(&bytes)?;
-            ensure!(
-                response["jsonrpc"] == "2.0"
-                    && response["id"] == 1
-                    && response.get("error").is_none()
-                    && response["result"]["isError"] != true
-                    && response["result"]["content"].is_array(),
-                WorkerError::Failed
-            );
-            serde_json::to_vec(&response["result"]["content"])?
+    }
+    ensure!(stream_id.is_none(), WorkerError::Failed);
+    Ok(bytes)
+}
+
+#[derive(Default)]
+struct EventStream {
+    line: Vec<u8>,
+    data: Vec<u8>,
+    carriage_return: bool,
+}
+
+impl EventStream {
+    fn push(&mut self, chunk: &[u8], id: u64) -> Result<Option<Vec<u8>>> {
+        for &byte in chunk {
+            let previous = self.carriage_return;
+            self.carriage_return = byte == b'\r';
+            if byte == b'\n' && previous {
+                continue;
+            }
+            if !matches!(byte, b'\r' | b'\n') {
+                self.line.push(byte);
+                continue;
+            }
+            if self.line.is_empty() {
+                if !self.data.is_empty() {
+                    let message: Value = serde_json::from_slice(&self.data)?;
+                    if message["id"] == id {
+                        return Ok(Some(std::mem::take(&mut self.data)));
+                    }
+                    self.data.clear();
+                }
+            } else if let Some(value) = self.line.strip_prefix(b"data:") {
+                if !self.data.is_empty() {
+                    self.data.push(b'\n');
+                }
+                self.data
+                    .extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
+            }
+            self.line.clear();
         }
-        _ => bytes,
-    };
-    let signature = if matches!(target, Target::S3 { .. }) {
-        url::Url::parse(url)?
-            .query_pairs()
-            .find(|(key, _)| key == "X-Amz-Signature")
-            .map(|(_, value)| value.into_owned())
-    } else {
-        None
-    };
-    if let Some(token) = target.bearer().or(signature.as_deref()) {
+        Ok(None)
+    }
+}
+
+const MCP_VERSION: &str = "2025-11-25";
+
+struct Mcp<'a> {
+    client: &'a reqwest::Client,
+    url: &'a str,
+    bearer: Option<&'a str>,
+    session: Option<reqwest::header::HeaderValue>,
+    limit: u64,
+}
+
+impl Mcp<'_> {
+    fn request(&self, method: reqwest::Method) -> reqwest::RequestBuilder {
+        let mut request = self
+            .client
+            .request(method, self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", MCP_VERSION);
+        if let Some(token) = self.bearer {
+            request = request.bearer_auth(token);
+        }
+        if let Some(session) = &self.session {
+            request = request.header("MCP-Session-Id", session);
+        }
+        request
+    }
+
+    fn post(&self, payload: Value) -> Result<reqwest::Request> {
+        let body = serde_json::to_vec(&payload)?;
+        ensure!(body.len() as u64 <= self.limit, WorkerError::Quota);
+        Ok(self
+            .request(reqwest::Method::POST)
+            .header("Content-Type", "application/json")
+            .body(body)
+            .build()?)
+    }
+
+    async fn setup(&self, message: Value) -> Result<reqwest::Response> {
+        let response = self
+            .client
+            .execute(self.post(message)?)
+            .await
+            .map_err(|_| WorkerError::Unavailable)?;
         ensure!(
-            !std::str::from_utf8(&output)?.contains(token),
+            !matches!(response.status().as_u16(), 401 | 403),
+            WorkerError::Authentication
+        );
+        ensure!(!response.status().is_redirection(), WorkerError::Denied);
+        ensure!(response.status().is_success(), WorkerError::Failed);
+        Ok(response)
+    }
+
+    async fn result(&self, response: reqwest::Response, id: u64) -> Result<Value> {
+        let media_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|header| header.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .ok_or(WorkerError::Failed)?;
+        let stream = match media_type.trim().to_ascii_lowercase().as_str() {
+            "application/json" => None,
+            "text/event-stream" => Some(id),
+            _ => return Err(WorkerError::Failed.into()),
+        };
+        let bytes = receive(response, self.limit, stream).await?;
+        let mut message: Value = serde_json::from_slice(&bytes)?;
+        ensure!(
+            message["jsonrpc"] == "2.0"
+                && message["id"] == id
+                && message.get("error").is_none()
+                && message["result"].is_object(),
+            WorkerError::Failed
+        );
+        Ok(message["result"].take())
+    }
+
+    async fn call(
+        &mut self,
+        tool: &str,
+        body: &[u8],
+        execution: &mut Execution<'_>,
+    ) -> Result<Vec<u8>> {
+        let init = self
+            .setup(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "wu-workflow", "version": env!("CARGO_PKG_VERSION")}
+                }
+            }))
+            .await?;
+        let mut session = init.headers().get("mcp-session-id").cloned();
+        if let Some(value) = &mut session {
+            ensure!(
+                !value.is_empty() && value.as_bytes().iter().all(u8::is_ascii_graphic),
+                WorkerError::Denied
+            );
+            value.set_sensitive(true);
+        }
+        let server = self.result(init, 1).await?;
+        ensure!(
+            server["protocolVersion"] == MCP_VERSION && server["capabilities"]["tools"].is_object(),
             WorkerError::Denied
         );
+        self.session = session;
+        let ready = self
+            .setup(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await?;
+        ensure!(ready.status().as_u16() == 202, WorkerError::Failed);
+        let arguments: Value = serde_json::from_slice(body)?;
+        let request = self.post(json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":tool,"arguments":arguments}
+        }))?;
+        let response = send(self.client, request, false, execution).await?;
+        let result = self.result(response, 2).await?;
+        ensure!(
+            result["isError"] != true && result["content"].is_array(),
+            WorkerError::Failed
+        );
+        let output = serde_json::to_vec(&result["content"])?;
+        if let Some(session) = &self.session {
+            ensure!(
+                !std::str::from_utf8(&output)?.contains(session.to_str()?),
+                WorkerError::Denied
+            );
+        }
+        Ok(output)
     }
-    Ok(output)
 }
 
 struct ProcessGroup(rustix::process::Pid);
@@ -740,6 +939,25 @@ mod adapter_contract {
         ))
     }
 
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> Result<String> {
+        let mut request = Vec::new();
+        loop {
+            request.push(socket.read_u8().await?);
+            if request.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let headers = String::from_utf8(request)?;
+        let size = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap_or("0")
+            .parse()?;
+        let mut body = vec![0; size];
+        socket.read_exact(&mut body).await?;
+        Ok(headers + &String::from_utf8(body)?)
+    }
+
     async fn server(
         reply: &'static str,
     ) -> Result<(String, tokio::task::JoinHandle<Result<String>>)> {
@@ -747,27 +965,13 @@ mod adapter_contract {
         let address = format!("http://{}/hook", listener.local_addr()?);
         let capture = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await?;
-            let mut request = Vec::new();
-            loop {
-                request.push(socket.read_u8().await?);
-                if request.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let headers = String::from_utf8(request)?;
-            let size = headers
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-                .unwrap_or("0")
-                .parse()?;
-            let mut body = vec![0; size];
-            socket.read_exact(&mut body).await?;
+            let request = read_request(&mut socket).await?;
             if reply.is_empty() {
                 socket.read_to_end(&mut Vec::new()).await?;
             } else {
                 socket.write_all(reply.as_bytes()).await?;
             }
-            Ok(headers + &String::from_utf8(body)?)
+            Ok(request)
         });
         Ok((address, capture))
     }
@@ -946,35 +1150,12 @@ mod adapter_contract {
     }
 
     #[tokio::test]
-    async fn http_mcp_and_signed_s3() -> Result<()> {
+    async fn http_and_signed_s3() -> Result<()> {
         let root = tempfile::tempdir()?;
         let (url, capture) = server("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nresult").await?;
         let (worker, job) = fixture(root.path(), Target::Http { url, bearer: None })?;
         worker.invoke_adapter(job, CancellationToken::new()).await?;
         assert!(capture.await??.starts_with("POST /hook "));
-        let (url,capture)=server("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}").await?;
-        let (worker, job) = fixture(
-            root.path(),
-            Target::Mcp {
-                url,
-                bearer: None,
-                tool: "list".into(),
-            },
-        )?;
-        let output = worker.invoke_adapter(job, CancellationToken::new()).await?;
-        let bytes = worker
-            .artifacts
-            .read(output.first().context("mcp")?, 512)
-            .await?;
-        assert_eq!(
-            serde_json::from_slice::<Value>(&bytes)?,
-            json!([{"type":"text","text":"done"}])
-        );
-        let capture = capture.await??;
-        let payload: Value =
-            serde_json::from_str(capture.split_once("\r\n\r\n").context("body")?.1)?;
-        assert_eq!(payload["method"], "tools/call");
-        assert_eq!(payload["params"]["name"], "list");
         let (url, capture) = server("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nobject").await?;
         let (worker, job) = fixture(
             root.path(),
@@ -1133,6 +1314,175 @@ mod adapter_contract {
                 .downcast_ref(),
             Some(&WorkerError::Stale)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn signed_url_rejected_before_launch() -> Result<()> {
+        let profile = Uuid::new_v4();
+        let mut revision =
+            workflow_core::WorkflowGraph::template_agents_skill_loop().to_v2(profile)?;
+        revision.workspace = Some(Uuid::new_v4());
+        let node = revision.nodes.first_mut().context("node")?;
+        node.node_type = "context-bucket".into();
+        node.ports = ports(&node.node_type);
+        node.configuration = json!({"type":"context-bucket","thread":"https://example.invalid/object?X-Amz-Signature=fake"});
+        node.bindings
+            .insert("thread".into(), Binding::ThreadSummary);
+        let launch = crate::Launch {
+            key: Uuid::new_v4(),
+            owner: revision.coordinator.clone(),
+            revision,
+            package_digest: "0".repeat(64),
+        };
+        let error = launch
+            .validate_plan(profile, &launch.owner)
+            .expect_err("signed URL");
+        assert_eq!(error.downcast_ref(), Some(&crate::CoordinatorError::Denied));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn s3_session_credential_echo_denied() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for reply in [
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nonly/session",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nonly%2Fsession",
+        ] {
+            let (url, capture) = server(reply).await?;
+            let (worker, job) = fixture(
+                root.path(),
+                Target::S3 {
+                    presigned_url: format!(
+                        "{url}?X-Amz-Signature=fake-only&X-Amz-Security-Token=only%2Fsession"
+                    ),
+                },
+            )?;
+            let result = worker.invoke_adapter(job, CancellationToken::new()).await;
+            capture.await??;
+            assert_eq!(
+                result.expect_err("session leak").downcast_ref(),
+                Some(&WorkerError::Denied)
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mcp_initializes_and_reads_json_or_streamed_result() -> Result<()> {
+        for streaming in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let url = format!("http://{}/mcp", listener.local_addr()?);
+            let capture = tokio::spawn(async move {
+                for method in [
+                    "initialize",
+                    "notifications/initialized",
+                    "tools/call",
+                    "delete",
+                ] {
+                    let (mut socket, _) = listener.accept().await?;
+                    let request = read_request(&mut socket).await?;
+                    let (headers, body) = request.split_once("\r\n\r\n").context("body")?;
+                    ensure!(headers.contains("authorization: Bearer fake-only"));
+                    if method != "initialize" {
+                        ensure!(headers.contains("mcp-session-id: local-session"));
+                        ensure!(headers.contains("mcp-protocol-version: 2025-11-25"));
+                    }
+                    if method == "delete" {
+                        ensure!(headers.starts_with("DELETE /mcp "));
+                        socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await?;
+                        break;
+                    }
+                    ensure!(headers.starts_with("POST /mcp "));
+                    ensure!(headers.contains("accept: application/json, text/event-stream"));
+                    let payload: Value = serde_json::from_str(body)?;
+                    ensure!(payload["method"] == method, "wrong sequence");
+                    let id = payload["id"].clone();
+                    match method {
+                        "initialize" => {
+                            ensure!(payload["params"]["protocolVersion"] == "2025-11-25");
+                            let reply = json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-11-25","serverInfo":{"name":"fixture","version":"1"},"capabilities":{"tools":{}}}});
+                            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: local-session\r\nConnection: close\r\n\r\n{reply}").as_bytes()).await?;
+                        }
+                        "notifications/initialized" => {
+                            ensure!(payload.get("id").is_none());
+                            socket
+                                .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+                                .await?;
+                        }
+                        _ => {
+                            ensure!(payload["params"]["name"] == "list");
+                            let reply = json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"done"}]}});
+                            if streaming {
+                                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\r\n: ready\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\nda").await?;
+                                tokio::task::yield_now().await;
+                                socket
+                                    .write_all(format!("ta: {reply}\r\n\r\n").as_bytes())
+                                    .await?;
+                                socket.read_to_end(&mut Vec::new()).await?;
+                            } else {
+                                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{reply}").as_bytes()).await?;
+                            }
+                        }
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            });
+            let root = tempfile::tempdir()?;
+            let (mut worker, job) = fixture(
+                root.path(),
+                Target::Mcp {
+                    url,
+                    bearer: Some("fake-only".into()),
+                    tool: "list".into(),
+                },
+            )?;
+            worker.grant.quota = 4096;
+            let output = worker.invoke_adapter(job, CancellationToken::new()).await?;
+            let bytes = worker
+                .artifacts
+                .read(output.first().context("content")?, 512)
+                .await?;
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes)?,
+                json!([{"type":"text","text":"done"}])
+            );
+            tokio::time::timeout(Duration::from_secs(2), capture).await???;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mcp_requires_tools_and_bounds_stream_before_call() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for (response, expected) in [
+            (
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}}}",
+                WorkerError::Denied,
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 2048\r\n\r\n: waiting\n\n",
+                WorkerError::Quota,
+            ),
+        ] {
+            let (url, capture) = server(response).await?;
+            let (worker, job) = fixture(
+                root.path(),
+                Target::Mcp {
+                    url,
+                    bearer: None,
+                    tool: "list".into(),
+                },
+            )?;
+            let result = worker.invoke_adapter(job, CancellationToken::new()).await;
+            assert_eq!(
+                result.expect_err("invalid initialization").downcast_ref(),
+                Some(&expected)
+            );
+            let request = capture.await??;
+            assert!(request.contains("\"method\":\"initialize\""));
+            assert!(!request.contains("tools/call"));
+        }
         Ok(())
     }
 }

@@ -15,3 +15,12 @@ pub mod providers;
 pub mod remote;
 #[cfg(unix)]
 pub mod worker;
+
+pub fn contains_s3_credentials(text: &str) -> bool {
+    url::form_urlencoded::parse(text.as_bytes()).any(|(key, value)| {
+        [key, value].iter().any(|field| {
+            let lower = field.to_ascii_lowercase();
+            lower.contains("x-amz-signature") || lower.contains("x-amz-security-token")
+        })
+    })
+}

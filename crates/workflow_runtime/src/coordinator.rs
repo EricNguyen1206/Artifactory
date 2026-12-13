@@ -180,6 +180,10 @@ fn check_text(value: &serde_json::Value) -> Result<()> {
             }
         }
         Value::String(text) => {
+            ensure!(
+                !crate::contains_s3_credentials(text),
+                CoordinatorError::Denied
+            );
             let lower = text.to_ascii_lowercase();
             ensure!(
                 ![

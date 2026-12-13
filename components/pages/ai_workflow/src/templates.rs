@@ -164,6 +164,10 @@ impl Template {
 
     fn validate_text(text: &str) -> Result<()> {
         ensure!(text.len() <= 65536, "Template exceeds 64 KiB");
+        ensure!(
+            !workflow_runtime::contains_s3_credentials(text),
+            "Use a registered S3 reference instead of credentials"
+        );
         let compact: String = text
             .to_ascii_lowercase()
             .chars()
@@ -561,5 +565,24 @@ fn builder_activation_export_rechecks_preexisting_credentials() -> Result<()> {
     });
     assert!(library.export(id, 1).is_err());
     assert!(library.instantiate(id, 1).is_err());
+    Ok(())
+}
+
+#[test]
+fn adapter_contract_signed_urls_rejected_before_edit() -> Result<()> {
+    let mut node = Template {
+        name: "Inputs".into(),
+        ..Default::default()
+    }
+    .instance("context-bucket".into(), 1)?;
+    let original = node.clone();
+    for url in [
+        "https://example.invalid/object?X-Amz-Signature=fake",
+        "https://example.invalid/object?X%2dAmz%2dSignature=fake",
+    ] {
+        assert!(bind_context(&mut node, url.into(), String::new()).is_err());
+        assert!(bind_context(&mut node, String::new(), url.into()).is_err());
+        assert_eq!(node, original);
+    }
     Ok(())
 }
