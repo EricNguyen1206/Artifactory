@@ -1,3 +1,4 @@
+use crate::store::{Decision, Repair, Supervision};
 use crate::{Store, StoreError, providers::ProviderSource};
 use crate::{
     artifacts::{ArtifactRef, Artifacts, Scope},
@@ -56,19 +57,53 @@ const DEADLINE: Duration = Duration::from_secs(5);
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
     Ping,
-    Pending { run: Uuid },
-    Activity { run: Uuid },
-    Failure { run: Uuid },
-    Status { run: Uuid },
-    Cancel { run: Uuid },
+    Preview {
+        run: Uuid,
+        id: Uuid,
+    },
+    Supervise {
+        run: Uuid,
+    },
+    Decide {
+        run: Uuid,
+        sequence: u64,
+        decision: Decision,
+    },
+    Repair {
+        launch: Box<Launch>,
+        repair: Repair,
+    },
+    Pending {
+        run: Uuid,
+    },
+    Activity {
+        run: Uuid,
+    },
+    Failure {
+        run: Uuid,
+    },
+    Status {
+        run: Uuid,
+    },
+    Cancel {
+        run: Uuid,
+    },
     Dispatch(Box<Dispatch>),
     Submit(Box<Launch>),
-    Events { run: Uuid, after: u64 },
+    Events {
+        run: Uuid,
+        after: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
     Ready,
+    Preview {
+        artifact: ArtifactRef,
+        encoded: String,
+    },
+    Supervision(Supervision),
     Status(Option<RunStatus>),
     Pending(Vec<workflow_core::Attempt>),
     Activity(Vec<(Uuid, String, bool)>),
@@ -334,6 +369,43 @@ impl Coordinator {
         }
     }
 
+    pub async fn submit_repair(&self, launch: Launch, repair: Repair) -> Result<Uuid> {
+        ensure!(self.remote.is_none(), CoordinatorError::Denied);
+        launch.validate_plan(self.profile, &CoordinatorRef::Local)?;
+        self.pin(&launch, &serde_json::to_vec(&repair)?).await?;
+        match self
+            .call(Request::Repair {
+                launch: Box::new(launch),
+                repair,
+            })
+            .await?
+        {
+            Reply::Run(run) => Ok(run),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
+    pub async fn supervision(&self, run: Uuid) -> Result<Supervision> {
+        match self.call(Request::Supervise { run }).await? {
+            Reply::Supervision(state) => Ok(state),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
+    pub async fn decide(&self, run: Uuid, sequence: u64, decision: Decision) -> Result<()> {
+        match self
+            .call(Request::Decide {
+                run,
+                sequence,
+                decision,
+            })
+            .await?
+        {
+            Reply::Ready => Ok(()),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
     pub(crate) async fn pin(&self, request: &Launch, extra: &[u8]) -> Result<()> {
         let bytes = serde_json::to_vec(&request)?;
         ensure!(bytes.len() + 32 <= MAX_FRAME, CoordinatorError::Invalid);
@@ -556,7 +628,38 @@ pub(crate) async fn receive<T: DeserializeOwned>(
 pub(crate) async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply> {
     match request {
         Request::Ping => Ok(Reply::Ready),
-        Request::Dispatch(_) => Err(CoordinatorError::Denied.into()),
+        Request::Supervise { run } => {
+            ensure!(
+                store.owns_run(profile, run).await?,
+                CoordinatorError::Denied
+            );
+            Ok(Reply::Supervision(store.supervision(run).await?))
+        }
+        Request::Decide {
+            run,
+            sequence,
+            decision,
+        } => {
+            ensure!(
+                store.owns_run(profile, run).await?,
+                CoordinatorError::Denied
+            );
+            store.control(run, sequence, decision).await?;
+            Ok(Reply::Ready)
+        }
+        Request::Repair { launch, repair } => {
+            ensure!(
+                store.owns_run(profile, repair.parent).await?,
+                CoordinatorError::Denied
+            );
+            let plan = launch.validate_plan(profile, &CoordinatorRef::Local)?;
+            Ok(Reply::Run(
+                store
+                    .submit_repair(launch.key, plan, &launch.package_digest, repair)
+                    .await?,
+            ))
+        }
+        Request::Dispatch(_) | Request::Preview { .. } => Err(CoordinatorError::Denied.into()),
         Request::Status { run } | Request::Cancel { run } => {
             ensure!(
                 store.owns_run(profile, run).await?,
@@ -809,6 +912,12 @@ async fn serve_one(
         let result = handle(store, profile, request).await.map_err(|error| {
             if error.downcast_ref() == Some(&StoreError::Conflict) {
                 CoordinatorError::Conflict
+            } else if matches!(
+                error.downcast_ref(),
+                Some(StoreError::Denied | StoreError::Closed)
+            ) || error.is::<workflow_core::scheduler::AuthorizationError>()
+            {
+                CoordinatorError::Denied
             } else {
                 error
                     .downcast::<CoordinatorError>()

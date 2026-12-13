@@ -1,9 +1,14 @@
 use super::*;
+#[cfg(unix)]
+#[path = "../threads.rs"]
+mod threads;
 use crate::{
     canvas_view::{Activity, Status},
     minimap::{MapDrag, Minimap},
 };
 use gpui::{Bounds, Point, point, size};
+#[cfg(unix)]
+use workflow_runtime::store::{Decision, Repair};
 
 use crate::minimap::Viewport;
 use std::collections::HashSet;
@@ -200,6 +205,7 @@ use workflow_runtime::providers::ProviderRef;
 #[cfg(unix)]
 #[derive(Default)]
 pub(super) struct RunControls {
+    threads: threads::Threads,
     task: Option<gpui::Task<()>>,
     active: Option<(ApprovedRun, CancellationToken)>,
     diffs: Vec<Uuid>,
@@ -269,18 +275,36 @@ impl WorkflowPanel {
     where
         F: std::future::Future<Output = Result<(client::Coordinator, Uuid)>> + Send + 'static,
     {
+        self.launch_scoped(submit, None, window, cx)
+    }
+
+    fn launch_scoped<F>(
+        &mut self,
+        submit: impl FnOnce(ApprovedRun) -> F + 'static,
+        repair: Option<Repair>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = Result<(client::Coordinator, Uuid)>> + Send + 'static,
+    {
         let root = self.project_root.clone().context("Open a local project")?;
         let provider = self.builder.provider;
         let retrying = self.builder.run.active.is_some();
         let mut approved = if let Some((previous, cancel)) = &self.builder.run.active {
             ensure!(
-                self.builder.run.task.is_none() && previous.remote() && !cancel.is_cancelled(),
+                self.builder.run.task.is_none() && !cancel.is_cancelled(),
                 "Stop the active run before launching another"
             );
             previous.clone()
         } else {
             ApprovedRun::new(self.builder.launch()?, root.clone(), provider)?
         };
+        let saved_revision = approved.launch.revision.revision;
+        if let Some(repair) = repair {
+            ensure!(!retrying, "Stop the active run");
+            approved.fork(repair, self.builder.run.threads.revision)?;
+        }
         let profile = approved.scope.profile;
         let remote = approved.remote();
         let key = approved.launch.key;
@@ -290,7 +314,7 @@ impl WorkflowPanel {
             .as_ref()
             .context("Profile missing")?
             .kind;
-        let answer = (!remote).then(|| {
+        let answer = if !remote && !retrying {
             let mut summary = format!(
                 "Revision {} · {:?}\n{}\nProfile {} · Workspace {}\nLocal worker · 1 MiB per step · 5 minutes\n",
                 approved.launch.revision.revision,
@@ -299,6 +323,23 @@ impl WorkflowPanel {
                 profile,
                 approved.scope.workspace
             );
+            if let Some(repair) = approved.repair {
+                summary.push_str(&format!("\nFork checkpoint {}. Rerun these nodes and reuse unaffected completed outputs:\n",repair.parent));
+                let plan = workflow_core::validate(
+                    &approved.launch.revision,
+                    &workflow_runtime::worker::runtime_catalog()?,
+                )?;
+                for id in workflow_core::scheduler::repair_scope(&plan, &[repair.node])? {
+                    if let Some(node) = plan
+                        .graph
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == id.to_string())
+                    {
+                        summary.push_str(&format!("• {} · {id}\n", node.label));
+                    }
+                }
+            }
             for node in &approved.launch.revision.nodes {
                 summary.push_str(&format!(
                     "\n{} · {}\n{}",
@@ -312,14 +353,16 @@ impl WorkflowPanel {
                 ));
             }
             summary.push_str("\nOnly grant trusted workflows. Agents can send committed project files and step outputs to the registered provider. Changes stay in a disposable checkout. Bun runs in Docker without network access.");
-            window.prompt(
+            Some(window.prompt(
                 gpui::PromptLevel::Warning,
                 "Grant access for this local run?",
                 Some(&summary),
                 &["Cancel", "Grant and run"],
                 cx,
-            )
-        });
+            ))
+        } else {
+            None
+        };
         let window = window.window_handle();
         let store = ExtensionStore::try_global(cx).context("Extension host unavailable")?;
         let token = CancellationToken::new();
@@ -378,7 +421,7 @@ impl WorkflowPanel {
                         let document = panel.builder.graph()?;
                         ensure!(
                             document.id == approved.launch.revision.id
-                                && document.revision == approved.launch.revision.revision
+                                && document.revision == saved_revision
                                 && document.coordinator == approved.launch.owner
                                 && panel.builder.document == panel.builder.saved,
                             "Review this changed revision again"
@@ -433,6 +476,7 @@ impl WorkflowPanel {
                 let (client, run) = submission?;
                 // Once the coordinator commits, even a denied status read must preserve ownership.
                 uncertain = true;
+                this.update(cx, |panel, cx| panel.observe_run(client.clone(), run, &approved.launch, cx))?;
                 let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
                 let task = gpui_tokio::Tokio::spawn_result(cx, async move {
                     approved
@@ -511,7 +555,7 @@ impl WorkflowPanel {
                         if uncertain && remote {
                             " · Outcome unknown. Run to reconnect or Stop to cancel on the original server."
                         } else if uncertain {
-                            " · Outcome unknown. Stop to reconcile this launch."
+                            " · Outcome unknown. Run to reconnect or Stop to cancel."
                         } else {
                             ""
                         }
@@ -708,6 +752,8 @@ pub(crate) struct BuilderCanvas {
     port: usize,
     palette: Option<usize>,
     settings: Option<Settings>,
+    #[cfg(unix)]
+    thread_input: Option<Entity<Editor>>,
     error: Option<String>,
 }
 enum Drag {
@@ -753,6 +799,10 @@ impl BuilderCanvas {
         self.source = None;
         self.wire = None;
         self.settings = None;
+        #[cfg(unix)]
+        {
+            self.thread_input = None;
+        }
         self.drag = None;
         self.palette = None;
         self.port = 0;
@@ -963,6 +1013,11 @@ fn branch(from: &Endpoint, kind: &EdgeKind) -> EdgeBranch {
 
 #[derive(Clone, Copy)]
 enum ActionKind {
+    Policy,
+    #[cfg(unix)]
+    Threads,
+    #[cfg(unix)]
+    Thread(threads::Action),
     Undo,
     Delete,
     Reverse,
@@ -1087,6 +1142,8 @@ impl WorkflowView {
                 source: None,
                 wire: None,
                 settings: None,
+                #[cfg(unix)]
+                thread_input: None,
                 port: 0,
                 palette: None,
                 error: None,
@@ -1316,6 +1373,25 @@ impl BuilderCanvas {
             }
             Add(index) => self.add(index, None, cx)?,
             Settings => self.configure(window, cx)?,
+            Policy => {
+                let node = &mut self.settings.as_mut().context("Open settings")?.node;
+                node.policy = match node.policy {
+                    ExecutionPolicy::Automatic => ExecutionPolicy::Manual,
+                    ExecutionPolicy::Manual => ExecutionPolicy::Approval,
+                    ExecutionPolicy::Approval => ExecutionPolicy::Automatic,
+                }
+            }
+            #[cfg(unix)]
+            Threads => {
+                if self.thread_input.is_some() {
+                    self.thread_input = None;
+                } else {
+                    self.reset();
+                    self.thread_input = Some(cx.new(|cx| Editor::single_line(window, cx)));
+                }
+            }
+            #[cfg(unix)]
+            Thread(action) => self.thread_action(action, window, cx)?,
             Apply => self.apply_settings(cx)?,
             Claude => {
                 self.settings
@@ -2496,6 +2572,19 @@ impl WorkflowView {
         }
         #[cfg(unix)]
         {
+            if state.enabled {
+                let count = state.run.threads.waiting().len();
+                toolbar = toolbar.child(control(
+                    "threads",
+                    if count == 0 {
+                        "Threads".to_owned()
+                    } else {
+                        format!("Threads · {count} waiting")
+                    },
+                    Threads,
+                    cx,
+                ));
+            }
             if state.run.active.is_some() {
                 toolbar = toolbar.child(control("stop", "Stop", Stop, cx));
             }
@@ -2577,6 +2666,10 @@ impl WorkflowView {
             main = main.child(palette);
         }
         main = main.child(canvas.board(state, graph, origin, cx));
+        #[cfg(unix)]
+        if let Some(input) = &canvas.thread_input {
+            main = main.child(canvas.thread_drawer(state, input, cx));
+        }
         if let Some(settings) = &canvas.settings {
             let mut drawer = v_flex()
                 .id("worker-settings")
@@ -2587,6 +2680,12 @@ impl WorkflowView {
                 .gap_2()
                 .bg(colors.panel_background)
                 .child(format!("{} · Worker settings", settings.node.label))
+                .child(control(
+                    "policy",
+                    format!("Start · {:?}", settings.node.policy),
+                    Policy,
+                    cx,
+                ))
                 .child("Worker UUID · required on server")
                 .child(div().h(px(30.)).child(settings.worker.clone()));
             if settings.node.configuration["type"] == "harness_step" {
@@ -3157,6 +3256,191 @@ mod builder_canvas {
             cx.add_window_view(|window, cx| WorkflowView::new_builder(&panel, window, cx));
         view.update_in(cx, |view, window, cx| view.focus_handle.focus(window, cx));
         (root, panel, view, cx)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn threads_repair(cx: &mut gpui::TestAppContext) {
+        threads_journey(cx).await.expect("threads journey");
+    }
+
+    #[cfg(unix)]
+    async fn threads_journey(cx: &mut gpui::TestAppContext) -> Result<()> {
+        use gpui_tokio::Tokio;
+        cx.executor().allow_parking();
+        let (root, panel, view, window) = native_fixture(cx);
+        window.update(|_, cx| gpui_tokio::init(cx));
+        let mut launch = panel.update(window, |panel, _| {
+            panel.builder.saved = panel.builder.document.clone();
+            panel.builder.launch()
+        })?;
+        let actor = launch.revision.nodes.first_mut().context("actor")?;
+        actor.policy = ExecutionPolicy::Manual;
+        let node = actor.id.clone();
+        let path = root.path().join("runtime");
+        let client = client::Coordinator::new(&path, launch.revision.profile)?;
+        let launch_copy = launch.clone();
+        let (server, run) = window
+            .update(|_, cx| {
+                let client = client.clone();
+                Tokio::spawn_result(cx, async move {
+                    let server =
+                        tokio::spawn(
+                            async move { workflow_runtime::coordinator::serve(&path).await },
+                        );
+                    let run = client.submit(launch_copy).await?;
+                    Ok((server, run))
+                })
+            })
+            .await?;
+        let reconnect = |window: &mut gpui::VisualTestContext| {
+            panel.update(window, |panel, cx| {
+                panel.builder.selected = Some(node.clone());
+                panel.observe_run(client.clone(), run, &launch, cx);
+            })
+        };
+        reconnect(window);
+        window
+            .condition(&panel, |panel, _| {
+                panel.builder.run.threads.waiting().len() == 1
+            })
+            .await;
+        view.update_in(window, |view, window, cx| {
+            cx.notify();
+            view.builder
+                .as_mut()
+                .context("canvas")?
+                .action(ActionKind::Threads, window, cx)
+        })?;
+        window.run_until_parked();
+        assert!(window.debug_bounds("workflow-threads").is_some());
+        let decide = |window: &mut gpui::VisualTestContext, decision| {
+            panel.update(window, |panel, cx| panel.decide(decision, cx))
+        };
+        decide(window, Decision::Pause)?;
+        window
+            .condition(&panel, |panel, _| panel.builder.run.threads.paused())
+            .await;
+        reconnect(window);
+        window
+            .condition(&panel, |panel, _| panel.builder.run.threads.paused())
+            .await;
+        let attempt = panel
+            .read_with(window, |panel, _| {
+                panel
+                    .builder
+                    .run
+                    .threads
+                    .waiting()
+                    .first()
+                    .map(|gate| gate.intent.attempt)
+            })
+            .context("manual")?;
+        decide(window, Decision::Start(attempt))?;
+        window
+            .condition(&panel, |panel, _| {
+                panel.builder.run.threads.waiting().is_empty()
+            })
+            .await;
+        decide(window, Decision::Resume)?;
+        window
+            .condition(&panel, |panel, _| !panel.builder.run.threads.paused())
+            .await;
+        window
+            .update(|_, cx| {
+                Tokio::spawn_result(cx, async move {
+                    assert_eq!(
+                        client.pending(run).await?.first().context("started")?.id,
+                        attempt
+                    );
+                    assert_eq!(client.submit(launch).await?, run);
+                    client.cancel(run).await
+                })
+            })
+            .await?;
+        panel.update(window, |panel, _| {
+            let original = panel.builder.document.clone();
+            panel
+                .builder
+                .run
+                .threads
+                .conversation(&node)
+                .reply("Try narrowing the patch");
+            assert_eq!(panel.builder.document, original);
+            assert_eq!(
+                panel.builder.run.threads.conversation(&node).suggestion(),
+                Some("Try narrowing the patch")
+            );
+            assert!(
+                panel
+                    .builder
+                    .run
+                    .threads
+                    .conversation("other")
+                    .suggestion()
+                    .is_none()
+            );
+        });
+        server.abort();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn threads_repair_retains_checkpoint_and_only_runs_selected_branch() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut state = fixture(root.path())?;
+        state.saved = state.document.clone();
+        let mut launch = state.launch()?;
+        let path = root.path().join("runtime");
+        let client = client::Coordinator::new(&path, launch.revision.profile)?;
+        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let first = file_node("input")?;
+        let mut second = file_node("second")?;
+        std::fs::write(root.path().join("input"), "immutable")?;
+        std::fs::write(root.path().join("second"), "before")?;
+        let edge = launch.revision.edges.first_mut().context("wire")?;
+        edge.from.node = first.id.clone();
+        edge.to.node = second.id.clone();
+        launch.revision.nodes = vec![first, second.clone()];
+        let approved = ApprovedRun::new(launch.clone(), root.path().to_owned(), None)?;
+        let parent = approved
+            .execute(client.clone(), CancellationToken::new(), |_| {})
+            .await?;
+        assert_eq!(parent.status, workflow_core::RunStatus::Succeeded);
+        let original = client.events(parent.run, 0).await?;
+        std::fs::remove_file(root.path().join("input"))?;
+        std::fs::write(root.path().join("new"), "after")?;
+        launch.key = Uuid::new_v4();
+        second.configuration["path"] = "new".into();
+        *launch.revision.nodes.last_mut().context("node")? = second.clone();
+        let mut retry = ApprovedRun::new(launch, root.path().to_owned(), None)?;
+        retry.fork(
+            Repair {
+                parent: parent.run,
+                node: Uuid::parse_str(&second.id)?,
+            },
+            approved.launch.revision.revision,
+        )?;
+        let report = retry
+            .execute(client.clone(), CancellationToken::new(), |_| {})
+            .await?;
+        assert_eq!(report.status, workflow_core::RunStatus::Succeeded);
+        assert_eq!(client.events(parent.run, 0).await?, original);
+        let attempts = client.activity(report.run).await?;
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts.first().context("attempt")?.1, second.id);
+        let events = client.events(report.run, 0).await?;
+        let Some(RunEvent::Succeeded { outputs, .. }) = events.last() else {
+            anyhow::bail!("no output")
+        };
+        let artifact = client.artifacts(retry.scope)?;
+        let output = artifact
+            .lookup(outputs.first().context("output")?.id)
+            .await?;
+        assert_eq!(artifact.read(&output, 100).await?, b"after");
+        server.abort();
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -3767,6 +4051,46 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
                 assert_eq!(canvas.activity.status(&node.id), Some(Status::Completed));
             }
         });
+        let run = window
+            .update(|_, cx| {
+                let client = client.clone();
+                let launch = launch.clone();
+                Tokio::spawn_result(cx, async move { client.submit(launch).await })
+            })
+            .await?;
+        panel.update(window, |panel, cx| {
+            panel.observe_run(client.clone(), run, &launch, cx)
+        });
+        window
+            .condition(&panel, |panel, _| panel.builder.run.threads.terminal)
+            .await;
+        let actor = launch.revision.nodes.first().context("agent")?.id.clone();
+        let preview = panel.update(window, |panel, cx| -> Result<_> {
+            let id = panel
+                .builder
+                .run
+                .threads
+                .outputs(&actor)
+                .find(|output| output.port == "output")
+                .context("response")?
+                .id;
+            panel.preview_output(id, cx)?;
+            panel
+                .builder
+                .run
+                .threads
+                .preview_task
+                .take()
+                .context("preview task")
+        })?;
+        preview.await;
+        panel.update(window, |panel, _| {
+            assert_eq!(
+                panel.builder.run.threads.conversation(&actor).suggestion(),
+                Some("finished")
+            );
+            assert_eq!(panel.builder.document.as_ref(), Some(&saved));
+        });
         // Model the last reply being lost after the daemon committed it.
         let recovery = panel.update(window, |panel, cx| -> Result<_> {
             let controls = &mut panel.builder.run;
@@ -3842,6 +4166,25 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
                 })
             })
             .await?;
+        view.update_in(window, |view, window, cx| -> Result<()> {
+            let canvas = view.builder.as_mut().context("canvas")?;
+            canvas.action(ActionKind::Threads, window, cx)?;
+            canvas.action(ActionKind::Thread(threads::Action::Repair), window, cx)
+        })?;
+        window.run_until_parked();
+        let (_, summary) = window.pending_prompt().context("Repair confirmation")?;
+        assert!(summary.contains(&format!("Fork checkpoint {run}")));
+        for node in &saved.nodes {
+            assert!(summary.contains(&node.id));
+        }
+        window.simulate_prompt_answer("Cancel");
+        window
+            .condition(&panel, |panel, _| panel.builder.run.active.is_none())
+            .await;
+        assert_eq!(
+            panel.read_with(window, |panel, _| panel.builder.document.clone()),
+            Some(saved.clone())
+        );
         assert!(!project.join("change.txt").exists());
         server.abort();
         store

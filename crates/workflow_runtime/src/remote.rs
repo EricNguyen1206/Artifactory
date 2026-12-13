@@ -28,7 +28,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, client::TlsStream};
 use uuid::Uuid;
-use workflow_core::{Attempt, CoordinatorRef, ExecutionPolicy, Node, OutputRef, RunEvent};
+use workflow_core::{Attempt, CoordinatorRef, Node, OutputRef, RunEvent};
 
 const LIMIT: u64 = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(8);
@@ -107,12 +107,11 @@ pub fn select_worker(job: &Job, candidates: &[WorkerOffer]) -> Result<Option<Uui
 
 fn placement(scope: Scope, node: &Node) -> Result<Job> {
     ensure!(
-        node.policy == ExecutionPolicy::Automatic
-            && matches!(
-                node.node_type.as_str(),
-                "context_file" | "condition_loop" | "bun"
-            ),
-        "Server supports automatic file, condition and isolated Bun steps only"
+        matches!(
+            node.node_type.as_str(),
+            "context_file" | "condition_loop" | "bun"
+        ),
+        "Server supports file, condition and isolated Bun steps only"
     );
     Ok(Job {
         scope,
@@ -305,6 +304,10 @@ impl Peer {
     }
 }
 
+fn contains_output(events: impl IntoIterator<Item = RunEvent>, id: Uuid) -> bool {
+    events.into_iter().any(|event|matches!(event,RunEvent::Succeeded{outputs,..} if outputs.iter().any(|output|output.id==id)))
+}
+
 impl Coordinator {
     pub fn remote(root: &Path, launch: &Launch) -> Result<Self> {
         let destination = Destination::from_launch(launch)?;
@@ -317,6 +320,39 @@ impl Coordinator {
         );
         client.remote = Some(peer);
         Ok(client)
+    }
+
+    pub async fn preview(&self, scope: Scope, run: Uuid, id: Uuid) -> Result<(String, Vec<u8>)> {
+        if let Some(peer) = &self.remote {
+            ensure!(
+                scope == peer.endpoint.destination.scope,
+                CoordinatorError::Denied
+            );
+            let Reply::Preview { artifact, encoded } =
+                peer.call(Request::Preview { run, id }).await?
+            else {
+                return Err(CoordinatorError::Incompatible.into());
+            };
+            let bytes = STANDARD.decode(encoded)?;
+            ensure!(
+                artifact.scope == scope
+                    && artifact.id == id
+                    && artifact.size <= LIMIT
+                    && artifact.size == bytes.len() as u64
+                    && artifact.hash == <[u8; 32]>::from(Sha256::digest(&bytes)),
+                CoordinatorError::Invalid
+            );
+            Ok((artifact.media_type, bytes))
+        } else {
+            ensure!(
+                contains_output(self.events(run, 0).await?, id),
+                CoordinatorError::Denied
+            );
+            let artifacts = self.artifacts(scope)?;
+            let artifact = artifacts.lookup(id).await?;
+            let bytes = artifacts.read(&artifact, LIMIT).await?;
+            Ok((artifact.media_type, bytes))
+        }
     }
 
     async fn prepare(
@@ -555,7 +591,10 @@ impl Server {
 
     async fn control(&self, request: Request) -> Result<Reply> {
         let run = match &request {
-            Request::Failure { run }
+            Request::Preview { run, .. }
+            | Request::Supervise { run }
+            | Request::Decide { run, .. }
+            | Request::Failure { run }
             | Request::Activity { run }
             | Request::Status { run }
             | Request::Cancel { run }
@@ -574,6 +613,17 @@ impl Server {
                     },
             CoordinatorError::Denied
         );
+        if let Request::Preview { id, .. } = request {
+            let events = self.store.events(run, 0).await?;
+            ensure!(
+                contains_output(events.into_iter().map(|(_, event)| event), id),
+                CoordinatorError::Denied
+            );
+            let artifacts = Artifacts::open(&self.root.join("artifacts"), destination.scope)?;
+            let artifact = artifacts.lookup(id).await?;
+            let encoded = STANDARD.encode(artifacts.read(&artifact, LIMIT).await?);
+            return Ok(Reply::Preview { artifact, encoded });
+        }
         handle(&self.store, destination.scope.profile, request).await
     }
 
@@ -1017,6 +1067,75 @@ pub mod coordinator_ownership {
         fs::remove_file(project.path().join("second.txt"))?;
         std::os::unix::fs::symlink("excluded", project.path().join("second.txt"))?;
         assert!(preflight(&request).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn approval_revision_remote_gate() -> Result<()> {
+        use crate::store::Decision;
+        let fixture = Fixture::start().await?;
+        let mut launch = fixture.launch.clone();
+        launch.revision.nodes.first_mut().context("first")?.policy =
+            workflow_core::ExecutionPolicy::Approval;
+        launch.revision.nodes.last_mut().context("last")?.policy =
+            workflow_core::ExecutionPolicy::Approval;
+        let preview = preflight(&launch).await?;
+        let client = &fixture.client;
+        let run = client.submit_approved(&launch, &preview).await?;
+        fixture.poll(false).await?;
+        assert!(client.activity(run).await?.is_empty());
+        let wait = client.supervision(run).await?;
+        let intent = wait.waiting.first().context("waiting gate")?.intent.clone();
+        client
+            .decide(run, wait.sequence, Decision::Approve(intent.clone()))
+            .await?;
+        assert!(
+            client
+                .decide(run, wait.sequence, Decision::Approve(intent))
+                .await
+                .is_err()
+        );
+        fixture.poll(false).await?;
+        let scope = Destination::from_launch(&launch)?.scope;
+        let output = client
+            .events(run, 0)
+            .await?
+            .into_iter()
+            .find_map(|event| {
+                if let RunEvent::Succeeded { outputs, .. } = event {
+                    outputs.first().map(|output| output.id)
+                } else {
+                    None
+                }
+            })
+            .context("output")?;
+        assert_eq!(client.preview(scope, run, output).await?.1, b"first");
+        assert!(client.preview(scope, run, Uuid::new_v4()).await.is_err());
+        assert!(
+            client
+                .preview(
+                    Scope {
+                        workspace: Uuid::new_v4(),
+                        ..scope
+                    },
+                    run,
+                    output
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(client.activity(run).await?.len(), 1);
+        let wait = client.supervision(run).await?;
+        let attempt = wait.waiting.first().context("last gate")?.intent.attempt;
+        client
+            .decide(run, wait.sequence, Decision::Reject(attempt))
+            .await?;
+        fixture.poll(true).await?;
+        assert_eq!(
+            client.status(run).await?,
+            Some(workflow_core::RunStatus::Rejected)
+        );
+        assert_eq!(client.activity(run).await?.len(), 1);
         Ok(())
     }
 

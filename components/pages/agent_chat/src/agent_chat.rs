@@ -18,6 +18,7 @@ pub use chat_view::ChatView;
 pub use commit_message::{
     commit_message_agent_label, commit_message_menu, generate_commit_message,
 };
+pub use session::NodeConversation;
 
 use command_palette_hooks::CommandPaletteFilter;
 use futures::FutureExt as _;

@@ -13,6 +13,7 @@ path = "src/ai_workflow.rs"
 doctest = false
 
 [dependencies]
+agent_chat.workspace = true
 agent_harness.workspace = true
 anyhow.workspace = true
 db_client.workspace = true

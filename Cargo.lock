@@ -251,6 +251,7 @@ dependencies = [
 name = "ai_workflow"
 version = "0.1.0"
 dependencies = [
+ "agent_chat",
  "agent_harness",
  "anyhow",
  "client",

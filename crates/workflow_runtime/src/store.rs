@@ -1,4 +1,6 @@
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{
     SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -12,6 +14,55 @@ use uuid::Uuid;
 use workflow_core::{
     Attempt, Command, CoordinatorRef, ExecutionPlan, GraphV2, RunEvent, Scheduler,
 };
+use workflow_core::{
+    ExecutionPolicy,
+    scheduler::{Approval, WriteIntent, authorize},
+};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Repair {
+    pub parent: Uuid,
+    pub node: Uuid,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Gate {
+    pub node: String,
+    pub policy: ExecutionPolicy,
+    pub intent: WriteIntent,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Supervision {
+    pub sequence: u64,
+    pub paused: bool,
+    pub uncertain: bool,
+    pub waiting: Vec<Gate>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Decision {
+    Start(Uuid),
+    Approve(WriteIntent),
+    Reject(Uuid),
+    Pause,
+    Resume,
+}
+
+fn step_intent(graph: &GraphV2, attempt: &Attempt) -> Result<WriteIntent> {
+    let node = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == attempt.node)
+        .ok_or(StoreError::Denied)?;
+    Ok(WriteIntent {
+        profile: graph.profile,
+        revision: graph.revision,
+        attempt: attempt.id,
+        target: format!("{} / {} / {}", graph.id, node.node_type, node.id),
+        digest: Sha256::digest(serde_json::to_vec(&(node, attempt))?).into(),
+    })
+}
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum StoreError {
@@ -56,6 +107,12 @@ CREATE TABLE IF NOT EXISTS runs (
  capacity INTEGER NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, snapshot TEXT NOT NULL,
  paused INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS repairs (
+ run BLOB PRIMARY KEY REFERENCES runs(run), repair TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS approvals (
+ attempt BLOB PRIMARY KEY, run BLOB NOT NULL REFERENCES runs(run), grant_json TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS events (
  run BLOB NOT NULL REFERENCES runs(run), sequence INTEGER NOT NULL, event TEXT NOT NULL,
  commands TEXT NOT NULL, PRIMARY KEY(run, sequence)
@@ -96,6 +153,30 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         digest: &str,
         capacity: usize,
     ) -> Result<Uuid> {
+        self.create_run(key, plan, owner, digest, capacity, None)
+            .await
+    }
+
+    pub async fn submit_repair(
+        &self,
+        key: Uuid,
+        plan: ExecutionPlan,
+        digest: &str,
+        repair: Repair,
+    ) -> Result<Uuid> {
+        self.create_run(key, plan, CoordinatorRef::Local, digest, 1, Some(repair))
+            .await
+    }
+
+    async fn create_run(
+        &self,
+        key: Uuid,
+        plan: ExecutionPlan,
+        owner: CoordinatorRef,
+        digest: &str,
+        capacity: usize,
+        repair: Option<Repair>,
+    ) -> Result<Uuid> {
         ensure!(
             plan.graph.coordinator == owner && !key.is_nil() && !digest.is_empty() && capacity > 0,
             StoreError::Conflict
@@ -113,6 +194,12 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
                 graph.0 == plan.graph && stored_digest == digest,
                 StoreError::Conflict
             );
+            let saved =
+                sqlx::query_scalar::<_, Json<Repair>>("SELECT repair FROM repairs WHERE run=?")
+                    .bind(run)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            ensure!(saved.map(|saved| saved.0) == repair, StoreError::Conflict);
             transaction.commit().await?;
             return Ok(run);
         }
@@ -127,7 +214,44 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         );
         let run = Uuid::new_v4();
         let graph = serde_json::to_string(&plan.graph)?;
-        let scheduler = Scheduler::new(run, plan)?;
+        let scheduler = if let Some(repair) = repair {
+            let (Json(mut original), Json(checkpoint)) = sqlx::query_as::<
+                _,
+                (Json<GraphV2>, Json<Scheduler>),
+            >(
+                "SELECT graph,snapshot FROM runs WHERE run=? AND closed AND digest=? AND NOT EXISTS
+                (SELECT 1 FROM attempts WHERE run=? AND state IN ('leased','uncertain'))",
+            )
+            .bind(repair.parent)
+            .bind(digest)
+            .bind(repair.parent)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(StoreError::Denied)?;
+            ensure!(
+                plan.graph.revision > original.revision,
+                StoreError::Conflict
+            );
+            original.revision = plan.graph.revision;
+            let selected = repair.node.to_string();
+            let new_node = plan
+                .graph
+                .nodes
+                .iter()
+                .find(|node| node.id == selected)
+                .ok_or(StoreError::Denied)?;
+            let previous = original
+                .nodes
+                .iter_mut()
+                .find(|node| node.id == selected)
+                .ok_or(StoreError::Denied)?;
+            previous.configuration = new_node.configuration.clone();
+            previous.label = new_node.label.clone();
+            ensure!(original == plan.graph, StoreError::Conflict);
+            checkpoint.fork(run, plan, &[repair.node])?
+        } else {
+            Scheduler::new(run, plan)?
+        };
         sqlx::query(
             "INSERT INTO runs(run,launch_key,graph,digest,capacity,snapshot) VALUES(?,?,?,?,?,?)",
         )
@@ -139,6 +263,13 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         .bind(Json(scheduler))
         .execute(&mut *transaction)
         .await?;
+        if let Some(repair) = repair {
+            sqlx::query("INSERT INTO repairs(run,repair) VALUES(?,?)")
+                .bind(run)
+                .bind(Json(repair))
+                .execute(&mut *transaction)
+                .await?;
+        }
         Self::advance(&mut transaction, run, 0, RunEvent::Start).await?;
         transaction.commit().await?;
         Ok(run)
@@ -350,6 +481,31 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
     ) -> Result<()> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         ensure!(expires_unix_ms > (self.now)(), StoreError::Stale);
+        let (Json(graph), Json(active)) = sqlx::query_as::<_, (Json<GraphV2>, Json<Attempt>)>(
+            "SELECT graph,attempt FROM runs JOIN attempts USING(run)
+             WHERE run=? AND id=? AND state='pending'",
+        )
+        .bind(run)
+        .bind(attempt)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(StoreError::Stale)?;
+        if graph
+            .nodes
+            .iter()
+            .any(|node| node.id == active.node && node.policy == ExecutionPolicy::Approval)
+        {
+            let Json(grant) = sqlx::query_scalar::<_, Json<Approval>>(
+                "UPDATE approvals SET consumed=1 WHERE run=? AND attempt=? AND consumed=0
+                 RETURNING grant_json",
+            )
+            .bind(run)
+            .bind(attempt)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(StoreError::Denied)?;
+            authorize(&grant, &step_intent(&graph, &active)?)?;
+        }
         if let Some((worker, slots, concurrency)) = reservation {
             let (total, assigned) = sqlx::query_as::<_, (i64, i64)>(
                 "SELECT COUNT(*), COUNT(CASE WHEN worker=? THEN 1 END)
@@ -380,6 +536,75 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         .execute(&mut *transaction)
         .await?;
         ensure!(result.rows_affected() == 1, StoreError::Stale);
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub async fn supervision(&self, run: Uuid) -> Result<Supervision> {
+        let (sequence, paused, closed, uncertain, Json(graph), Json(snapshot)) =
+            sqlx::query_as::<_, (i64, bool, bool, bool, Json<GraphV2>, Json<Scheduler>)>(
+                "SELECT sequence,paused,closed,
+                EXISTS(SELECT 1 FROM attempts WHERE attempts.run=runs.run AND state='uncertain'),
+                graph,snapshot FROM runs WHERE run=?",
+            )
+            .bind(run)
+            .fetch_one(&self.pool)
+            .await?;
+        let waiting = snapshot
+            .waiting()
+            .filter(|_| !closed)
+            .map(|(attempt, policy)| {
+                Ok(Gate {
+                    node: attempt.node.clone(),
+                    policy,
+                    intent: step_intent(&graph, attempt)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Supervision {
+            sequence: u64::try_from(sequence)?,
+            paused,
+            uncertain,
+            waiting,
+        })
+    }
+
+    pub async fn control(&self, run: Uuid, sequence: u64, decision: Decision) -> Result<()> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let event = match decision {
+            Decision::Pause => RunEvent::Pause,
+            Decision::Resume => RunEvent::Resume,
+            Decision::Start(id) => RunEvent::StartNode(id),
+            Decision::Reject(id) => RunEvent::Reject(id),
+            Decision::Approve(intent) => {
+                let (Json(graph), Json(snapshot)) =
+                    sqlx::query_as::<_, (Json<GraphV2>, Json<Scheduler>)>(
+                        "SELECT graph,snapshot FROM runs WHERE run=?",
+                    )
+                    .bind(run)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+                let (attempt, _) = snapshot
+                    .waiting()
+                    .find(|(attempt, policy)| {
+                        attempt.id == intent.attempt && *policy == ExecutionPolicy::Approval
+                    })
+                    .ok_or(StoreError::Denied)?;
+                let grant = Approval {
+                    intent,
+                    revoked: false,
+                };
+                authorize(&grant, &step_intent(&graph, attempt)?)?;
+                sqlx::query("INSERT INTO approvals(run,attempt,grant_json) VALUES(?,?,?)")
+                    .bind(run)
+                    .bind(attempt.id)
+                    .bind(Json(grant))
+                    .execute(&mut *transaction)
+                    .await?;
+                RunEvent::Approve(attempt.id)
+            }
+        };
+        Self::advance(&mut transaction, run, i64::try_from(sequence)?, event).await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -438,7 +663,7 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
     ) -> Result<Vec<Command>> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         match event {
-            RunEvent::Retry(_) => return Err(StoreError::Denied.into()),
+            RunEvent::Retry(_) | RunEvent::Approve(_) => return Err(StoreError::Denied.into()),
             RunEvent::Succeeded { attempt, .. }
             | RunEvent::Failed(attempt)
             | RunEvent::Turn { attempt, .. } => {
@@ -535,6 +760,15 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
                 Command::Finish(_) => closed = true,
                 _ => {}
             }
+        }
+        if closed {
+            sqlx::query(
+                "UPDATE approvals SET grant_json=json_set(grant_json,'$.revoked',json('true'))
+                 WHERE run=? AND consumed=0",
+            )
+            .bind(run)
+            .execute(&mut *connection)
+            .await?;
         }
         sqlx::query("INSERT INTO events(run,sequence,event,commands) VALUES(?,?,?,?)")
             .bind(run)
@@ -635,6 +869,93 @@ mod recover_attempts {
     }
 
     #[tokio::test]
+    async fn approval_revision_durable_gate_and_repair() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("db");
+        let store = Store::open(&path).await?;
+        let mut plan = plan()?;
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        plan.graph.nodes.first_mut().context("first")?.id = first.to_string();
+        plan.graph.nodes.first_mut().context("first")?.policy = ExecutionPolicy::Approval;
+        plan.graph.nodes.last_mut().context("last")?.id = second.to_string();
+        let edge = plan.graph.edges.first_mut().context("edge")?;
+        edge.from.node = first.to_string();
+        edge.to.node = second.to_string();
+        let plan = validate(&plan.graph, &Catalog::default())?;
+        let run = store
+            .submit(
+                Uuid::new_v4(),
+                plan.clone(),
+                CoordinatorRef::Local,
+                "digest",
+                1,
+            )
+            .await?;
+        let state = store.supervision(run).await?;
+        let intent = state.waiting.first().context("wait")?.intent.clone();
+        let id = intent.attempt;
+        assert!(store.apply(run, 1, RunEvent::Approve(id)).await.is_err());
+        let mut stale = intent.clone();
+        stale.target.push('x');
+        assert!(
+            store
+                .control(run, 1, Decision::Approve(stale))
+                .await
+                .is_err()
+        );
+        store
+            .control(run, 1, Decision::Approve(intent.clone()))
+            .await?;
+        drop(store);
+        let store = Store::open(&path).await?;
+        assert!(
+            store
+                .control(run, 2, Decision::Approve(intent))
+                .await
+                .is_err()
+        );
+        store.claim(run, id, Effect::Write, i64::MAX).await?;
+        assert!(store.claim(run, id, Effect::Write, i64::MAX).await.is_err());
+        store.apply(run, 2, success(id)).await?;
+        store.apply(run, 3, RunEvent::Cancel).await?;
+        let mut revised = plan.clone();
+        revised.graph.revision += 1;
+        let repair = Repair {
+            parent: run,
+            node: second,
+        };
+        let key = Uuid::new_v4();
+        let child = store
+            .submit_repair(key, revised.clone(), "digest", repair)
+            .await?;
+        assert_eq!(
+            child,
+            store
+                .submit_repair(key, revised.clone(), "digest", repair)
+                .await?
+        );
+        assert_eq!(
+            store.pending(child).await?.first().context("retry")?.node,
+            second.to_string()
+        );
+        assert_eq!(store.graph(run).await?, plan.graph);
+        revised
+            .graph
+            .nodes
+            .first_mut()
+            .context("source")?
+            .configuration = serde_json::Value::Null;
+        assert!(
+            store
+                .submit_repair(Uuid::new_v4(), revised, "digest", repair)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn resume_pending_but_never_replay_ambiguous_write() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("db");
@@ -656,6 +977,7 @@ mod recover_attempts {
         let store = Store::open(&path).await?;
         assert!(store.recover().await?.is_empty());
         assert!(store.pending(run).await?.is_empty());
+        assert!(store.supervision(run).await?.uncertain);
         assert_eq!(
             store.uncertain(run).await?.first().map(|item| item.id),
             Some(attempt)

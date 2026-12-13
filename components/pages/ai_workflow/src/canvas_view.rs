@@ -1909,6 +1909,12 @@ impl Activity {
         })
     }
 
+    #[cfg(unix)]
+    pub(crate) fn waiting(&mut self, id: Uuid, node: String) {
+        self.states.insert(node.clone(), Status::Waiting);
+        self.attempts.insert(id, node);
+    }
+
     pub(crate) fn dispatch(&mut self, id: Uuid, node: String) {
         self.states.insert(node.clone(), Status::Active);
         self.attempts.insert(id, node);

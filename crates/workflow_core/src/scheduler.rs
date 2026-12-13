@@ -5,6 +5,95 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteIntent {
+    pub profile: Uuid,
+    pub revision: u64,
+    pub attempt: Uuid,
+    pub target: String,
+    pub digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub intent: WriteIntent,
+    pub revoked: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AuthorizationError {
+    Denied,
+    Retest,
+}
+
+impl std::fmt::Display for AuthorizationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Denied => "Approval is invalid for this request",
+            Self::Retest => "Artifact changed. Repeat tests and obtain fresh approval",
+        })
+    }
+}
+impl std::error::Error for AuthorizationError {}
+
+pub fn authorize(grant: &Approval, request: &WriteIntent) -> Result<()> {
+    let approved = &grant.intent;
+    ensure!(
+        !grant.revoked
+            && !request.profile.is_nil()
+            && !request.attempt.is_nil()
+            && !request.target.trim().is_empty()
+            && approved.profile == request.profile
+            && approved.attempt == request.attempt
+            && approved.revision == request.revision
+            && approved.target == request.target,
+        AuthorizationError::Denied
+    );
+    ensure!(
+        approved.digest == request.digest,
+        AuthorizationError::Retest
+    );
+    Ok(())
+}
+
+pub fn repair_scope(plan: &ExecutionPlan, changed: &[Uuid]) -> Result<Vec<Uuid>> {
+    let nodes = plan
+        .graph
+        .nodes
+        .iter()
+        .map(|node| Uuid::parse_str(&node.id))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    ensure!(
+        !changed.is_empty() && changed.iter().all(|id| nodes.contains(id)),
+        "Select a known node"
+    );
+    let mut children = BTreeMap::<Uuid, Vec<Uuid>>::new();
+    for edge in &plan.graph.edges {
+        let from = Uuid::parse_str(&edge.from.node)?;
+        let to = Uuid::parse_str(&edge.to.node)?;
+        children.entry(from).or_default().push(to);
+        if matches!(edge.kind, EdgeKind::Bidi { .. }) {
+            children.entry(to).or_default().push(from);
+        }
+    }
+    for (source, target) in &plan.producers {
+        children
+            .entry(Uuid::parse_str(&source.node)?)
+            .or_default()
+            .push(Uuid::parse_str(&target.node)?);
+    }
+    let mut queue = VecDeque::from(changed.to_vec());
+    let mut invalid = BTreeSet::new();
+    let mut order = Vec::new();
+    while let Some(node) = queue.pop_front() {
+        if invalid.insert(node) {
+            order.push(node);
+            queue.extend(children.remove(&node).unwrap_or_default());
+        }
+    }
+    Ok(order)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub id: Uuid,
     pub node: String,
@@ -347,6 +436,57 @@ impl Scheduler {
             scheduler.register(id);
         }
         Ok(scheduler)
+    }
+
+    pub fn waiting(&self) -> impl Iterator<Item = (&Attempt, ExecutionPolicy)> {
+        self.waiting
+            .iter()
+            .filter_map(|id| self.steps.get(id))
+            .map(|step| (&step.attempt, step.policy))
+    }
+
+    pub fn fork(&self, run: Uuid, plan: ExecutionPlan, changed: &[Uuid]) -> Result<Self> {
+        let invalid = repair_scope(&plan, changed)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect::<BTreeSet<_>>();
+        let revision = plan.graph.revision;
+        let mut fork = Self::new(run, plan)?;
+        let ids = fork
+            .steps
+            .iter()
+            .map(|(id, step)| (step.attempt.node.clone(), *id))
+            .collect::<BTreeMap<_, _>>();
+        for previous in self.steps.values() {
+            if invalid.contains(&previous.attempt.node)
+                || !matches!(previous.state, State::Done { .. } | State::Skipped)
+            {
+                continue;
+            }
+            let id = ids
+                .get(&previous.attempt.node)
+                .context("Missing checkpoint node")?;
+            let step = fork
+                .steps
+                .get_mut(id)
+                .context("Missing checkpoint attempt")?;
+            ensure!(
+                matches!(step.state, State::Pending),
+                "Overlapping loop checkpoints cannot be reused"
+            );
+            step.state = previous.state.clone();
+            if let State::Done { outputs, .. } = &mut step.state {
+                for output in outputs {
+                    output.revision = revision;
+                }
+            }
+            fork.pending -= 1;
+        }
+        fork.candidates.clear();
+        for id in ids.values() {
+            fork.count_remaining(*id);
+        }
+        Ok(fork)
     }
 
     pub fn capacity(&self) -> usize {
@@ -961,6 +1101,107 @@ mod schedule_branches {
             condition: Some(true),
             outputs: vec![],
         }
+    }
+
+    #[test]
+    fn approval_revision() -> Result<()> {
+        let request = WriteIntent {
+            profile: Uuid::new_v4(),
+            revision: 4,
+            attempt: Uuid::new_v4(),
+            target: "dev".into(),
+            digest: [1; 32],
+        };
+        let grant = Approval {
+            intent: request.clone(),
+            revoked: false,
+        };
+        authorize(&grant, &request)?;
+        for changed in [
+            WriteIntent {
+                target: "prod".into(),
+                ..request.clone()
+            },
+            WriteIntent {
+                profile: Uuid::new_v4(),
+                ..request.clone()
+            },
+            WriteIntent {
+                revision: 5,
+                ..request.clone()
+            },
+            WriteIntent {
+                attempt: Uuid::new_v4(),
+                ..request.clone()
+            },
+        ] {
+            assert!(authorize(&grant, &changed).is_err());
+        }
+        assert_eq!(
+            authorize(
+                &grant,
+                &WriteIntent {
+                    digest: [2; 32],
+                    ..request.clone()
+                }
+            )
+            .expect_err("changed digest requires tests")
+            .downcast_ref(),
+            Some(&AuthorizationError::Retest)
+        );
+        assert!(
+            authorize(
+                &Approval {
+                    revoked: true,
+                    ..grant
+                },
+                &request
+            )
+            .is_err()
+        );
+        let [source, changed, downstream, join] = std::array::from_fn(|_| Uuid::new_v4());
+        let names = [source, changed, downstream, join].map(|id| id.to_string());
+        let [a, b, c, d] = names.each_ref().map(String::as_str);
+        let graph = graph(
+            &[a, b, c, d],
+            &[(a, b, Always), (b, c, Always), (c, d, Always)],
+        )?;
+        let plan = validate(&graph, &Catalog::default())?;
+        assert_eq!(
+            repair_scope(&plan, &[changed])?,
+            [changed, downstream, join]
+        );
+        assert!(repair_scope(&plan, &[Uuid::new_v4()]).is_err());
+        let mut run = scheduler(&graph)?;
+        let first = dispatch(&run.advance(RunEvent::Start, 1)?, a)?;
+        let artifact = OutputRef {
+            id: Uuid::new_v4(),
+            port: "output".into(),
+            revision: 1,
+        };
+        run.advance(
+            RunEvent::Succeeded {
+                attempt: first,
+                condition: None,
+                outputs: vec![artifact.clone()],
+            },
+            1,
+        )?;
+        let before = serde_json::to_vec(&run)?;
+        let mut revised = plan.clone();
+        revised.graph.revision += 1;
+        let mut fork = run.fork(Uuid::new_v4(), revised, &[changed])?;
+        let commands = fork.advance(RunEvent::Start, 1)?;
+        let [Command::Dispatch(attempt)] = commands.as_slice() else {
+            anyhow::bail!("expected repair")
+        };
+        assert_eq!(attempt.node, b);
+        assert_eq!(
+            attempt.flow_inputs.get(a).context("reused output")?.id,
+            artifact.id
+        );
+        assert_eq!(serde_json::to_vec(&run)?, before);
+        Ok(())
     }
 
     #[test]

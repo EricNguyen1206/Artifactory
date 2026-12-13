@@ -305,6 +305,41 @@ pub enum ChatOutcome {
     Errored,
 }
 
+#[derive(Clone, Default)]
+pub struct NodeConversation {
+    messages: Vec<(bool, String)>,
+}
+
+impl NodeConversation {
+    pub fn ask(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            self.messages.push((false, text.trim().to_owned()));
+        }
+    }
+
+    pub fn reply(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            self.messages.push((true, text.trim().to_owned()));
+        }
+    }
+
+    pub fn suggestion(&self) -> Option<&str> {
+        self.messages
+            .last()
+            .filter(|(assistant, _)| *assistant)
+            .map(|(_, text)| text.as_str())
+    }
+
+    pub fn transcript(&self) -> String {
+        let mut prompt = Prompt::default();
+        for (assistant, message) in &self.messages {
+            let role = if *assistant { "Agent" } else { "You" };
+            prompt.merge(Prompt::text(format!("{role}: {message}")));
+        }
+        prompt.text
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prompt {
     pub text: String,

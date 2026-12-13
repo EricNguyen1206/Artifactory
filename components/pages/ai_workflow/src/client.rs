@@ -59,6 +59,7 @@ pub(crate) const QUOTA: u64 = 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct ApprovedRun {
     pub launch: Launch,
+    pub repair: Option<workflow_runtime::store::Repair>,
     pub scope: Scope,
     root: PathBuf,
     provider: Option<ProviderRef>,
@@ -109,14 +110,10 @@ impl ApprovedRun {
                 root,
                 provider: None,
                 preview: None,
+                repair: None,
             });
         }
         for node in &launch.revision.nodes {
-            ensure!(
-                node.policy == workflow_core::ExecutionPolicy::Automatic,
-                "{} requires a manual start or approval. Choose an automatic local step.",
-                node.label
-            );
             match node.node_type.as_str() {
                 "context_file" | "condition_loop" | "bun" => {}
                 "harness_step" | "skill" => {
@@ -150,7 +147,23 @@ impl ApprovedRun {
             root,
             provider,
             preview: None,
+            repair: None,
         })
+    }
+
+    pub fn fork(
+        &mut self,
+        repair: workflow_runtime::store::Repair,
+        parent_revision: u64,
+    ) -> Result<()> {
+        ensure!(!self.remote(), "Choose a local checkpoint");
+        self.launch.revision.revision = self.launch.revision.revision.max(
+            parent_revision
+                .checked_add(1)
+                .context("Revision limit reached")?,
+        );
+        self.repair = Some(repair);
+        Ok(())
     }
 
     pub fn remote(&self) -> bool {
@@ -244,6 +257,8 @@ impl ApprovedRun {
                 .as_ref()
                 .context("Review the snapshot before transfer")?;
             client.submit_approved(&self.launch, preview).await
+        } else if let Some(repair) = self.repair {
+            client.submit_repair(self.launch.clone(), repair).await
         } else {
             client.submit(self.launch.clone()).await
         }
@@ -334,7 +349,21 @@ impl ApprovedRun {
                 if client.status(run).await?.is_some() {
                     break;
                 }
-                bail!("No ready step. Verify the last attempt before retrying")
+                let state = client.supervision(run).await?;
+                if state.uncertain {
+                    bail!("Verify the uncertain attempt before retrying");
+                }
+                let events = monitor_events(client.events(run, cursor).await?, forced_exit.take());
+                if !events.is_empty() {
+                    cursor += events.len() as u64;
+                    collect_diffs(&events, &mut diffs);
+                    progress(RunDelta {
+                        events,
+                        dispatch: None,
+                    });
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
             };
             let events = monitor_events(client.events(run, cursor).await?, forced_exit.take());
             cursor += events.len() as u64;
@@ -364,6 +393,9 @@ impl ApprovedRun {
             }
             .await;
             if let Err(error) = result {
+                if !cancel.is_cancelled() && client.supervision(run).await?.paused {
+                    continue;
+                }
                 if !cancel.is_cancelled() {
                     failure = Some(error.to_string());
                 }
