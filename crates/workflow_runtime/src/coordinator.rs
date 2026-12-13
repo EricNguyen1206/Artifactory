@@ -18,7 +18,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 use uuid::Uuid;
-use workflow_core::{Catalog, CoordinatorRef, GraphV2, Node, NodeKind, RunEvent, validate};
+use workflow_core::{
+    Binding, Catalog, CoordinatorRef, ExecutionPlan, GraphV2, Node, NodeKind, RunEvent, validate,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Launch {
@@ -160,7 +162,7 @@ fn check_text(value: &serde_json::Value) -> Result<()> {
 }
 
 impl Launch {
-    fn check(&self, profile: Uuid) -> Result<()> {
+    fn validate_plan(&self, profile: Uuid) -> Result<ExecutionPlan> {
         ensure!(
             !profile.is_nil()
                 && self.revision.profile == profile
@@ -179,8 +181,18 @@ impl Launch {
         );
         for node in &self.revision.nodes {
             check_configuration(node, profile)?;
+            // Built-ins have no schema for credentials inside structured binding values.
+            for binding in node.bindings.values() {
+                if let Binding::Static(value) = binding {
+                    ensure!(
+                        !value.is_object() && !value.is_array(),
+                        CoordinatorError::Denied
+                    );
+                }
+            }
         }
-        check_text(&serde_json::to_value(&self.revision)?)
+        check_text(&serde_json::to_value(&self.revision)?)?;
+        validate(&self.revision, &Catalog::default()).map_err(|_| CoordinatorError::Invalid.into())
     }
 }
 
@@ -287,7 +299,7 @@ impl Coordinator {
     }
 
     pub async fn submit(&self, request: Launch) -> Result<Uuid> {
-        request.check(self.profile)?;
+        request.validate_plan(self.profile)?;
         let bytes = serde_json::to_vec(&request)?;
         ensure!(bytes.len() + 32 <= MAX_FRAME, CoordinatorError::Invalid);
         let pin = Pin {
@@ -404,9 +416,7 @@ async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply>
     match request {
         Request::Ping => Ok(Reply::Ready),
         Request::Submit(launch) => {
-            launch.check(profile)?;
-            let plan = validate(&launch.revision, &Catalog::default())
-                .map_err(|_| CoordinatorError::Invalid)?;
+            let plan = launch.validate_plan(profile)?;
             let run = store
                 .submit(launch.key, plan, launch.owner, &launch.package_digest, 1)
                 .await?;

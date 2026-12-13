@@ -224,6 +224,45 @@ if [ -d "$2" ]; then touch "$2/stopped"; fi
     }
 
     #[tokio::test]
+    async fn invalid_bindings_never_pin_or_connect() -> Result<()> {
+        use workflow_core::Binding;
+        let root = private_root()?;
+        let profile = Uuid::new_v4();
+        let client = Coordinator::new(root.path(), profile)?;
+        let listener = std::os::unix::net::UnixListener::bind(root.path().join("ipc"))?;
+        listener.set_nonblocking(true)?;
+        for (binding, expected) in [
+            (
+                Binding::Static(serde_json::json!({"password":"example"})),
+                CoordinatorError::Denied,
+            ),
+            (
+                Binding::Static(serde_json::json!([{"headers":{"X-Auth":"Basic example"}}])),
+                CoordinatorError::Denied,
+            ),
+            (Binding::Task, CoordinatorError::Invalid),
+        ] {
+            let mut request = launch(profile)?;
+            request
+                .revision
+                .nodes
+                .first_mut()
+                .expect("fixture")
+                .bindings
+                .insert("in".into(), binding);
+            let key = request.key;
+            let failure = client.submit(request).await.expect_err("invalid binding");
+            assert!(!root.path().join(key.to_string()).try_exists()?);
+            assert_eq!(
+                listener.accept().expect_err("no IPC").kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            assert_eq!(failure.downcast_ref(), Some(&expected));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn conflicting_digest_is_rejected() -> Result<()> {
         let root = private_root()?;
         let profile = Uuid::new_v4();
