@@ -21,7 +21,7 @@ pub(super) enum Action {
 }
 
 enum Preview {
-    Video(Uuid, tempfile::TempPath),
+    Video { id: Uuid, _file: tempfile::TempPath },
     Image(Arc<gpui::Image>),
     Text(String),
 }
@@ -45,7 +45,44 @@ pub(super) struct Threads {
     error: Option<String>,
 }
 
+async fn open_video(id: Uuid, bytes: &[u8], opener: &std::path::Path) -> Result<Preview> {
+    let file = tempfile::Builder::new()
+        .suffix(".mp4")
+        .tempfile()?
+        .into_temp_path();
+    tokio::fs::write(&file, bytes).await?;
+    let status = tokio::process::Command::new(opener)
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .context("Cannot launch the system video player")?;
+    ensure!(
+        status.success(),
+        "The system could not open the video. Check the default MP4 player."
+    );
+    Ok(Preview::Video { id, _file: file })
+}
+
 impl Threads {
+    fn previewed(&self, id: Uuid) -> bool {
+        matches!(&self.preview,Some((_,Preview::Video{id:video,..})) if *video==id)
+    }
+
+    fn set_preview(&mut self, node: String, result: Result<Preview>) {
+        self.preview = None;
+        match result {
+            Ok(preview) => {
+                self.preview = Some((node, preview));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(format!("Preview failed · {error}")),
+        }
+    }
+
     pub(super) fn conversation(&mut self, node: &str) -> &mut NodeConversation {
         self.conversations.entry(node.to_owned()).or_default()
     }
@@ -265,12 +302,12 @@ impl WorkflowPanel {
         let task = Tokio::spawn_result(cx, async move {
             let (media_type, bytes) = client.preview(scope, run, id).await?;
             if media_type == "video/mp4" {
-                let file = tempfile::Builder::new()
-                    .suffix(".mp4")
-                    .tempfile()?
-                    .into_temp_path();
-                tokio::fs::write(&file, bytes).await?;
-                return Ok(Preview::Video(id, file));
+                let opener = if cfg!(target_os = "macos") {
+                    "/usr/bin/open"
+                } else {
+                    "/usr/bin/xdg-open"
+                };
+                return open_video(id, &bytes, std::path::Path::new(opener)).await;
             }
             let image = match media_type.as_str() {
                 "image/png" => Some(gpui::ImageFormat::Png),
@@ -289,29 +326,21 @@ impl WorkflowPanel {
                 ))
             }
         });
+        threads.preview = None;
         threads.preview_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             if let Err(error) = this.update(cx, |panel, cx| {
                 let threads = &mut panel.builder.run.threads;
-                match result {
-                    Ok(preview) => {
-                        if let Preview::Text(text) = &preview
-                            && node.configuration["type"] == "harness_step"
-                            && threads
-                                .outputs(&node.id)
-                                .any(|output| output.id == id && output.port == "output")
-                            && threads.read_replies.insert(id)
-                        {
-                            threads.conversation(&node.id).reply(text);
-                        }
-                        if let Preview::Video(_, path) = &preview {
-                            cx.open_with_system(path);
-                        }
-                        threads.preview = Some((node.id, preview));
-                        threads.error = None;
-                    }
-                    Err(error) => threads.error = Some(format!("Preview failed · {error}")),
+                if let Ok(Preview::Text(text)) = &result
+                    && node.configuration["type"] == "harness_step"
+                    && threads
+                        .outputs(&node.id)
+                        .any(|output| output.id == id && output.port == "output")
+                    && threads.read_replies.insert(id)
+                {
+                    threads.conversation(&node.id).reply(text);
                 }
+                threads.set_preview(node.id, result);
                 cx.notify();
             }) {
                 log::debug!("Closed workflow: {error}");
@@ -355,12 +384,12 @@ impl BuilderCanvas {
                         .context("Review the latest gate")?;
                     if let Some(required) = gate.preview {
                         ensure!(
-                            matches!(&threads.preview, Some((_, Preview::Video(video, _))) if *video == required),
+                            threads.previewed(required),
                             "Preview the Render output before approving this simulated upload"
                         );
                     }
                     Decision::Approve(gate.intent.clone())
-                },
+                }
                 Action::Reject(id) => Decision::Reject(id),
                 Action::Preview(id) => return panel.preview_output(id, cx),
                 Action::Ask | Action::Suggestion => {
@@ -466,8 +495,13 @@ impl BuilderCanvas {
                 } else {
                     "Waiting for history".to_string()
                 };
+                let identity = if prompt.awaiting_id {
+                    "pending client"
+                } else {
+                    "prompt"
+                };
                 drawer = drawer.child(format!(
-                    "ComfyUI {} · prompt {} · {status}",
+                    "ComfyUI {} · {identity} {} · {status}",
                     prompt.endpoint, prompt.id
                 ));
             }
@@ -512,11 +546,17 @@ impl BuilderCanvas {
                         ))
                         .child(
                             h_flex()
-                                .child(button(
-                                    format!("approve-{id}"),
-                                    "Approve".into(),
-                                    Action::Approve(id),
-                                ))
+                                .when_else(
+                                    gate.preview.is_none_or(|video| threads.previewed(video)),
+                                    |row| {
+                                        row.child(button(
+                                            format!("approve-{id}"),
+                                            "Approve".into(),
+                                            Action::Approve(id),
+                                        ))
+                                    },
+                                    |row| row.child("Preview Render to approve"),
+                                )
                                 .child(button(
                                     format!("reject-{id}"),
                                     "Reject".into(),
@@ -557,7 +597,7 @@ impl BuilderCanvas {
             && *source == node.id
         {
             drawer = match preview {
-                Preview::Video(id, _) => {
+                Preview::Video { id, .. } => {
                     drawer.child(format!("Opened video {id} in the system player"))
                 }
                 Preview::Text(text) => drawer.child(text.clone()),
@@ -595,4 +635,22 @@ impl BuilderCanvas {
         }
         drawer.into_any_element()
     }
+}
+
+#[tokio::test]
+async fn comfy_recovery_video_launch_failure_blocks_approval() -> Result<()> {
+    let id = Uuid::new_v4();
+    let mut threads = Threads::default();
+    for (program, expected) in [
+        ("/usr/bin/true", true),
+        ("/usr/bin/false", false),
+        ("/missing/player", false),
+    ] {
+        let result = open_video(id, b"movie", std::path::Path::new(program)).await;
+        threads.set_preview("render".into(), result);
+        assert_eq!(threads.previewed(id), expected);
+        assert_eq!(threads.error.is_some(), !expected);
+        assert!(!threads.previewed(Uuid::new_v4()));
+    }
+    Ok(())
 }

@@ -114,10 +114,18 @@ impl Workflow {
                             .as_str()
                             .ok_or(invalid)?;
                     let index = link.get(1).and_then(Value::as_u64).ok_or(invalid)?;
+                    let output = info[source]["output"]
+                        .get(usize::try_from(index)?)
+                        .and_then(Value::as_str)
+                        .ok_or(invalid)?;
+                    let input = spec[0].as_str().ok_or(invalid)?;
                     ensure!(
-                        info[source]["output"]
-                            .get(usize::try_from(index)?)
-                            .is_some(),
+                        output.split(',').all(|kind| {
+                            !kind.trim().is_empty()
+                                && input
+                                    .split(',')
+                                    .any(|accepted| accepted.trim() == kind.trim())
+                        }),
                         invalid
                     );
                 } else if let Some(options) =
@@ -130,7 +138,7 @@ impl Workflow {
                         Some("INT") => ensure!(value.is_u64() || value.is_i64(), invalid),
                         Some("FLOAT") => ensure!(value.is_number(), invalid),
                         Some("BOOLEAN") => ensure!(value.is_boolean(), invalid),
-                        _ => {}
+                        _ => return Err(invalid.into()),
                     }
                 }
             }
@@ -203,6 +211,7 @@ impl Worker {
         let mut flags = Vec::new();
         let mut budget = self.grant.quota;
         let mut image = false;
+        let mut voice_duration = None;
         for (_, role, artifact) in &execution.job.inputs {
             let (name, format) = match artifact.media_type.as_str() {
                 "image/png" => ("visual", "png_pipe"),
@@ -221,6 +230,16 @@ impl Worker {
             image |= artifact.media_type.starts_with("image/");
             let bytes = self.artifacts.read(artifact, budget).await?;
             budget -= artifact.size;
+            if name == "voice" {
+                let voice = hound::WavReader::new(bytes.as_slice())
+                    .map_err(|_| WorkerError::InputUnavailable)?;
+                let rate = voice.spec().sample_rate;
+                ensure!(
+                    rate > 0 && voice.duration() > 0,
+                    WorkerError::InputUnavailable
+                );
+                voice_duration = Some(f64::from(voice.duration()) / f64::from(rate));
+            }
             tokio::fs::write(directory.path().join(name), bytes).await?;
         }
         let mut command = Process::new(executable);
@@ -241,6 +260,12 @@ impl Worker {
                 .find(|(key, _)| *key == name)
                 .ok_or(WorkerError::InputUnavailable)?;
             command.args(["-protocol_whitelist", "file", "-f", format, "-i", name]);
+        }
+        if image {
+            // Under load, FFmpeg can encode several seconds of a looping still before
+            // -shortest observes the end of the narration.
+            let duration = voice_duration.ok_or(WorkerError::InputUnavailable)?;
+            command.arg("-t").arg(format!("{duration:.6}"));
         }
         let status = command
             .args([
@@ -329,31 +354,67 @@ async fn recover(url: &str, client: Uuid) -> Result<Option<Uuid>> {
 
 struct Pending<'a> {
     url: &'a str,
-    id: Option<Uuid>,
+    client: Uuid,
+    run: Uuid,
+    store: Option<&'a crate::Store>,
+    tracked: crate::store::ComfyPrompt,
+    armed: bool,
+}
+
+impl Pending<'_> {
+    async fn record(&self) -> Result<()> {
+        if let Some(store) = self.store {
+            store
+                .track_prompt(self.run, self.client, Some(&self.tracked))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self) -> Result<()> {
+        self.armed = false;
+        if let Some(store) = self.store {
+            store.track_prompt(self.run, self.client, None).await?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        let Some(id) = self.id else { return };
-        let endpoint = format!("{}/queue", self.url);
+        if !self.armed {
+            return;
+        }
+        let url = self.url.to_owned();
+        let store = self.store.cloned();
+        let client = self.client;
+        let run = self.run;
+        let mut prompt = self.tracked.clone();
         // Older /interrupt handlers ignore the ID and stop somebody else's job.
         tokio::spawn(async move {
             let delete = async {
+                if prompt.awaiting_id {
+                    prompt.id = recover(&url, client).await?.ok_or(WorkerError::Uncertain)?;
+                    prompt.awaiting_id = false;
+                }
+                if let Some(store) = store {
+                    store.track_prompt(run, client, Some(&prompt)).await?;
+                }
                 http_client()
                     .await?
-                    .post(endpoint)
+                    .post(format!("{url}/queue"))
                     .header("Content-Type", "application/json")
-                    .body(serde_json::to_vec(&json!({"delete":[id]}))?)
+                    .body(serde_json::to_vec(&json!({"delete":[prompt.id]}))?)
                     .send()
                     .await?
                     .error_for_status()?;
                 Ok::<_, anyhow::Error>(())
             };
             if !matches!(
-                tokio::time::timeout(Duration::from_secs(2), delete).await,
+                tokio::time::timeout(Duration::from_secs(5), delete).await,
                 Ok(Ok(()))
             ) {
-                eprintln!("ComfyUI queue deletion unconfirmed for prompt {id}");
+                eprintln!("ComfyUI queue deletion unconfirmed for client {client}");
             }
         });
     }
@@ -376,13 +437,21 @@ impl Worker {
         let reservation = format!("comfy-{client}.json");
         let receipt = format!("comfy-{client}.id");
         let http = http_client().await?;
-        let saved = match self.artifacts.file(&receipt, OFlags::RDONLY) {
+        let (saved, reserved) = match self.artifacts.file(&receipt, OFlags::RDONLY) {
             Ok(file) => {
                 let mut bytes = Vec::new();
                 file.take(17).read_to_end(&mut bytes).await?;
-                Some(Uuid::from_slice(&bytes).map_err(|_| WorkerError::Uncertain)?)
+                (Uuid::from_slice(&bytes).ok(), true)
             }
-            Err(error) if error.downcast_ref() == Some(&rustix::io::Errno::NOENT) => None,
+            Err(error) if error.downcast_ref() == Some(&rustix::io::Errno::NOENT) => {
+                match self.artifacts.file(&reservation, OFlags::RDONLY) {
+                    Ok(_) => (None, true),
+                    Err(error) if error.downcast_ref() == Some(&rustix::io::Errno::NOENT) => {
+                        (None, false)
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Err(error) => return Err(error),
         };
         let mut websocket = url::Url::parse(&format!("{url}/ws?clientId={client}"))?;
@@ -404,9 +473,24 @@ impl Worker {
         .ok()
         .and_then(Result::ok)
         .map(|(socket, _)| socket);
-        let id = if let Some(id) = saved {
+        let mut pending = Pending {
+            url,
+            client,
+            run: job.run,
+            store: execution.store,
+            armed: false,
+            tracked: crate::store::ComfyPrompt {
+                endpoint,
+                id: saved.unwrap_or(client),
+                awaiting_id: saved.is_none(),
+                progress: None,
+            },
+        };
+        let mut accepted = saved;
+        if reserved {
             execution.claim(Effect::Idempotent).await?;
-            id
+            pending.armed = true;
+            pending.record().await?;
         } else {
             let prompt = match job.inputs.as_slice() {
                 [] => workflow.prompt_text.clone(),
@@ -422,7 +506,6 @@ impl Worker {
             execution.claim(Effect::Idempotent).await?;
             // A durable exclusive reservation fences both concurrent workers and
             // a crash between the HTTP write and recording the server's ID.
-            let mut accepted = None;
             match self
                 .artifacts
                 .file(&reservation, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL)
@@ -432,6 +515,8 @@ impl Worker {
                     file.write_all(&serde_json::to_vec(&record)?).await?;
                     file.flush().await?;
                     file.sync_all().await?;
+                    pending.record().await?;
+                    pending.armed = true;
                     let submit = async {
                         let response = http
                             .post(format!("{url}/prompt"))
@@ -454,14 +539,20 @@ impl Worker {
                         Ok(Err(error))
                             if error.downcast_ref() == Some(&WorkerError::InvalidWorkflow) =>
                         {
+                            pending.finish().await?;
                             return Err(error);
                         }
                         _ => {}
                     }
                 }
-                Err(error) if error.downcast_ref() == Some(&rustix::io::Errno::EXIST) => {}
+                Err(error) if error.downcast_ref() == Some(&rustix::io::Errno::EXIST) => {
+                    pending.record().await?;
+                    pending.armed = true;
+                }
                 Err(error) => return Err(error),
             }
+        }
+        if saved.is_none() {
             let id = match accepted {
                 Some(id) => id,
                 None => recover(url, client)
@@ -469,32 +560,19 @@ impl Worker {
                     .map_err(|_| WorkerError::Uncertain)?
                     .ok_or(WorkerError::Uncertain)?,
             };
-            let mut file = self
-                .artifacts
-                .file(&receipt, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL)?;
-            file.write_all(id.as_bytes()).await?;
-            file.flush().await?;
-            file.sync_all().await?;
-            id
-        };
-        let mut pending = Pending { url, id: Some(id) };
-        let mut tracked = crate::store::ComfyPrompt {
-            endpoint,
-            id,
-            progress: None,
-        };
-        if let Some(store) = execution.store {
-            store.track_prompt(job.run, client, Some(&tracked)).await?;
+            pending.tracked.id = id;
+            pending.tracked.awaiting_id = false;
+            self.artifacts.publish_receipt(&receipt, id).await?;
         }
+        pending.armed = true;
+        pending.record().await?;
+        let id = pending.tracked.id;
         let history_url = format!("{url}/history/{id}");
         let result = loop {
             if let Ok(history) = get(history_url.clone()).await
                 && let Some(entry) = history.get(id.to_string())
             {
-                pending.id = None;
-                if let Some(store) = execution.store {
-                    store.track_prompt(job.run, client, None).await?;
-                }
+                pending.finish().await?;
                 ensure!(entry["status"]["completed"] == true, WorkerError::Failed);
                 break entry["outputs"][&workflow.output].clone();
             }
@@ -526,13 +604,11 @@ impl Worker {
                         break;
                     }
                     Some("progress") => {
-                        if let (Some(store), Some(value), Some(max)) = (
-                            execution.store,
-                            data["value"].as_u64(),
-                            data["max"].as_u64(),
-                        ) {
-                            tracked.progress = Some((value, max));
-                            store.track_prompt(job.run, client, Some(&tracked)).await?;
+                        if let (Some(value), Some(max)) =
+                            (data["value"].as_u64(), data["max"].as_u64())
+                        {
+                            pending.tracked.progress = Some((value, max));
+                            pending.record().await?;
                         }
                     }
                     _ => {}

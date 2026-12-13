@@ -92,6 +92,23 @@ impl Artifacts {
         Ok(tokio::fs::File::from_std(file))
     }
 
+    pub(super) async fn publish_receipt(&self, name: &str, prompt: Uuid) -> Result<()> {
+        let id = Uuid::new_v4();
+        let temporary = id.to_string();
+        let mut file = self.file(&temporary, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL)?;
+        let mut cleanup = Incomplete {
+            store: self,
+            id,
+            complete: false,
+        };
+        file.write_all(prompt.as_bytes()).await?;
+        file.flush().await?;
+        file.sync_all().await?;
+        rustix::fs::renameat(&self.directory, temporary.as_str(), &self.directory, name)?;
+        cleanup.complete = true;
+        Ok(())
+    }
+
     pub async fn write(
         &self,
         mut source: impl AsyncRead + Unpin,

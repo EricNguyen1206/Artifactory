@@ -36,6 +36,8 @@ pub struct Gate {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ComfyPrompt {
+    #[serde(default)]
+    pub awaiting_id: bool,
     pub endpoint: Uuid,
     pub id: Uuid,
     pub progress: Option<(u64, u64)>,

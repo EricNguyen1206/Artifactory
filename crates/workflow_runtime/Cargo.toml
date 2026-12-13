@@ -20,6 +20,7 @@ anyhow.workspace = true
 async-tungstenite = { workspace = true, features = ["tokio-rustls-native-certs"] }
 agent_harness.workspace = true
 futures.workspace = true
+hound = "3.5.1"
 reqwest.workspace = true
 regex.workspace = true
 serde.workspace = true

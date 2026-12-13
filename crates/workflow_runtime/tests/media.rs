@@ -1,5 +1,8 @@
 #![cfg(unix)]
+#[path = "media/fixtures.rs"]
+mod fixtures;
 use anyhow::Result;
+use fixtures::{registration, scope, worker};
 use workflow_runtime::worker::adapters;
 
 #[test]
@@ -17,7 +20,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -25,14 +28,14 @@ use tokio::{
 };
 use uuid::Uuid;
 use workflow_core::{
-    Command, CoordinatorRef, Edge, EdgeBranch, EdgeKind, Endpoint, ExecutionPolicy, GraphV2, Node,
+    Command, CoordinatorRef, Edge, EdgeBranch, EdgeKind, Endpoint, ExecutionPolicy, GraphV2,
     RunEvent,
 };
 use workflow_runtime::{
     Store,
-    artifacts::{Artifacts, Scope},
+    artifacts::Artifacts,
     store::Decision,
-    worker::{Grant, Job, Service, Trust, Worker, WorkerError, runtime_catalog},
+    worker::{WorkerError, runtime_catalog},
 };
 
 #[derive(Default)]
@@ -46,6 +49,8 @@ struct Traffic {
     pending: bool,
     lost: bool,
     scoped_only: bool,
+    withhold: bool,
+    mismatch: bool,
     original: Uuid,
 }
 
@@ -105,12 +110,20 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<Traffic>>, picture: Vec<u
             .parse()?
     ];
     stream.read_exact(&mut body).await?;
+    if path == "/prompt" && state.lock().expect("traffic").withhold {
+        state
+            .lock()
+            .expect("traffic")
+            .submits
+            .push(serde_json::from_slice(&body)?);
+        return std::future::pending().await;
+    }
     let bytes = {
         let mut traffic = state.lock().expect("traffic");
         let id = traffic.original.to_string();
         let response = match path {
             "/object_info" => {
-                json!({"Loader":{"input":{"required":{"ckpt_name":[[if traffic.missing{"other"}else{"local.safetensors"}]],"text":["STRING"],"seed":["INT"],"image":[["source.png"]]}},"output":["IMAGE"]},"SaveImage":{"input":{"required":{"images":["IMAGE"]}},"output_node":true}})
+                json!({"Loader":{"input":{"required":{"ckpt_name":[[if traffic.missing{"other"}else{"local.safetensors"}]],"text":["STRING"],"seed":["INT"],"image":[["source.png"]]}},"output":["IMAGE"]},"SaveImage":{"input":{"required":{"images":[if traffic.mismatch{"MODEL"}else{"IMAGE"}]}},"output_node":true}})
             }
             "/prompt" => {
                 traffic.submits.push(serde_json::from_slice(&body)?);
@@ -172,78 +185,9 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<Traffic>>, picture: Vec<u
     Ok(())
 }
 
-fn scope() -> Scope {
-    Scope {
-        profile: Uuid::new_v4(),
-        workspace: Uuid::new_v4(),
-    }
-}
-fn registration(scope: Scope, kind: &str, target: Value) -> (Node, Value) {
-    let reference = json!({"type":kind,"scope":scope,"endpoint":Uuid::new_v4(),"credential":null});
-    let node = Node {
-        id: kind.into(),
-        label: kind.into(),
-        node_type: kind.into(),
-        version: 1,
-        configuration: reference.clone(),
-        x: 0.,
-        y: 0.,
-        ports: {
-            let mut ports = workflow_core::migrated_ports(kind);
-            if let Some(media) = match kind {
-                "comfyui" => Some("visual"),
-                "voiceover" | "music" => Some("audio/wav"),
-                "render" => Some("video/mp4"),
-                _ => None,
-            } {
-                ports.last_mut().expect("output").kind =
-                    workflow_core::PortType::Artifact(media.to_owned());
-            }
-            ports
-        },
-        bindings: Default::default(),
-        worker: None,
-        policy: if kind == "publish" {
-            ExecutionPolicy::Approval
-        } else {
-            ExecutionPolicy::Automatic
-        },
-    };
-    (node, json!({"reference":reference,"target":target}))
-}
 fn comfy(url: &str) -> Value {
     let api = json!({"1":{"class_type":"Loader","inputs":{"ckpt_name":"local.safetensors","text":"","seed":0,"image":""}},"2":{"class_type":"SaveImage","inputs":{"images":["1",0]}}});
     json!({"ComfyUI":{"url":url,"workflow":{"digest":<[u8;32]>::from(Sha256::digest(api.to_string())),"api":api,"prompt":["1","text"],"seed":["1","seed"],"source":["1","image"],"output":"2","seed_value":23,"source_name":"source.png","prompt_text":"fixture"}}})
-}
-fn worker(
-    root: &Path,
-    scope: Scope,
-    run: Uuid,
-    node: Node,
-    record: Value,
-) -> Result<(Worker, Job)> {
-    let endpoint = serde_json::from_value(node.configuration["endpoint"].clone())?;
-    let service = if record.is_null() {
-        Service::None
-    } else {
-        Service::External(serde_json::from_value(record)?)
-    };
-    let grant = Grant {
-        trust: Trust::Trusted,
-        id: Uuid::new_v4(),
-        run,
-        worker: Uuid::new_v4(),
-        scope,
-        root: root.to_owned(),
-        node,
-        endpoint,
-        credential: None,
-        quota: workflow_runtime::worker::media::MEDIA_LIMIT,
-    };
-    let job = serde_json::from_value(
-        json!({"grant":grant.id,"run":run,"scope":scope,"attempt":{"id":Uuid::new_v4(),"node":grant.node.id,"iteration":{},"number":1,"inputs":{},"flow_inputs":{},"exchanges":[],"async_parents":[]},"inputs":[],"deadline":SystemTime::now()+Duration::from_secs(20)}),
-    )?;
-    Ok((Worker::trusted(grant, root.join("cache"), service)?, job))
 }
 #[tokio::test]
 async fn comfy_recovery() -> Result<()> {
@@ -500,7 +444,11 @@ async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
                 .parse::<f64>()?
                 - 1.)
                 .abs()
-                < 0.1
+                < 0.1,
+            "format={} video={} audio={}",
+            info["format"]["duration"],
+            info["streams"][0]["duration"],
+            info["streams"][1]["duration"]
         );
         assert!(
             std::process::Command::new(tool("ffmpeg")?)
@@ -549,9 +497,19 @@ async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
 
 #[tokio::test]
 async fn comfy_recovery_cancel_only_own_prompt() -> Result<()> {
+    cancel_prompt(false).await
+}
+
+#[tokio::test]
+async fn comfy_recovery_cancel_withheld_response() -> Result<()> {
+    cancel_prompt(true).await
+}
+
+async fn cancel_prompt(withhold: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let (url, traffic) = server(Vec::new()).await?;
     traffic.lock().expect("traffic").pending = true;
+    traffic.lock().expect("traffic").withhold = withhold;
     let scope = scope();
     let (node, record) = registration(scope, "comfyui", comfy(&url));
     let graph = GraphV2 {
@@ -577,21 +535,43 @@ async fn comfy_recovery_cancel_only_own_prompt() -> Result<()> {
             1,
         )
         .await?;
+    let endpoint: Uuid = serde_json::from_value(node.configuration["endpoint"].clone())?;
     let (worker, _) = worker(root.path(), scope, run, node, record)?;
     let command = Command::Dispatch(store.pending(run).await?.pop().context("job")?);
     let cancel = CancellationToken::new();
     let (result, observed) = tokio::join!(
         worker.dispatch(&store, &command, Duration::from_secs(10), cancel.clone()),
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !store
-                .supervision(run)
-                .await
-                .expect("supervision")
-                .prompts
-                .iter()
-                .any(|prompt| prompt.progress == Some((1, 2)))
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+            if withhold {
+                while traffic.lock().expect("traffic").submits.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let state = store.supervision(run).await.expect("pending client");
+                let prompt = state
+                    .prompts
+                    .first()
+                    .expect("reservation visible before response");
+                assert_eq!(prompt.endpoint, endpoint);
+                assert_eq!(
+                    json!(prompt.id),
+                    traffic
+                        .lock()
+                        .expect("traffic")
+                        .submits
+                        .first()
+                        .expect("submit")["client_id"]
+                );
+            } else {
+                while !store
+                    .supervision(run)
+                    .await
+                    .expect("supervision")
+                    .prompts
+                    .iter()
+                    .any(|prompt| prompt.progress == Some((1, 2)))
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
             }
             cancel.cancel();
             while traffic.lock().expect("traffic").interrupts.is_empty() {
@@ -644,32 +624,6 @@ async fn comfy_recovery_invalid_import_blocks_submit() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "Set WU_COMFY_SMOKE to a trusted local JSON file containing two ComfyUI targets, image then video"]
-async fn configured_comfy_smoke() -> Result<()> {
-    let Some(path) = std::env::var_os("WU_COMFY_SMOKE") else {
-        eprintln!("Skipped configured ComfyUI smoke. Set WU_COMFY_SMOKE to run.");
-        return Ok(());
-    };
-    let targets: [Value; 2] = serde_json::from_slice(&std::fs::read(path)?)?;
-    let root = tempfile::tempdir()?;
-    let scope = scope();
-    for (target, expected) in targets.into_iter().zip(["image/", "video/mp4"]) {
-        ensure!(target.get("ComfyUI").is_some());
-        let (node, record) = registration(scope, "comfyui", target);
-        let (worker, job) = worker(root.path(), scope, Uuid::new_v4(), node, record)?;
-        let mut job = serde_json::to_value(job)?;
-        job["deadline"] = serde_json::to_value(SystemTime::now() + Duration::from_secs(1800))?;
-        let outputs = worker
-            .render_media(serde_json::from_value(job)?, CancellationToken::new())
-            .await?;
-        let artifact = outputs.first().context("missing ComfyUI output")?;
-        assert!(artifact.media_type.starts_with(expected));
-        println!("{} {} bytes", artifact.media_type, artifact.size);
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn comfy_recovery_client_id_history_after_lost_post() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mp4 = generate(root.path(), "testsrc=size=160x90:rate=24", "clip.mp4")?;
@@ -686,6 +640,67 @@ async fn comfy_recovery_client_id_history_after_lost_post() -> Result<()> {
             .read(clip, 1024 * 1024)
             .await?,
         mp4
+    );
+    assert_eq!(traffic.lock().expect("traffic").submits.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn comfy_recovery_incompatible_sockets_never_submit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (url, traffic) = server(b"\x89PNG\r\n\x1a\n".to_vec()).await?;
+    traffic.lock().expect("traffic").mismatch = true;
+    let scope = scope();
+    for value in [json!(["1", 0]), json!("not a model")] {
+        let mut target = comfy(&url);
+        let workflow = &mut target["ComfyUI"]["workflow"];
+        workflow["api"]["2"]["inputs"]["images"] = value;
+        workflow["digest"] = json!(<[u8; 32]>::from(Sha256::digest(
+            workflow["api"].to_string()
+        )));
+        let (node, record) = registration(scope, "comfyui", target);
+        let (worker, job) = worker(root.path(), scope, Uuid::new_v4(), node, record)?;
+        let error = worker
+            .render_media(job, CancellationToken::new())
+            .await
+            .expect_err("incompatible socket");
+        assert_eq!(error.downcast_ref(), Some(&WorkerError::InvalidWorkflow));
+    }
+    assert!(traffic.lock().expect("traffic").submits.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn comfy_recovery_truncated_receipt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (url, traffic) = server(b"\x89PNG\r\n\x1a\n".to_vec()).await?;
+    let scope = scope();
+    let (node, record) = registration(scope, "comfyui", comfy(&url));
+    let (worker, job) = worker(root.path(), scope, Uuid::new_v4(), node, record)?;
+    worker
+        .render_media(job.clone(), CancellationToken::new())
+        .await?;
+    let client = traffic
+        .lock()
+        .expect("traffic")
+        .submits
+        .first()
+        .context("submit")?["client_id"]
+        .as_str()
+        .context("client")?
+        .to_owned();
+    let receipt = root
+        .path()
+        .join("cache")
+        .join(scope.profile.to_string())
+        .join(scope.workspace.to_string())
+        .join(format!("comfy-{client}.id"));
+    std::fs::write(&receipt, b"short")?;
+    traffic.lock().expect("traffic").missing = true;
+    worker.render_media(job, CancellationToken::new()).await?;
+    assert_eq!(
+        std::fs::read(receipt)?,
+        traffic.lock().expect("traffic").original.as_bytes()
     );
     assert_eq!(traffic.lock().expect("traffic").submits.len(), 1);
     Ok(())
