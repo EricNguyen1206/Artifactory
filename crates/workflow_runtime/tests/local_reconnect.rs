@@ -36,6 +36,109 @@ mod local_reconnect {
         })
     }
 
+    async fn raw_submit(
+        root: &Path,
+        profile: Uuid,
+        request: &Launch,
+    ) -> Result<tokio::net::UnixStream> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixStream;
+        let mut stream = UnixStream::connect(root.join("ipc")).await?;
+        stream.write_u16(1).await?;
+        stream
+            .write_all(&std::fs::read(root.join("token"))?)
+            .await?;
+        stream.write_all(profile.as_bytes()).await?;
+        assert_eq!(stream.read_u8().await?, 0);
+        let payload = serde_json::to_vec(&serde_json::json!({"Submit":request}))?;
+        stream.write_u32(u32::try_from(payload.len())?).await?;
+        stream.write_all(&payload).await?;
+        Ok(stream)
+    }
+
+    #[tokio::test]
+    async fn allowed_configuration_and_credential_boundaries() -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let root = private_root()?;
+        let profile = Uuid::new_v4();
+        let mut child = start(root.path())?;
+        let client = Coordinator::new(root.path(), profile)?;
+        let mut good = launch(profile)?;
+        let skill = good.revision.nodes.last_mut().expect("fixture");
+        skill.configuration["max_tokens"] = serde_json::json!(1024);
+        skill.configuration["secret_ref"] =
+            serde_json::json!({"profile":profile,"id":Uuid::new_v4()});
+        client.submit(good).await?;
+        for (name, value) in [
+            ("headers", serde_json::json!({"X-Auth":"Basic example"})),
+            ("unknown", serde_json::json!("arbitrary")),
+            ("max_tokens", serde_json::json!("invalid")),
+            (
+                "secret_ref",
+                serde_json::json!({"profile":Uuid::new_v4(),"id":Uuid::new_v4()}),
+            ),
+            ("prompt", serde_json::json!({"value":"object"})),
+            ("type", serde_json::json!("db_query")),
+        ] {
+            let mut request = launch(profile)?;
+            request
+                .revision
+                .nodes
+                .last_mut()
+                .expect("fixture")
+                .configuration[name] = value;
+            assert!(client.submit(request.clone()).await.is_err(), "{name}");
+            assert!(client.pinned_owner(request.key).await.is_err());
+            let mut stream = raw_submit(root.path(), profile, &request).await?;
+            let mut bytes = vec![0; usize::try_from(stream.read_u32().await?)?];
+            stream.read_exact(&mut bytes).await?;
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes)?,
+                serde_json::json!({"Err":"Denied"})
+            );
+        }
+        let store = Store::open(&root.path().join("runs.sqlite")).await?;
+        assert_eq!(store.expire_leases().await?.len(), 1);
+        child.kill().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cold_launch_survives_client_close() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = private_root()?;
+        let helper = root.path().join("helper");
+        std::os::unix::fs::symlink(HELPER, root.path().join("binary"))?;
+        std::fs::write(
+            &helper,
+            r#"#!/bin/sh
+binary="$(dirname "$0")/binary"
+if [ "$1" = "--protocol-version" ]; then exec "$binary" "$@"; fi
+"$binary" "$@" &
+child=$!
+while [ -d "$2" ] && [ ! -e "$2/stop" ]; do sleep 0.05; done
+kill "$child"
+wait "$child"
+if [ -d "$2" ]; then touch "$2/stopped"; fi
+"#,
+        )?;
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
+        let profile = Uuid::new_v4();
+        let client = Coordinator::launch(root.path(), profile, &helper).await?;
+        let run = client.submit(launch(profile)?).await?;
+        drop(client);
+        let second = Coordinator::new(root.path(), profile)?;
+        assert_eq!(second.events(run, 0).await?, [RunEvent::Start]);
+        std::fs::write(root.path().join("stop"), "")?;
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !root.path().join("stopped").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn launch_twice_with_same_key_returns_one_run() -> Result<()> {
         let root = private_root()?;
@@ -61,8 +164,7 @@ mod local_reconnect {
 
     #[tokio::test]
     async fn lost_acknowledgment_reuses_the_committed_run() -> Result<()> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::UnixStream;
+        use tokio::io::AsyncReadExt;
         let root = private_root()?;
         let profile = Uuid::new_v4();
         let mut child = start(root.path())?;
@@ -71,22 +173,13 @@ mod local_reconnect {
         request
             .revision
             .nodes
-            .first_mut()
+            .last_mut()
             .expect("fixture")
             .configuration["secret_ref"] =
             serde_json::json!({"profile":profile,"id":Uuid::new_v4()});
         let first = client.submit(request.clone()).await?;
-        let mut stream = UnixStream::connect(root.path().join("ipc")).await?;
-        stream.write_u16(1).await?;
-        stream
-            .write_all(&std::fs::read(root.path().join("token"))?)
-            .await?;
-        stream.write_all(profile.as_bytes()).await?;
-        assert_eq!(stream.read_u8().await?, 0);
         request.key = Uuid::new_v4();
-        let payload = serde_json::to_vec(&serde_json::json!({"Submit":request}))?;
-        stream.write_u32(u32::try_from(payload.len())?).await?;
-        stream.write_all(&payload).await?;
+        let mut stream = raw_submit(root.path(), profile, &request).await?;
         assert!(stream.read_u32().await? > 0);
         drop(stream);
         let store = Store::open(&root.path().join("runs.sqlite")).await?;

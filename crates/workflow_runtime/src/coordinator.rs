@@ -18,7 +18,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 use uuid::Uuid;
-use workflow_core::{Catalog, CoordinatorRef, GraphV2, RunEvent, validate};
+use workflow_core::{Catalog, CoordinatorRef, GraphV2, Node, NodeKind, RunEvent, validate};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Launch {
@@ -64,51 +64,63 @@ enum Reply {
 }
 type Response = std::result::Result<Reply, CoordinatorError>;
 
-fn check_credentials(value: &serde_json::Value, profile: Uuid) -> Result<()> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretReference {
+    profile: Uuid,
+    id: Uuid,
+}
+
+fn check_configuration(node: &Node, profile: Uuid) -> Result<()> {
+    let configuration = node
+        .configuration
+        .as_object()
+        .ok_or(CoordinatorError::Denied)?;
+    let kind: NodeKind =
+        serde_json::from_value(node.configuration.clone()).map_err(|_| CoordinatorError::Denied)?;
+    let agent = matches!(kind, NodeKind::HarnessStep { .. } | NodeKind::Skill { .. });
+    let canonical = serde_json::to_value(&kind)?;
+    ensure!(
+        canonical.get("type").and_then(|value| value.as_str()) == Some(node.node_type.as_str()),
+        CoordinatorError::Denied
+    );
+    // NodeKind tolerates unknown fields when opening legacy documents. Launching one
+    // must not persist those fields, even when the surrounding node type is known.
+    for (key, value) in configuration {
+        match key.as_str() {
+            "secret_ref" if agent || matches!(kind, NodeKind::DbQuery { .. }) => {
+                let reference: SecretReference =
+                    serde_json::from_value(value.clone()).map_err(|_| CoordinatorError::Denied)?;
+                ensure!(
+                    reference.profile == profile && !reference.id.is_nil(),
+                    CoordinatorError::Denied
+                );
+            }
+            "max_tokens" if agent => {
+                ensure!(
+                    value
+                        .as_u64()
+                        .is_some_and(|limit| limit > 0 && u32::try_from(limit).is_ok()),
+                    CoordinatorError::Denied
+                );
+            }
+            _ => ensure!(canonical.get(key) == Some(value), CoordinatorError::Denied),
+        }
+    }
+    Ok(())
+}
+
+fn check_text(value: &serde_json::Value) -> Result<()> {
     use serde_json::Value;
     match value {
         Value::Object(fields) => {
-            for (key, field) in fields {
-                if key == "secret_ref" {
-                    #[derive(Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Reference {
-                        profile: Uuid,
-                        id: Uuid,
-                    }
-                    let reference: Reference = serde_json::from_value(field.clone())
-                        .map_err(|_| CoordinatorError::Denied)?;
-                    ensure!(
-                        reference.profile == profile && !reference.id.is_nil(),
-                        CoordinatorError::Denied
-                    );
-                    continue;
-                }
-                let normalized = key.to_ascii_lowercase().replace(['-', '_', ' '], "");
-                ensure!(
-                    normalized != "auth"
-                        && ![
-                            "password",
-                            "passwd",
-                            "secret",
-                            "token",
-                            "apikey",
-                            "privatekey",
-                            "credential",
-                            "authorization",
-                            "cookie",
-                            "accesskey"
-                        ]
-                        .iter()
-                        .any(|name| normalized.contains(name)),
-                    CoordinatorError::Denied
-                );
-                check_credentials(field, profile)?;
+            for field in fields.values() {
+                check_text(field)?;
             }
         }
         Value::Array(values) => {
             for field in values {
-                check_credentials(field, profile)?;
+                check_text(field)?;
             }
         }
         Value::String(text) => {
@@ -165,7 +177,10 @@ impl Launch {
                     .all(|byte| byte.is_ascii_hexdigit()),
             CoordinatorError::Invalid
         );
-        check_credentials(&serde_json::to_value(&self.revision)?, profile)
+        for node in &self.revision.nodes {
+            check_configuration(node, profile)?;
+        }
+        check_text(&serde_json::to_value(&self.revision)?)
     }
 }
 
