@@ -50,6 +50,7 @@ struct Traffic {
     lost: bool,
     scoped_only: bool,
     withhold: bool,
+    reject_delete: bool,
     mismatch: bool,
     original: Uuid,
 }
@@ -172,10 +173,18 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<Traffic>>, picture: Vec<u
             serde_json::to_vec(&response)?
         }
     };
+    let status = if path == "/queue"
+        && headers.starts_with("POST")
+        && state.lock().expect("traffic").reject_delete
+    {
+        "503 Unavailable"
+    } else {
+        "200 OK"
+    };
     stream
         .write_all(
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 bytes.len()
             )
             .as_bytes(),
@@ -497,19 +506,35 @@ async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
 
 #[tokio::test]
 async fn comfy_recovery_cancel_only_own_prompt() -> Result<()> {
-    cancel_prompt(false).await
+    cancel_prompt(false, None).await
 }
 
 #[tokio::test]
 async fn comfy_recovery_cancel_withheld_response() -> Result<()> {
-    cancel_prompt(true).await
+    cancel_prompt(true, None).await
 }
 
-async fn cancel_prompt(withhold: bool) -> Result<()> {
+enum WriteFault {
+    Locked,
+    Rejected,
+}
+
+#[tokio::test]
+async fn comfy_recovery_cancel_with_locked_supervision() -> Result<()> {
+    cancel_prompt(false, Some(WriteFault::Locked)).await
+}
+
+#[tokio::test]
+async fn comfy_recovery_cancel_with_rejected_supervision() -> Result<()> {
+    cancel_prompt(false, Some(WriteFault::Rejected)).await
+}
+
+async fn cancel_prompt(withhold: bool, fault: Option<WriteFault>) -> Result<()> {
     let root = tempfile::tempdir()?;
     let (url, traffic) = server(Vec::new()).await?;
     traffic.lock().expect("traffic").pending = true;
     traffic.lock().expect("traffic").withhold = withhold;
+    traffic.lock().expect("traffic").reject_delete = matches!(fault, Some(WriteFault::Rejected));
     let scope = scope();
     let (node, record) = registration(scope, "comfyui", comfy(&url));
     let graph = GraphV2 {
@@ -573,13 +598,44 @@ async fn cancel_prompt(withhold: bool) -> Result<()> {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             }
+            use sqlx::Connection;
+            let mut connection = sqlx::SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join("db")),
+            )
+            .await?;
+            match fault {
+                Some(WriteFault::Locked) => {
+                    sqlx::query("BEGIN IMMEDIATE")
+                        .execute(&mut connection)
+                        .await?;
+                }
+                Some(WriteFault::Rejected) => {
+                    sqlx::query("CREATE TRIGGER reject_prompt BEFORE INSERT ON comfy_prompts BEGIN SELECT RAISE(FAIL, 'unavailable'); END").execute(&mut connection).await?;
+                }
+                None => {}
+            }
             cancel.cancel();
             while traffic.lock().expect("traffic").interrupts.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
+            if matches!(fault, Some(WriteFault::Locked)) {
+                sqlx::query("ROLLBACK").execute(&mut connection).await?;
+            }
+            if withhold {
+                while store
+                    .supervision(run)
+                    .await?
+                    .prompts
+                    .iter()
+                    .any(|prompt| prompt.awaiting_id)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
         })
     );
-    observed?;
+    observed??;
     let outstanding = store.supervision(run).await?.prompts;
     assert_eq!(
         outstanding.first().context("outstanding prompt")?.id,

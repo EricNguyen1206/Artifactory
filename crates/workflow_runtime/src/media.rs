@@ -392,29 +392,50 @@ impl Drop for Pending<'_> {
         let mut prompt = self.tracked.clone();
         // Older /interrupt handlers ignore the ID and stop somebody else's job.
         tokio::spawn(async move {
+            let limit = Duration::from_secs(5);
+            if prompt.awaiting_id {
+                let Ok(Ok(Some(id))) = tokio::time::timeout(limit, recover(&url, client)).await
+                else {
+                    eprintln!(
+                        "ComfyUI cancellation could not resolve the prompt for client {client}"
+                    );
+                    return;
+                };
+                prompt.id = id;
+                prompt.awaiting_id = false;
+            }
             let delete = async {
-                if prompt.awaiting_id {
-                    prompt.id = recover(&url, client).await?.ok_or(WorkerError::Uncertain)?;
-                    prompt.awaiting_id = false;
-                }
-                if let Some(store) = store {
-                    store.track_prompt(run, client, Some(&prompt)).await?;
-                }
-                http_client()
+                let response = http_client()
                     .await?
                     .post(format!("{url}/queue"))
                     .header("Content-Type", "application/json")
                     .body(serde_json::to_vec(&json!({"delete":[prompt.id]}))?)
                     .send()
-                    .await?
-                    .error_for_status()?;
+                    .await?;
+                ensure!(response.status().is_success(), WorkerError::Uncertain);
                 Ok::<_, anyhow::Error>(())
             };
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(5), delete).await,
-                Ok(Ok(()))
-            ) {
-                eprintln!("ComfyUI queue deletion unconfirmed for client {client}");
+            let record = async {
+                if let Some(store) = store {
+                    store.track_prompt(run, client, Some(&prompt)).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let (deletion, recording) = tokio::join!(
+                tokio::time::timeout(limit, delete),
+                tokio::time::timeout(limit, record)
+            );
+            if !matches!(deletion, Ok(Ok(()))) {
+                eprintln!(
+                    "ComfyUI queue deletion unconfirmed for prompt {}",
+                    prompt.id
+                );
+            }
+            if !matches!(recording, Ok(Ok(()))) {
+                eprintln!(
+                    "ComfyUI cancellation supervision update failed for prompt {}",
+                    prompt.id
+                );
             }
         });
     }
