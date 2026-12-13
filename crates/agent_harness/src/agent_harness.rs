@@ -17,6 +17,8 @@ pub enum HarnessError {
     Protocol(String),
     #[error(transparent)]
     Discovery(#[from] CatalogFailure),
+    #[error("Could not start harness: {0}")]
+    Spawn(std::io::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 }

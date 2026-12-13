@@ -740,7 +740,9 @@ impl ClaudeHarness {
             Normalizer::new()
         };
         let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+            if self.scoped_provider.is_some() {
+                HarnessError::Spawn(e)
+            } else if e.kind() == std::io::ErrorKind::NotFound {
                 HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
             } else {
                 HarnessError::Io(e)

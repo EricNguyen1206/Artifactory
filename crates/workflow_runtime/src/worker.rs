@@ -70,6 +70,35 @@ pub struct Job {
     deadline: SystemTime,
 }
 
+enum Phase {
+    Preparing,
+    Claimed,
+    WriteStarted,
+}
+
+struct Execution<'a> {
+    store: Option<&'a Store>,
+    job: &'a Job,
+    phase: Phase,
+}
+
+impl Execution<'_> {
+    async fn claim(&mut self, effect: Effect) -> Result<()> {
+        if let Some(store) = self.store {
+            store
+                .claim(
+                    self.job.run,
+                    self.job.attempt.id,
+                    effect,
+                    i64::try_from(self.job.deadline.duration_since(UNIX_EPOCH)?.as_millis())?,
+                )
+                .await?;
+        }
+        self.phase = Phase::Claimed;
+        Ok(())
+    }
+}
+
 pub struct DatabaseRequest {
     pub grant: Uuid,
     pub cancel: CancellationToken,
@@ -264,11 +293,7 @@ impl Worker {
                 WorkerError::Denied
             );
         }
-        let kind = self.authorize()?;
-        let effect = match kind {
-            NodeKind::ContextFile { .. } | NodeKind::ConditionLoop { .. } => Effect::Idempotent,
-            _ => Effect::Write,
-        };
+        self.authorize()?;
         let inputs = self.inputs(&graph, attempt).await?;
         let deadline = SystemTime::now()
             .checked_add(timeout)
@@ -285,20 +310,14 @@ impl Worker {
             !cancel.is_cancelled() && !self.revoked.is_cancelled(),
             WorkerError::Canceled
         );
-        store
-            .claim(
-                run,
-                attempt.id,
-                effect,
-                i64::try_from(deadline.duration_since(UNIX_EPOCH)?.as_millis())?,
-            )
-            .await?;
-        let mut effect_started = false;
-        let result = self
-            .execute_tracking(job, cancel.clone(), &mut effect_started)
-            .await;
-        let event = match &result {
-            Ok(artifacts) => {
+        let mut execution = Execution {
+            store: Some(store),
+            job: &job,
+            phase: Phase::Preparing,
+        };
+        let result = self.execute_tracking(&mut execution, cancel.clone()).await;
+        let event = match result {
+            Ok(ref artifacts) => {
                 let mut outputs = Vec::new();
                 let mut condition = None;
                 for artifact in artifacts {
@@ -324,13 +343,7 @@ impl Worker {
                     condition,
                 }
             }
-            Err(error) if effect == Effect::Write && effect_started => {
-                return Err(error
-                    .downcast_ref::<WorkerError>()
-                    .copied()
-                    .unwrap_or(WorkerError::Uncertain)
-                    .into());
-            }
+            Err(error) if !matches!(execution.phase, Phase::Claimed) => return Err(error),
             Err(_) => RunEvent::Failed(attempt.id),
         };
         loop {
@@ -351,15 +364,20 @@ impl Worker {
     }
 
     pub async fn execute(&self, job: Job, cancel: CancellationToken) -> Result<Vec<ArtifactRef>> {
-        self.execute_tracking(job, cancel, &mut false).await
+        let mut execution = Execution {
+            store: None,
+            job: &job,
+            phase: Phase::Preparing,
+        };
+        self.execute_tracking(&mut execution, cancel).await
     }
 
     async fn execute_tracking(
         &self,
-        job: Job,
+        execution: &mut Execution<'_>,
         cancel: CancellationToken,
-        effect_started: &mut bool,
     ) -> Result<Vec<ArtifactRef>> {
+        let job = execution.job;
         ensure!(
             job.grant == self.grant.id
                 && job.scope == self.grant.scope
@@ -379,8 +397,14 @@ impl Worker {
             _ = self.revoked.cancelled() => Err(WorkerError::Canceled.into()),
             _ = cancel.cancelled() => Err(WorkerError::Canceled.into()),
             _ = tokio::time::sleep(remaining) => Err(WorkerError::Timeout.into()),
-            result = self.run(kind, job, interrupt,effect_started) => {
-                result.map_err(|error| error.downcast::<WorkerError>().unwrap_or(WorkerError::Failed).into())
+            result = self.run(kind, execution, interrupt) => {
+                result.map_err(|error| {
+                    if error.is::<StoreError>() || error.is::<WorkerError>() {
+                        error
+                    } else {
+                        WorkerError::Failed.into()
+                    }
+                })
             }
         }
     }
@@ -388,17 +412,23 @@ impl Worker {
     async fn run(
         &self,
         kind: NodeKind,
-        job: Job,
+        execution: &mut Execution<'_>,
         cancel: CancellationToken,
-        effect_started: &mut bool,
     ) -> Result<Vec<ArtifactRef>> {
+        if matches!(
+            kind,
+            NodeKind::ContextFile { .. } | NodeKind::ConditionLoop { .. }
+        ) {
+            execution.claim(Effect::Idempotent).await?;
+        }
+        let job = execution.job;
         let limit = self.grant.quota;
         let mut inputs = Vec::new();
         let mut remaining = limit;
-        for (id, label, artifact) in job.inputs {
-            let bytes = self.artifacts.read(&artifact, remaining).await?;
+        for (id, label, artifact) in &job.inputs {
+            let bytes = self.artifacts.read(artifact, remaining).await?;
             remaining -= artifact.size;
-            inputs.push((id, label, String::from_utf8(bytes)?));
+            inputs.push((id.as_str(), label.as_str(), String::from_utf8(bytes)?));
         }
         let context = inputs
             .iter()
@@ -409,7 +439,7 @@ impl Worker {
             let mut remaining = limit;
             let mut exceeded = false;
             let expanded = harness::interpolate(prompt, |id| {
-                let (_, _, text) = inputs.iter().find(|(name, _, _)| id == name)?;
+                let (_, _, text) = inputs.iter().find(|(name, _, _)| id == *name)?;
                 if text.len() as u64 > remaining {
                     exceeded = true;
                     return None;
@@ -448,15 +478,17 @@ impl Worker {
                     return Err(WorkerError::WaitingForHost.into());
                 };
                 let (reply, response) = oneshot::channel();
-                requests
-                    .send(DatabaseRequest {
-                        grant: self.grant.id,
-                        cancel,
-                        reply,
-                    })
+                let permit = requests
+                    .reserve()
                     .await
                     .map_err(|_| WorkerError::WaitingForHost)?;
-                *effect_started = true;
+                execution.claim(Effect::Write).await?;
+                permit.send(DatabaseRequest {
+                    grant: self.grant.id,
+                    cancel,
+                    reply,
+                });
+                execution.phase = Phase::WriteStarted;
                 let artifact = response.await.map_err(|_| WorkerError::Uncertain)??;
                 ensure!(
                     artifact.media_type == "application/json"
@@ -483,7 +515,7 @@ impl Worker {
                     &interpolate(&prompt)?,
                     Path::new(""),
                 );
-                self.agent(request, None, cancel, effect_started).await
+                self.agent(request, None, cancel, execution).await
             }
             NodeKind::Skill {
                 model,
@@ -502,13 +534,8 @@ impl Worker {
                     &interpolate(&prompt)?,
                     Path::new(""),
                 );
-                self.agent(
-                    request,
-                    Some((skill_name, skill_path)),
-                    cancel,
-                    effect_started,
-                )
-                .await
+                self.agent(request, Some((skill_name, skill_path)), cancel, execution)
+                    .await
             }
         }
     }
@@ -518,7 +545,7 @@ impl Worker {
         mut request: agent_harness::RunRequest,
         skill: Option<(String, String)>,
         cancel: CancellationToken,
-        effect_started: &mut bool,
+        execution: &mut Execution<'_>,
     ) -> Result<Vec<ArtifactRef>> {
         let Service::Harness { adapter, .. } = &self.service else {
             return Err(WorkerError::Denied.into());
@@ -592,8 +619,21 @@ impl Worker {
             WorkerError::Quota
         );
         let (controls, _senders) = harness::controls(request.permission, cancel);
-        *effect_started = true;
-        let mut stream = adapter.run(request, controls).await?;
+        execution.claim(Effect::Write).await?;
+        // An interrupted run may have launched the provider before returning its stream.
+        execution.phase = Phase::WriteStarted;
+        let mut stream = match adapter.run(request, controls).await {
+            Ok(stream) => stream,
+            Err(
+                agent_harness::HarnessError::Spawn(_)
+                | agent_harness::HarnessError::NotInstalled(_)
+                | agent_harness::HarnessError::AgentMissing(_),
+            ) => {
+                execution.phase = Phase::Claimed;
+                return Err(WorkerError::Failed.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut output = String::new();
         let mut complete = false;
         while let Some(event) = stream.next().await {
@@ -926,7 +966,7 @@ mod worker_scope {
     }
 
     #[derive(Default)]
-    struct Fake(Mutex<Option<RunRequest>>);
+    struct Fake(Mutex<Option<RunRequest>>, Option<Arc<tokio::sync::Notify>>);
 
     #[async_trait::async_trait]
     impl Harness for Fake {
@@ -949,6 +989,10 @@ mod worker_scope {
             Ok(vec![])
         }
         async fn skills(&self, cwd: &Path) -> std::result::Result<Vec<Skill>, HarnessError> {
+            if let Some(started) = &self.1 {
+                started.notify_one();
+                return std::future::pending().await;
+            }
             Ok(vec![Skill {
                 name: "ponytail".into(),
                 enabled: true,
@@ -1063,17 +1107,14 @@ mod worker_scope {
         let error = fixture.dispatch(&worker).await.expect_err("amplified");
         assert_eq!(error.downcast_ref(), Some(&WorkerError::Quota));
         assert!(fake.0.lock().expect("capture").is_none());
-        assert!(matches!(
-            fixture.store.events(fixture.grant.run, 2).await?.last(),
-            Some((_, RunEvent::Failed(_)))
-        ));
-        assert!(fixture.store.recover().await?.is_empty());
+        assert!(fixture.store.events(fixture.grant.run, 2).await?.is_empty());
+        assert_eq!(fixture.store.pending(fixture.grant.run).await?.len(), 1);
+        fixture.store.recover().await?;
         assert!(fixture.store.uncertain(fixture.grant.run).await?.is_empty());
         Ok(())
     }
 
-    #[tokio::test]
-    async fn context_and_skill_reach_fake_harness() -> Result<()> {
+    async fn agent_fixture(adapter: Arc<dyn Harness>) -> Result<(Fixture, Worker)> {
         let mut fixture = Fixture::new(None).await?;
         fs::write(fixture.grant.root.join("SKILL.md"), "skill")?;
         for args in [
@@ -1114,15 +1155,60 @@ mod worker_scope {
             .context("skill")?;
         let endpoint = Uuid::new_v4();
         fixture.grant.endpoint = Some(endpoint);
-        let fake = Arc::new(Fake::default());
         let credential = Uuid::new_v4();
         fixture.grant.credential = Some(credential);
         let worker = fixture.worker(Service::Harness {
             profile: fixture.grant.scope.profile,
             credential,
             endpoint,
-            adapter: fake.clone(),
+            adapter,
         })?;
+        Ok((fixture, worker))
+    }
+
+    #[tokio::test]
+    async fn interrupted_skill_preparation_leaves_attempt_pending() -> Result<()> {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (fixture, worker) =
+            agent_fixture(Arc::new(Fake(Mutex::new(None), Some(started.clone())))).await?;
+        tokio::select! {
+            _=started.notified()=>{},
+            result=fixture.dispatch(&worker)=>anyhow::bail!("unexpected dispatch result {result:?}"),
+        }
+        assert_eq!(fixture.store.pending(fixture.grant.run).await?.len(), 1);
+        fixture.store.recover().await?;
+        assert!(fixture.store.uncertain(fixture.grant.run).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn definite_cli_spawn_error_is_recorded_as_failed() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let executable = home.path().join("non-executable");
+        fs::write(&executable, "")?;
+        let adapter = agent_harness::ClaudeHarness::new()
+            .with_executable(executable)
+            .with_scoped_provider(
+                home.path().to_owned(),
+                "https://example.invalid".into(),
+                "test-only".into(),
+            );
+        let (fixture, worker) = agent_fixture(Arc::new(adapter)).await?;
+        let error = fixture.dispatch(&worker).await.expect_err("spawn refused");
+        assert_eq!(error.downcast_ref(), Some(&WorkerError::Failed));
+        assert!(matches!(
+            fixture.store.events(fixture.grant.run, 2).await?.last(),
+            Some((_, RunEvent::Failed(_)))
+        ));
+        assert!(fixture.store.recover().await?.is_empty());
+        assert!(fixture.store.uncertain(fixture.grant.run).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn context_and_skill_reach_fake_harness() -> Result<()> {
+        let fake = Arc::new(Fake::default());
+        let (fixture, worker) = agent_fixture(fake.clone()).await?;
         fixture.dispatch(&worker).await?;
         let request = fake
             .0
