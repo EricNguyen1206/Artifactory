@@ -239,11 +239,14 @@ Evidence — cef3eb7a, 069a53d1, 9b7850ae. 150 passed with Docker after lifecycl
 
 **Interfaces:** Consume invoke_adapter and authorize. Add async `render_media(job: Job, cancel: CancellationToken) -> Result<Vec<ArtifactRef>>`.
 
-- [ ] Add failing `comfy_recovery` assertions → `submit_count == 1; recovered_prompt_id == original; unrelated_interrupts == 0; missing_model_blocks_submit; unapproved_uploads == 0`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime comfy_recovery`. Confirm failure on the missing behavior.
-- [ ] Import API JSON by digest, validate node IDs, models and mappings, bind prompt, seed and source. Persist POST /prompt ID, consume /ws and reconcile /history/{prompt_id}. Reconcile uncertain submission before retry. Use scoped cancel only. Exercise parallel visuals, voice and music with local fixtures, FFmpeg and a stub YouTube endpoint. Check playable MP4, duration and preview rejection. Record a separate configured ComfyUI image/video smoke run without installing arbitrary nodes.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime comfy_recovery`. Require PASS.
-- [ ] Commit `Produce a reviewable ComfyUI video`.
+- [x] Add failing `comfy_recovery` assertions → `submit_count == 1; recovered_prompt_id == original; unrelated_interrupts == 0; missing_model_blocks_submit; unapproved_uploads == 0`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime comfy_recovery`. Confirm failure on the missing behavior.
+- [x] Import API JSON by digest, validate node IDs, models and mappings, bind prompt, seed and source. Persist POST /prompt ID, consume /ws and reconcile /history/{prompt_id}. Reconcile uncertain submission before retry. Use scoped cancel only. Exercise parallel visuals, voice and music with local fixtures, FFmpeg and a stub YouTube endpoint. Check playable MP4, duration and preview rejection.
+- [ ] Record a separate configured ComfyUI image/video smoke run without installing arbitrary nodes.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime comfy_recovery`. Require PASS.
+- [x] Commit `Produce a reviewable ComfyUI video`.
+
+Evidence — 3cf5fc0c, 35380a33 and cffd7f79. 162 local tests, 48 concurrent render checks, then 74 runtime tests including 11 recovery tests. Actual FFmpeg and FFprobe, 1 second 320×180 H.264/AAC. Seven-node recipe uses supplied WAV files. Local doubles for ComfyUI and upload. Configured image/video smoke remains unavailable without a server and model mapping.
 
 ### Task 16. Isolate Docker development from AWS release
 
@@ -251,11 +254,13 @@ Evidence — cef3eb7a, 069a53d1, 9b7850ae. 150 passed with Docker after lifecycl
 
 **Interfaces:** Consume Job, authorize and ArtifactRef. Add async `prepare_dev(job: &Job) -> Result<DevEnvironment>` and async `deploy(job: Job, approval: Approval) -> Result<DeploymentReceipt>`.
 
-- [ ] Add failing `floci_boundary` assertions → `emulator_down_blocks_tests; real_aws_calls == 0; unsupported_service_fails_closed; wrong_account_denied; borrowed_stack_survives; changed_commit_denied`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime floci_boundary`. Confirm failure on the missing behavior.
-- [ ] Use an isolated network, pinned image and unique Compose project or attach to an authorized instance. Probe required operations with synthetic credentials at the configured endpoint. Block public AWS egress, host profiles and metadata. Run parallel frontend/backend and Floci setup, join tests and bind results to the commit and digest. Preview the separate project deploy command with account, region, environment and changes. Verify target identity and remove emulator overrides. Route verification to a fake deploy adapter only. Clean up owned resources on cancel.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime floci_boundary`. Require PASS.
-- [ ] Commit `Isolate Docker development from AWS release`.
+- [x] Add failing `floci_boundary` assertions → `emulator_down_blocks_tests; real_aws_calls == 0; unsupported_service_fails_closed; wrong_account_denied; borrowed_stack_survives; changed_commit_denied`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime floci_boundary`. Confirm failure on the missing behavior.
+- [x] Use an isolated network, pinned image and unique Compose project or attach to an authorized instance. Probe required operations with synthetic credentials at the configured endpoint. Block public AWS egress, host profiles and metadata. Run parallel frontend/backend and Floci setup, join tests and bind results to the commit and digest. Preview the separate project deploy command with account, region, environment and changes. Verify target identity and remove emulator overrides. Route verification to a fake deploy adapter only. Clean up owned resources on cancel.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime floci_boundary`. Require PASS.
+- [x] Commit `Isolate Docker development from AWS release`.
+
+Evidence — 90945400 and 16552488. 171 workflow tests then 83 runtime tests including nine Floci checks. Real pinned Docker Floci and isolated Bun with a self-contained wu.feature.ts bundle. S3 ListBuckets only. Verified cleanup while Docker responsive. Simulated deploy only, no public AWS calls. Linux and physical UI outstanding.
 
 ### Task 17. Exercise both end-to-end workflows
 
@@ -263,11 +268,13 @@ Evidence — cef3eb7a, 069a53d1, 9b7850ae. 150 passed with Docker after lifecycl
 
 **Interfaces:** Consume the installed manifest fixtures, Coordinator::submit and events. Produce reusable test fixtures for the two complete templates.
 
-- [ ] Add failing `workflow_journeys` assertions → `youtube_repair_reuses_audio; fullstack_rejection_skips_deploy; server_restart_replays_once; pending_approval_survives; external_writes == 0`.
-- [ ] Run `rtk cargo test --locked -p workflow_runtime workflow_journeys`. Confirm failure on the missing behavior.
-- [ ] Run a real test daemon with temporary stores, isolated workers and stub providers. Disconnect after fan-out and recover during approval. Assert one branch retry, canceled children and correct artifact digests. Repeat the two journeys in Wu with local and server placement. Record simulated versus real provider coverage separately.
-- [ ] Repeat `rtk cargo test --locked -p workflow_runtime workflow_journeys`. Require PASS.
-- [ ] Commit `Exercise both end-to-end workflows`.
+- [x] Add failing `workflow_journeys` assertions → `youtube_repair_reuses_audio; fullstack_rejection_skips_deploy; server_restart_replays_once; pending_approval_survives; external_writes == 0`.
+- [x] Run `rtk cargo test --locked -p workflow_runtime workflow_journeys`. Confirm failure on the missing behavior.
+- [x] Run a real test daemon with temporary stores, isolated workers and stub providers. Disconnect after fan-out and recover during approval. Assert one branch retry, canceled children and correct artifact digests. Repeat the two journeys in Wu with local and server placement. Record simulated versus real provider coverage separately.
+- [x] Repeat `rtk cargo test --locked -p workflow_runtime workflow_journeys`. Require PASS.
+- [x] Commit `Exercise both end-to-end workflows`.
+
+Evidence — 4469d680, 2c0b5e80, a2da9eec. 183 passed on repeat after intermittent Bun test failure. Actual GPUI local and enrolled resident mTLS server recipes on macOS, Docker Floci, FFmpeg, restart, cancellation and tampered video. Disposable providers and simulated release. Linux ARM64 offline runtime compilation passed. Live Linux Secret Service and full Linux execution unverified. Outbound workers limited to files, conditions and Bun. Repairs local.
 
 ### Task 18. Measure and tune native rendering
 
@@ -275,11 +282,23 @@ Evidence — cef3eb7a, 069a53d1, 9b7850ae. 150 passed with Docker after lifecycl
 
 **Interfaces:** Consume Viewport and apply_events. Add a test-only fixture and record frame intervals from a visible native run, separate from deterministic GPUI tests.
 
-- [ ] Add failing `workflow_frame_budget` assertions → `fixture_counts == (500, 750, 20); idle_redraws == 0; offscreen_cards_not_materialized; status_updates_coalesced`.
-- [ ] Run `rtk cargo test --locked -p ai_workflow workflow_frame_budget`. Confirm failure on the missing behavior.
-- [ ] Replay 30 seconds of pan and zoom on a recorded 60 Hz reference desktop. Report p95 against 16.7 ms, input latency, peak memory and idle CPU. Compare 60 and 500 nodes. Check both density extremes, enlarged text and reduced motion. Keep the measurement record in this plan.
-- [ ] Repeat `rtk cargo test --locked -p ai_workflow workflow_frame_budget`. Require PASS.
-- [ ] Commit `Measure and tune native rendering`.
+- [x] Add failing `workflow_frame_budget` assertions → `fixture_counts == (500, 750, 20); idle_redraws == 0; offscreen_cards_not_materialized; status_updates_coalesced`.
+- [x] Run `rtk cargo test --locked -p ai_workflow workflow_frame_budget`. Confirm failure on the missing behavior.
+- [x] Replay 30 seconds of pan and zoom on a recorded 60 Hz reference desktop. Report p95 against 16.7 ms, input latency, peak memory and idle CPU. Compare 60 and 500 nodes. Check both density extremes, enlarged text and reduced motion. Keep the measurement record in this plan.
+- [x] Repeat `rtk cargo test --locked -p ai_workflow workflow_frame_budget`. Require PASS.
+- [x] Commit `Measure and tune native rendering`.
+
+Evidence — b9957adc. Two focused tests passed. Package tests 69 passed and 3 ignored. Measured on M1 16 GiB.
+
+Working tree identical to b9957adc, package opt-level 2 with GPUI dev, Metal at nominal 60 Hz. See t18-opt-{60,500,reduced}.log and corresponding .log-window observations. Driver t18-run-final.sh and those logs are local evidence beside the brief. Overhead includes the instrumented wrapper and test-support. Timings are one run per configuration.
+
+| Nodes / edges / active | Density, 18 px | Motion | Seconds | Measured paints | p95 paint interval | p95 wheel to paint | Peak RSS | Idle CPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 / 750 / 20 | Compact | On | 30.003 | 1,187 | 32.011 ms | 27.517 ms | 147.66 MiB | 0.0% |
+| 60 / 90 / 20 | Compact | On | 30.000 | 1,670 | 23.149 ms | 20.163 ms | 133.55 MiB | 0.0% |
+| 500 / 750 / 20 | Comfortable | Reduced | 30.020 | 1,220 | 30.767 ms | 26.539 ms | 145.52 MiB | 0.16% |
+
+All three processes exited 0 and each recorded zero inactive GPUI frame callbacks. CoreGraphics verified an onscreen window for each process. The proposed 16.7 ms p95 paint interval was missed in all three runs. At the same density, the larger case added 8.862 ms p95 interval and 14.11 MiB peak RSS. These observations cannot establish shipping performance or isolate the effect of reduced motion from density. The native window was exercised through replay including enlarged text. No manual pixel or typography audit, physical mouse-to-display latency, release build, or monitor of real running external tasks. The previous Task 11 native tests also passed for reduced-motion packet suppression, minimap navigation and keyboard use.
 
 ### Task 19. Apply Wu branding across app surfaces
 
@@ -287,11 +306,14 @@ Evidence — cef3eb7a, 069a53d1, 9b7850ae. 150 passed with Docker after lifecycl
 
 **Interfaces:** Consume the V9 mark. Produce the same asset paths used by crates/wu/Cargo.toml, crates/wu/build.rs, Welcome and onboarding.
 
-- [ ] Add failing `icon_assets` assertions → `all_variants_match_mint_command; png_sizes == [512, 1024]; ico_contains_small_and_large; document_icon_unchanged`.
-- [ ] Run `rtk python3 script/verify-workflow-icon`. Confirm failure on the missing behavior.
-- [ ] Use the approved #7de1c5 rounded square and #11332e glyph. Preserve transparent corners, ICO sizes and the Wu name. Check rendered icons at 16, 32, 48 and 112 px. Verify dev and release packaging on macOS, Windows and Linux. Preserve Document.icns and file association assets.
-- [ ] Repeat `rtk python3 script/verify-workflow-icon`. Require PASS.
-- [ ] Commit `Apply Wu branding across app surfaces`.
+- [x] Add failing `icon_assets` assertions → `all_variants_match_mint_command; png_sizes == [512, 1024]; ico_contains_small_and_large; document_icon_unchanged`.
+- [x] Run `rtk python3 script/verify-workflow-icon`. Confirm failure on the missing behavior.
+- [x] Use the approved #7de1c5 rounded square and #11332e glyph. Preserve transparent corners, ICO sizes and the Wu name. Check rendered icons at 16, 32, 48 and 112 px. Preserve Document.icns and file association assets.
+- [ ] Verify installed dev and release packaging on macOS, Windows and Linux.
+- [x] Repeat `rtk python3 script/verify-workflow-icon`. Require PASS.
+- [x] Commit `Apply Wu branding across app surfaces`.
+
+Evidence — ede13a6c. Four icon assertions passed including 6 ICO sizes, 512/1024 PNGs and Document.icns checksum. Inspected 16/32/48/112 px. Static packaging references on all three platforms. Installed binaries unverified.
 
 ### Task 20. Verify the integrated branch
 
