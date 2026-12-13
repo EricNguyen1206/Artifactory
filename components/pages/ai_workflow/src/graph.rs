@@ -198,11 +198,10 @@ pub fn assign_workspace(
             | BackupScope::Assigning {
                 profile: original,
                 target,
-            } if original == profile && target == workspace => {
-                verify_original(&path, &fs::read(backup)?, profile, None, &fs::read(&path)?)?;
-            }
+            } if original == profile && target == workspace => {}
             _ => anyhow::bail!("Backup belongs to another profile or workspace"),
         }
+        verify_original(&path, &fs::read(backup)?, profile, None, &fs::read(&path)?)?;
         // A process can exit after either replacement. Only a pending assignment
         // permits both the exact unassigned backup and the intended target.
         BackupScope::Assigning {
@@ -633,6 +632,23 @@ mod tests {
             read_document(&saved).expect("valid workflow"),
             Document::Legacy(workflow)
         );
+    }
+
+    #[test]
+    fn builder_activation_reformatted_upgrade_keeps_scope_unchanged() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = save_workflow(root.path(), &WorkflowGraph::template_agents_skill_loop())?;
+        let profile = Uuid::new_v4();
+        let graph = upgrade(&path, profile)?;
+        let scope = path.with_extension("v1.scope");
+        let before = fs::read(&scope)?;
+        let mut reformatted = fs::read(&path)?;
+        reformatted.push(b'\n');
+        fs::write(&path, &reformatted)?;
+        assert!(assign_workspace(root.path(), &graph, profile, Uuid::new_v4()).is_err());
+        assert_eq!(fs::read(&scope)?, before);
+        assert_eq!(fs::read(&path)?, reformatted);
+        Ok(())
     }
 
     #[test]
