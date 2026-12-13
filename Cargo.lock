@@ -17033,6 +17033,7 @@ dependencies = [
  "url",
  "uuid",
  "workflow_core",
+ "zed-reqwest",
 ]
 
 [[package]]

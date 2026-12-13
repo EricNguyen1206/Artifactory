@@ -2,7 +2,7 @@ use crate::store::{Decision, Repair, Supervision};
 use crate::{Store, StoreError, providers::ProviderSource};
 use crate::{
     artifacts::{ArtifactRef, Artifacts, Scope},
-    worker::{Grant, Service, Worker, WorkerError},
+    worker::{Grant, Service, Worker, WorkerError, adapters},
 };
 use agent_harness::CancellationToken;
 use anyhow::{Context, Result, ensure};
@@ -238,7 +238,18 @@ impl Launch {
             CoordinatorError::Invalid
         );
         for node in &self.revision.nodes {
-            check_configuration(node, profile)?;
+            if adapters::supports(&node.node_type) {
+                adapters::validate(
+                    node,
+                    Scope {
+                        profile,
+                        workspace: self.revision.workspace.ok_or(CoordinatorError::Denied)?,
+                    },
+                )
+                .map_err(|_| CoordinatorError::Denied)?;
+            } else {
+                check_configuration(node, profile)?;
+            }
             // Built-ins have no schema for credentials inside structured binding values.
             for binding in node.bindings.values() {
                 if let Binding::Static(value) = binding {
@@ -831,6 +842,16 @@ async fn dispatch(
         "db_query" if database => {
             let (service, receiver) = Service::database(grant.endpoint.ok_or(WorkerError::Denied)?);
             (service, Some(receiver))
+        }
+        kind if adapters::EXTERNAL.contains(&kind) => {
+            let reference =
+                adapters::validate(&grant.node, grant.scope)?.ok_or(WorkerError::Denied)?;
+            ensure!(
+                Some(reference.endpoint) == grant.endpoint
+                    && reference.credential == grant.credential,
+                WorkerError::Denied
+            );
+            (adapters::resolve(reference).await?, None)
         }
         _ => (Service::None, None),
     };

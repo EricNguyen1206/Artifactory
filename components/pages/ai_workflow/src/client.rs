@@ -52,7 +52,7 @@ use workflow_core::{NodeKind, RunEvent, RunStatus};
 use workflow_runtime::{
     artifacts::Scope,
     providers::ProviderRef,
-    worker::{Grant, Trust},
+    worker::{Grant, Trust, adapters},
 };
 
 pub(crate) const QUOTA: u64 = 1024 * 1024;
@@ -116,6 +116,14 @@ impl ApprovedRun {
         for node in &launch.revision.nodes {
             match node.node_type.as_str() {
                 "context_file" | "condition_loop" | "bun" => {}
+                kind if adapters::supports(kind) => {
+                    adapters::validate(node, scope).with_context(|| {
+                        format!(
+                            "Check {} bindings and registered IDs in Worker settings",
+                            node.label
+                        )
+                    })?;
+                }
                 "harness_step" | "skill" => {
                     let kind: NodeKind = serde_json::from_value(node.configuration.clone())?;
                     let (NodeKind::HarnessStep { harness, .. } | NodeKind::Skill { harness, .. }) =
@@ -221,6 +229,11 @@ impl ApprovedRun {
         let provider = self
             .provider
             .filter(|_| matches!(node.node_type.as_str(), "harness_step" | "skill"));
+        let adapter = if adapters::supports(&node.node_type) {
+            adapters::validate(&node, self.scope)?
+        } else {
+            None
+        };
         Ok(Grant {
             trust: if node.node_type == "bun" {
                 Trust::RequiresIsolation
@@ -233,8 +246,13 @@ impl ApprovedRun {
             run,
             scope: self.scope,
             node,
-            endpoint: provider.map(|reference| reference.endpoint),
-            credential: provider.map(|reference| reference.credential),
+            endpoint: adapter
+                .as_ref()
+                .map(|reference| reference.endpoint)
+                .or_else(|| provider.map(|reference| reference.endpoint)),
+            credential: adapter
+                .and_then(|reference| reference.credential)
+                .or_else(|| provider.map(|reference| reference.credential)),
             quota: QUOTA,
         })
     }

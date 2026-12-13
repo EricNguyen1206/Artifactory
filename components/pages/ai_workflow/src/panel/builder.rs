@@ -342,9 +342,24 @@ impl WorkflowPanel {
             }
             for node in &approved.launch.revision.nodes {
                 summary.push_str(&format!(
-                    "\n{} · {}\n{}",
-                    node.label, node.node_type, node.configuration
+                    "\n{} · {} · {}\n{}",
+                    node.label, node.node_type, node.id, node.configuration
                 ));
+                if !node.bindings.is_empty() {
+                    summary.push_str(&format!(
+                        "\nBindings {}",
+                        serde_json::to_string(&node.bindings)?
+                    ));
+                }
+            }
+            if approved.launch.revision.nodes.iter().any(external) {
+                summary.push_str("\nRegistered adapters can send upstream files and results to their endpoints. CLI and Python run as you without a sandbox. Confirm only trusted targets and inputs.");
+                for edge in &approved.launch.revision.edges {
+                    summary.push_str(&format!(
+                        "\n{} · {} → {} · {}",
+                        edge.from.node, edge.from.port, edge.to.node, edge.to.port
+                    ));
+                }
             }
             if let Some(reference) = provider {
                 summary.push_str(&format!(
@@ -763,7 +778,19 @@ enum Drag {
     Pan(Point<Pixels>, Point<Pixels>),
     Wire(Point<Pixels>, Point<Pixels>),
 }
+fn external(node: &Node) -> bool {
+    #[cfg(unix)]
+    {
+        workflow_runtime::worker::adapters::EXTERNAL.contains(&node.node_type.as_str())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 struct Settings {
+    thread: Entity<Editor>,
     node: Node,
     worker: Entity<Editor>,
     server: Entity<Editor>,
@@ -886,16 +913,23 @@ impl BuilderCanvas {
                 .unwrap_or_default();
             #[cfg(not(unix))]
             let (endpoint, credential) = (String::new(), String::new());
+            let node = panel.builder.selected()?;
+            let (endpoint, credential) = if external(node) {
+                let value = |key: &str| {
+                    node.configuration[key]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                (value("endpoint"), value("credential"))
+            } else {
+                (endpoint, credential)
+            };
             let server = match panel.builder.graph()?.coordinator {
                 CoordinatorRef::Local => String::new(),
                 CoordinatorRef::Server { server, .. } => server.to_string(),
             };
-            Ok((
-                panel.builder.selected()?.clone(),
-                endpoint,
-                credential,
-                server,
-            ))
+            Ok((node.clone(), endpoint, credential, server))
         })?;
         let mut input = |text: String| {
             cx.new(|cx| {
@@ -905,6 +939,12 @@ impl BuilderCanvas {
             })
         };
         let fields = Settings {
+            thread: input(
+                node.configuration["thread"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+            ),
             server: input(server),
             worker: input(
                 node.worker
@@ -915,6 +955,7 @@ impl BuilderCanvas {
                 node.configuration
                     .get("prompt")
                     .or_else(|| node.configuration.get("path"))
+                    .or_else(|| node.configuration.get("task"))
                     .and_then(|value| value.as_str())
                     .unwrap_or_default()
                     .into(),
@@ -947,21 +988,41 @@ impl BuilderCanvas {
         if actor {
             node.configuration["prompt"] = prompt.into();
             crate::templates::Template::from_node(&node)?.validate()?;
-        } else if node.node_type == "context_file" {
+        } else if node.node_type == "context-bucket" {
+            crate::templates::bind_context(&mut node, prompt, fields.thread.read(cx).text(cx))?;
+        } else if matches!(node.node_type.as_str(), "context_file" | "document") {
             let file = file_node(&prompt)?;
-            node.configuration = file.configuration;
+            node.configuration["path"] = file.configuration["path"].clone();
             node.label = file.label;
         }
         let endpoint = uuid(&fields.endpoint)?;
         let credential = uuid(&fields.credential)?;
+        let adapter = external(&node);
         ensure!(
-            endpoint.is_some() == credential.is_some(),
+            adapter || endpoint.is_some() == credential.is_some(),
             "Supply both registered IDs or leave both blank"
         );
         self.change(cx, |panel, _| {
             let state = &mut panel.builder;
             state.editable()?;
             ensure!(state.selected()?.id == node.id, "Select the same node");
+            #[cfg(unix)]
+            if adapter {
+                use workflow_runtime::{artifacts::Scope, worker::adapters};
+                let graph = state.graph()?;
+                let scope = Scope {
+                    profile: graph.profile,
+                    workspace: graph.workspace.context("Missing workspace")?,
+                };
+                let reference = adapters::Reference {
+                    kind: node.node_type.clone(),
+                    scope,
+                    endpoint: endpoint.context("Enter a registered adapter UUID")?,
+                    credential,
+                };
+                node.configuration = serde_json::to_value(reference)?;
+                adapters::validate(&node, scope)?;
+            }
             state.checkpoint();
             state.select_coordinator(server)?;
             let active = state
@@ -973,7 +1034,7 @@ impl BuilderCanvas {
             node.y = active.y;
             *active = node;
             #[cfg(unix)]
-            {
+            if !adapter {
                 state.provider =
                     endpoint
                         .zip(credential)
@@ -2476,9 +2537,15 @@ impl WorkflowView {
                     {
                         let mut fields = vec![&settings.worker];
                         if settings.node.configuration["type"] == "harness_step"
-                            || settings.node.node_type == "context_file"
+                            || matches!(
+                                settings.node.node_type.as_str(),
+                                "context_file" | "document" | "context-bucket"
+                            )
                         {
                             fields.push(&settings.prompt);
+                        }
+                        if settings.node.node_type == "context-bucket" {
+                            fields.push(&settings.thread);
                         }
                         fields.extend([&settings.endpoint, &settings.credential, &settings.server]);
                         let index = fields
@@ -2697,14 +2764,27 @@ impl WorkflowView {
                         settings.node.configuration["harness"]
                     ))
                     .child(control("claude", "Use Claude Code · Ctrl-H", Claude, cx));
-            } else if settings.node.node_type == "context_file" {
+            } else if settings.node.node_type == "context-bucket" {
+                drawer = drawer
+                    .child("Task · optional, no secrets")
+                    .child(div().h(px(30.)).child(settings.prompt.clone()))
+                    .child("Thread summary · optional, no secrets")
+                    .child(div().h(px(30.)).child(settings.thread.clone()));
+            } else if matches!(
+                settings.node.node_type.as_str(),
+                "context_file" | "document"
+            ) {
                 drawer = drawer
                     .child("Project file")
                     .child(div().h(px(30.)).child(settings.prompt.clone()));
             }
             main = main.child(
                 drawer
-                    .child("Registered provider · this profile only")
+                    .child(if external(&settings.node) {
+                        "Registered adapter · this workspace"
+                    } else {
+                        "Registered provider · this profile only"
+                    })
                     .child("Endpoint UUID")
                     .child(div().h(px(30.)).child(settings.endpoint.clone()))
                     .child("Credential UUID · never paste keys")
@@ -4429,6 +4509,124 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
             .lookup(outputs.first().context("normalized")?.id)
             .await?;
         assert_eq!(artifacts.read(&output, 4096).await?, b"hello world");
+        server.abort();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn adapter_contract_node_credentials(cx: &mut gpui::TestAppContext) {
+        let (root, panel, view, cx) = native_fixture(cx);
+        let provider = ProviderRef {
+            profile: Uuid::new_v4(),
+            harness: agent_harness::HarnessId::ClaudeCode,
+            endpoint: Uuid::new_v4(),
+            credential: Uuid::new_v4(),
+        };
+        panel.update(cx, |panel, cx| {
+            let state = &mut panel.builder;
+            state.document = None;
+            state.start("Adapters", &["n8n".into()]).expect("palette");
+            state.provider = Some(provider);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("w");
+        let endpoint = Uuid::new_v4();
+        let credential = Uuid::new_v4();
+        view.update_in(cx, |view, window, cx| {
+            let fields = view
+                .builder
+                .as_ref()
+                .and_then(|canvas| canvas.settings.as_ref())
+                .expect("settings");
+            assert!(fields.endpoint.read(cx).text(cx).is_empty());
+            assert!(fields.credential.read(cx).text(cx).is_empty());
+            fields.endpoint.update(cx, |editor, cx| {
+                editor.set_text(endpoint.to_string(), window, cx)
+            });
+            fields.credential.update(cx, |editor, cx| {
+                editor.set_text(credential.to_string(), window, cx)
+            });
+        });
+        cx.simulate_keystrokes("ctrl-enter");
+        panel.update(cx, |panel, _| {
+            let state = &mut panel.builder;
+            assert!(state.provider == Some(provider));
+            state.saved = state.document.clone();
+            let approved = ApprovedRun::new(
+                state.launch().expect("launch"),
+                root.path().into(),
+                state.provider,
+            )
+            .expect("approved");
+            let grant = approved
+                .grant(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    &state.selected().expect("node").id,
+                )
+                .expect("grant");
+            assert_eq!(grant.endpoint, Some(endpoint));
+            assert_eq!(grant.credential, Some(credential));
+        });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adapter_contract_document_bucket_to_native_worker() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut state = fixture(root.path())?;
+        state.document = None;
+        state.start("Inputs", &["document".into(), "context-bucket".into()])?;
+        let graph = state.document.as_mut().context("draft")?;
+        let source = graph.nodes.first_mut().context("document")?;
+        source.configuration["path"] = "notes.md".into();
+        let source_id = source.id.clone();
+        let bucket = graph.nodes.last_mut().context("bucket")?;
+        assert!(
+            crate::templates::bind_context(bucket, "summarize".into(), "Bearer fake-only".into())
+                .is_err()
+        );
+        crate::templates::bind_context(bucket, "summarize".into(), "earlier question".into())?;
+        bucket.bindings.insert(
+            "prior".into(),
+            Binding::Output {
+                source: Endpoint {
+                    node: source_id.clone(),
+                    port: "output".into(),
+                },
+                revision: graph.revision,
+            },
+        );
+        crate::graph::save_builder(root.path(), None, graph)?;
+        state.saved = Some(graph.clone());
+        let launch = state.launch()?;
+        std::fs::write(root.path().join("notes.md"), "notes")?;
+        let path = root.path().join("runtime");
+        let client = client::Coordinator::new(&path, launch.revision.profile)?;
+        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let approved = ApprovedRun::new(launch, root.path().to_owned(), None)?;
+        let report = approved
+            .execute(client.clone(), CancellationToken::new(), |_| {})
+            .await?;
+        assert_eq!(report.status, workflow_core::RunStatus::Succeeded);
+        let events = client.events(report.run, 0).await?;
+        let Some(RunEvent::Succeeded { outputs, .. }) = events.last() else {
+            anyhow::bail!("output")
+        };
+        let artifacts = client.artifacts(approved.scope)?;
+        let output = artifacts
+            .lookup(outputs.first().context("bucket output")?.id)
+            .await?;
+        let context: serde_json::Value =
+            serde_json::from_slice(&artifacts.read(&output, 4096).await?)?;
+        assert_eq!(context["inputs"][0]["source"], source_id);
+        assert_eq!(context["inputs"][0]["binding"], "prior");
+        assert_eq!(context["inputs"][1]["source"], source_id);
+        assert_eq!(context["inputs"][0]["text"], "notes");
+        assert_eq!(context["task"], "summarize");
+        assert_eq!(context["thread"], "earlier question");
+        assert_eq!(context["iteration"], serde_json::json!({}));
         server.abort();
         Ok(())
     }

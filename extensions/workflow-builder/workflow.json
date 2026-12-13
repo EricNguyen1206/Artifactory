@@ -114,6 +114,10 @@
       "id": "context-bucket", "label": "Context Bucket", "category": "utility",
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "task", "direction": "input", "kind": "text", "required": false},
+        {"name": "thread", "direction": "input", "kind": "text", "required": false},
+        {"name": "iteration", "direction": "input", "kind": "text", "required": false},
+        {"name": "prior", "direction": "input", "kind": "text", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},
         {"name": "output", "direction": "output", "kind": "text", "required": false}
       ]
@@ -136,6 +140,46 @@
     },
     {
       "id": "s3", "label": "S3", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "http", "label": "HTTP POST", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "n8n", "label": "n8n webhook", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "mcp", "label": "MCP tool", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "cli", "label": "CLI", "category": "utility",
+      "ports": [
+        {"name": "in", "direction": "input", "kind": "flow", "required": false},
+        {"name": "out", "direction": "output", "kind": "flow", "required": false},
+        {"name": "output", "direction": "output", "kind": "text", "required": false}
+      ]
+    },
+    {
+      "id": "python", "label": "Python", "category": "utility",
       "ports": [
         {"name": "in", "direction": "input", "kind": "flow", "required": false},
         {"name": "out", "direction": "output", "kind": "flow", "required": false},

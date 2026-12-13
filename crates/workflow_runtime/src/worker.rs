@@ -1,3 +1,5 @@
+#[path = "adapters.rs"]
+pub mod adapters;
 #[path = "bun.rs"]
 mod bun;
 use crate::{
@@ -8,7 +10,6 @@ use crate::{
 use agent_harness::{AgentEvent, CancellationToken, DoneStatus, Harness, PermissionMode, SkillRef};
 use anyhow::{Context, Result, ensure};
 pub(crate) use bun::is_normalizer;
-pub use bun::runtime_catalog;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,10 +25,25 @@ use tokio::{
 use uuid::Uuid;
 use workflow_core::{Attempt, Command, GraphV2, Node, NodeKind, OutputRef, RunEvent};
 
+pub fn runtime_catalog() -> Result<workflow_core::Catalog> {
+    let mut catalog = bun::runtime_catalog()?;
+    for kind in adapters::EXTERNAL
+        .into_iter()
+        .chain(["document", "context-bucket"])
+    {
+        catalog.register(kind, 1, adapters::ports(kind))?;
+    }
+    Ok(catalog)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum WorkerError {
     #[error("Step is outside the approved workspace, tool or endpoint")]
     Denied,
+    #[error("Adapter authentication failed. Check the registered credential")]
+    Authentication,
+    #[error("The registered adapter is unavailable")]
+    Unavailable,
     #[error("Bun requires a local Docker sandbox and the pinned workflow image")]
     IsolationUnavailable,
     #[error("Waiting for the authorized database host")]
@@ -84,9 +100,10 @@ impl Grant {
 enum Adapter {
     Native(NodeKind),
     Bun,
+    External,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Job {
     grant: Uuid,
     scope: Scope,
@@ -132,6 +149,7 @@ pub struct DatabaseRequest {
 }
 
 pub enum Service {
+    External(adapters::Registration),
     None,
     Harness {
         profile: Uuid,
@@ -199,6 +217,10 @@ impl Worker {
         if grant.node.node_type == "bun" {
             ensure!(matches!(self.service, Service::None), WorkerError::Denied);
             return Ok(Adapter::Bun);
+        }
+        if adapters::supports(&grant.node.node_type) {
+            self.authorize_adapter()?;
+            return Ok(Adapter::External);
         }
         let kind: NodeKind =
             serde_json::from_value(configuration.clone()).map_err(|_| WorkerError::Denied)?;
@@ -268,9 +290,25 @@ impl Worker {
     ) -> Result<Vec<(String, String, ArtifactRef)>> {
         let mut inputs = Vec::new();
         for (port, output) in &attempt.inputs {
+            let source = if self.grant.node.node_type == "context-bucket" {
+                match self.grant.node.bindings.get(port) {
+                    Some(workflow_core::Binding::Output { source, .. }) => &source.node,
+                    _ => {
+                        &graph
+                            .edges
+                            .iter()
+                            .find(|edge| edge.to.node == attempt.node && edge.to.port == *port)
+                            .ok_or(WorkerError::InputUnavailable)?
+                            .from
+                            .node
+                    }
+                }
+            } else {
+                port
+            };
             inputs.push((
                 port.clone(),
-                port.clone(),
+                source.clone(),
                 self.artifacts.lookup(output.id).await?,
             ));
         }
@@ -461,6 +499,9 @@ impl Worker {
         execution: &mut Execution<'_>,
         cancel: CancellationToken,
     ) -> Result<Vec<ArtifactRef>> {
+        if matches!(adapter, Adapter::External) {
+            return self.run_adapter(execution).await;
+        }
         let Adapter::Native(kind) = adapter else {
             execution.claim(Effect::Idempotent).await?;
             return self.normalize(execution.job, cancel).await;

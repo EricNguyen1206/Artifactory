@@ -159,7 +159,10 @@ impl Template {
             "Use named ports with valid types. Only data inputs may be required"
         );
         Catalog::default().register("template", 1, self.ports.clone())?;
-        let text = serde_json::to_string(self)?;
+        Self::validate_text(&serde_json::to_string(self)?)
+    }
+
+    fn validate_text(text: &str) -> Result<()> {
         ensure!(text.len() <= 65536, "Template exceeds 64 KiB");
         let compact: String = text
             .to_ascii_lowercase()
@@ -270,10 +273,33 @@ pub fn preset(schema: &WorkflowNodeSchema) -> Result<NodeV2> {
         draft.prompt = format!("Act as {}. Complete the assigned task.", schema.label);
     }
     let mut node = draft.instance(schema.id.clone(), 1)?;
-    if schema.category != "actor" {
+    if schema.id == "context-bucket" {
+        use workflow_core::Binding;
+        node.configuration = serde_json::json!({"type":"context-bucket","task":"","thread":""});
+        node.bindings.insert("iteration".into(), Binding::Iteration);
+    } else if schema.id == "document" {
+        node.configuration = serde_json::json!({"type":"document","path":""});
+    } else if schema.category != "actor" {
         node.configuration = serde_json::json!({"type":schema.id,"shape":draft.shape});
     }
     Ok(node)
+}
+
+pub(crate) fn bind_context(node: &mut NodeV2, task: String, thread: String) -> Result<()> {
+    use workflow_core::Binding;
+    Template::validate_text(&format!("{task} {thread}"))?;
+    for (key, text, binding) in [
+        ("task", task, Binding::Task),
+        ("thread", thread, Binding::ThreadSummary),
+    ] {
+        if text.trim().is_empty() {
+            node.bindings.remove(key);
+        } else {
+            node.bindings.insert(key.into(), binding);
+        }
+        node.configuration[key] = text.into();
+    }
+    Ok(())
 }
 
 pub fn native_actor(node: &NodeV2) -> Result<NodeV2> {
