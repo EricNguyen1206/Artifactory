@@ -23,7 +23,7 @@ impl Viewport {
 
     pub(crate) fn zoom_at(&mut self, anchor: Point<Pixels>, factor: f32) {
         let world = self.screen_to_world(anchor);
-        self.zoom = (self.zoom * factor).clamp(0.08, 3.);
+        self.zoom = (self.zoom * factor).clamp(self.zoom.min(0.001), 3.);
         self.offset = anchor - world * self.zoom;
     }
 
@@ -138,13 +138,24 @@ impl Minimap {
         accent: Hsla,
         window: &mut Window,
     ) {
-        for (start, end, color) in wires {
-            let start = bounds.origin + self.transform.screen(start);
-            let end = bounds.origin + self.transform.screen(end);
+        // Keep painter order while tessellating adjacent wires of one color together.
+        for group in wires.chunk_by(|a, b| a.2 == b.2) {
+            let Some(&(_, _, color)) = group.first() else {
+                continue;
+            };
             let mut stroke = gpui::PathBuilder::stroke(px(1.));
-            stroke.move_to(start);
-            let span = (end.x - start.x).abs() * 0.5;
-            stroke.cubic_bezier_to(end, start + point(span, px(0.)), end - point(span, px(0.)));
+            for &(start, end, _) in group {
+                let start = bounds.origin + self.transform.screen(start);
+                let end = bounds.origin + self.transform.screen(end);
+                stroke.move_to(start);
+                // At overview scale, many forward curves fit in a single pixel row.
+                if end.x > start.x && (start.y - end.y).abs() <= px(0.5) {
+                    stroke.line_to(end);
+                    continue;
+                }
+                let span = (end.x - start.x).abs() * 0.5;
+                stroke.cubic_bezier_to(end, start + point(span, px(0.)), end - point(span, px(0.)));
+            }
             if let Ok(path) = stroke.build() {
                 window.paint_path(path, color.opacity(0.7));
             }

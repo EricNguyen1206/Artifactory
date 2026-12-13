@@ -2206,30 +2206,36 @@ impl BuilderCanvas {
         } else {
             graph
         };
-        let mut points = std::collections::HashMap::new();
+        let mut points = std::collections::HashMap::with_capacity(graph.nodes.len() * 2);
         for node in &graph.nodes {
             for port in &node.ports {
                 points.insert(
-                    Endpoint {
-                        node: node.id.clone(),
-                        port: port.name.clone(),
-                    },
+                    (node.id.as_str(), port.name.as_str()),
                     position(node) + handle(node, port),
                 );
             }
         }
+        let lookup = |endpoint: &Endpoint| {
+            points
+                .get(&(endpoint.node.as_str(), endpoint.port.as_str()))
+                .copied()
+        };
         let board = self.board_bounds.size;
         let visible = self
             .viewport
             .visible(board)
             .dilate(px(14.) / self.viewport.zoom);
         let mut wires = Vec::new();
-        let mut overview = Vec::new();
+        let mut overview = Vec::with_capacity(if self.map_closed {
+            0
+        } else {
+            graph.edges.len()
+        });
         let mut labels = Vec::new();
         let mut wire_bar = None;
         let colors = cx.theme().colors();
         for edge in &graph.edges {
-            let (Some(&start), Some(&end)) = (points.get(&edge.from), points.get(&edge.to)) else {
+            let (Some(start), Some(end)) = (lookup(&edge.from), lookup(&edge.to)) else {
                 continue;
             };
             let chosen = self.wire.as_ref() == Some(&edge.id);
@@ -2297,6 +2303,13 @@ impl BuilderCanvas {
                         .child(bar),
                 );
             }
+            if middle.x < px(-20.)
+                || middle.x > board.width + px(20.)
+                || middle.y < px(-13.)
+                || middle.y > board.height + px(13.)
+            {
+                continue;
+            }
             let id = edge.id.clone();
             labels.push(
                 div()
@@ -2331,10 +2344,7 @@ impl BuilderCanvas {
             );
         }
         if let Some(Drag::Wire(_, delta)) = &self.drag
-            && let Some(&start) = self
-                .source
-                .as_ref()
-                .and_then(|endpoint| points.get(endpoint))
+            && let Some(start) = self.source.as_ref().and_then(lookup)
         {
             let start = self.viewport.screen(start);
             wires.push((start, start + *delta, colors.text_accent, false, 0));
@@ -2829,10 +2839,14 @@ impl WorkflowView {
 }
 
 #[cfg(test)]
+#[path = "../performance.rs"]
+pub(crate) mod performance;
+
+#[cfg(test)]
 mod builder_canvas {
     use super::*;
 
-    fn fixture(root: &std::path::Path) -> Result<BuilderState> {
+    pub(super) fn fixture(root: &std::path::Path) -> Result<BuilderState> {
         let mut state = BuilderState {
             enabled: true,
             library: Some(TemplateStore::bind(root, root, Profile::Personal)?),

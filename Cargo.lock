@@ -262,6 +262,7 @@ dependencies = [
  "fs",
  "futures",
  "gpui",
+ "gpui_platform",
  "gpui_tokio",
  "http_client",
  "log",

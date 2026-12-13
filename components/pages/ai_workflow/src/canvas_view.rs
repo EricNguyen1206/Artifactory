@@ -1920,25 +1920,31 @@ impl Activity {
         self.attempts.insert(id, node);
     }
 
-    pub(crate) fn finish(&mut self, status: Status) {
+    pub(crate) fn finish(&mut self, status: Status) -> bool {
+        let mut changed = false;
         self.attempts.clear();
         for state in self.states.values_mut() {
             if matches!(state, Status::Active | Status::Waiting) {
+                changed |= *state != status;
                 *state = status;
             }
         }
+        changed
     }
 
-    pub(crate) fn apply(&mut self, events: &[RunEvent]) {
+    pub(crate) fn apply(&mut self, events: &[RunEvent]) -> bool {
+        let paused = self.paused;
+        let mut changed = false;
         for event in events {
             match event {
                 RunEvent::Pause => self.paused = true,
                 RunEvent::Resume => self.paused = false,
-                RunEvent::Cancel => self.finish(Status::Canceled),
+                RunEvent::Cancel => changed |= self.finish(Status::Canceled),
                 RunEvent::Succeeded {
                     attempt, condition, ..
                 } => {
                     if let Some(node) = self.attempts.remove(attempt) {
+                        changed = true;
                         if let Some(condition) = condition {
                             self.conditions.insert(node.clone(), *condition);
                         }
@@ -1947,6 +1953,7 @@ impl Activity {
                 }
                 RunEvent::Failed(id) | RunEvent::Retry(id) | RunEvent::Reject(id) => {
                     if let Some(node) = self.attempts.remove(id) {
+                        changed = true;
                         self.states.insert(
                             node,
                             if matches!(event, RunEvent::Retry(_)) {
@@ -1960,6 +1967,7 @@ impl Activity {
                 _ => {}
             }
         }
+        changed || paused != self.paused
     }
 
     pub(crate) fn active(&self, edge: &Edge) -> bool {
@@ -1991,10 +1999,9 @@ impl Activity {
 
 impl WorkflowView {
     pub fn apply_events(&mut self, events: &[RunEvent], cx: &mut Context<Self>) {
-        if !events.is_empty()
-            && let Some(canvas) = self.builder.as_mut()
+        if let Some(canvas) = self.builder.as_mut()
+            && canvas.activity.apply(events)
         {
-            canvas.activity.apply(events);
             cx.notify();
         }
     }
