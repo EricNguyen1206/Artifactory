@@ -123,6 +123,7 @@ struct Step {
     remaining: usize,
     successors: Vec<(Uuid, bool)>,
     remaining_controls: usize,
+    dependency_failed: bool,
     owners: Vec<Uuid>,
     turns: BTreeMap<String, u32>,
 }
@@ -294,6 +295,7 @@ impl Scheduler {
                     remaining: 0,
                     successors: vec![],
                     remaining_controls: 0,
+                    dependency_failed: false,
                     owners: vec![],
                     turns: BTreeMap::new(),
                 };
@@ -650,17 +652,17 @@ impl Scheduler {
         let mut remaining = 0;
         let mut controls = 0;
         let mut remaining_controls = 0;
+        let mut dependency_failed = false;
         for (source, dependency) in &step.dependencies {
             let control = !matches!(dependency, Dependency::Data { .. });
             controls += usize::from(control);
-            if self.steps.get(source).is_some_and(|producer| {
-                !matches!(
-                    producer.state,
-                    State::Done { .. } | State::Failed | State::Skipped
-                )
-            }) {
-                remaining += 1;
-                remaining_controls += usize::from(control);
+            match self.steps.get(source).map(|producer| &producer.state) {
+                Some(State::Failed) => dependency_failed = true,
+                Some(State::Done { .. } | State::Skipped) => {}
+                _ => {
+                    remaining += 1;
+                    remaining_controls += usize::from(control);
+                }
             }
         }
         if let Some(step) = self.steps.get_mut(&id)
@@ -668,7 +670,8 @@ impl Scheduler {
         {
             step.remaining = remaining;
             step.remaining_controls = remaining_controls;
-            if remaining == 0 || (controls > 0 && remaining_controls == 0) {
+            step.dependency_failed = dependency_failed;
+            if dependency_failed || remaining == 0 || (controls > 0 && remaining_controls == 0) {
                 self.candidates.push_back(id);
             }
         }
@@ -680,6 +683,7 @@ impl Scheduler {
         let Some(step) = self.steps.get(&id) else {
             return;
         };
+        let failed = matches!(step.state, State::Failed);
         for (target, control) in step.successors.clone() {
             if let Some(consumer) = self.steps.get_mut(&target)
                 && matches!(consumer.state, State::Pending)
@@ -689,7 +693,11 @@ impl Scheduler {
                 if control {
                     consumer.remaining_controls -= 1;
                 }
-                if consumer.remaining == 0 || (control && consumer.remaining_controls == 0) {
+                consumer.dependency_failed |= failed;
+                if failed
+                    || consumer.remaining == 0
+                    || (control && consumer.remaining_controls == 0)
+                {
                     self.candidates.push_back(target);
                 }
             }
@@ -701,7 +709,7 @@ impl Scheduler {
             let Some(step) = self.steps.get(&id) else {
                 continue;
             };
-            if step.remaining_controls != 0 || !matches!(step.state, State::Pending) {
+            if !matches!(step.state, State::Pending) {
                 continue;
             }
             let Some(ready) = self.ready(step) else {
@@ -765,6 +773,12 @@ impl Scheduler {
     }
 
     fn ready(&self, step: &Step) -> Option<Option<Attempt>> {
+        if step.dependency_failed {
+            return Some(None);
+        }
+        if step.remaining_controls > 0 {
+            return None;
+        }
         let mut attempt = step.attempt.clone();
         attempt.inputs.clear();
         attempt.exchanges.clear();
@@ -774,9 +788,6 @@ impl Scheduler {
         let mut missing = false;
         for (id, dependency) in &step.dependencies {
             let source = self.steps.get(id)?;
-            if matches!(source.state, State::Failed) {
-                return Some(None);
-            }
             if matches!(dependency, Dependency::Data { .. })
                 && !matches!(source.state, State::Done { .. } | State::Skipped)
             {
@@ -1372,6 +1383,77 @@ mod schedule_branches {
         let mut run = Scheduler::new(Uuid::new_v4(), validate(&graph, &catalog)?)?;
         let first = run.advance(RunEvent::Start, 2)?;
         dispatch(&run.advance(success(dispatch(&first, "gate")?), 2)?, "join")?;
+        Ok(())
+    }
+
+    #[test]
+    fn failed_async_input_skips_data_consumer_and_releases_join() -> Result<()> {
+        let mut graph = graph(
+            &[
+                "start",
+                "child",
+                "blocked",
+                "consumer",
+                "foreground",
+                "join",
+            ],
+            &[
+                ("start", "child", Always),
+                ("start", "foreground", Always),
+                ("foreground", "join", Always),
+                ("consumer", "join", Always),
+            ],
+        )?;
+        graph.edges.first_mut().context("async")?.kind = EdgeKind::Async;
+        let mut catalog = Catalog::default();
+        for (name, sources) in [
+            ("blocked", vec!["start"]),
+            ("consumer", vec!["blocked", "child"]),
+        ] {
+            let node = graph
+                .nodes
+                .iter_mut()
+                .find(|node| node.id == name)
+                .context("consumer")?;
+            node.node_type = name.into();
+            for source in sources {
+                node.ports.push(crate::Port {
+                    name: source.into(),
+                    direction: crate::PortDirection::Input,
+                    kind: crate::PortType::Text,
+                    required: true,
+                });
+                node.bindings.insert(
+                    source.into(),
+                    crate::Binding::Output {
+                        source: crate::Endpoint {
+                            node: source.into(),
+                            port: "output".into(),
+                        },
+                        revision: 1,
+                    },
+                );
+            }
+            catalog.register(name, 1, node.ports.clone())?;
+        }
+        let mut run = Scheduler::new(Uuid::new_v4(), validate(&graph, &catalog)?)?;
+        let start = dispatch(&run.advance(RunEvent::Start, 2)?, "start")?;
+        let branches = run.advance(success(start), 2)?;
+        assert!(
+            run.advance(success(dispatch(&branches, "foreground")?), 2)?
+                .is_empty()
+        );
+        let commands = run.advance(RunEvent::Failed(dispatch(&branches, "child")?), 2)?;
+        let join = dispatch(&commands, "join")?;
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, Command::Skipped(_)))
+        );
+        assert_eq!(
+            run.advance(success(join), 2)?,
+            [Command::Finish(RunStatus::Failed)]
+        );
         Ok(())
     }
 }
