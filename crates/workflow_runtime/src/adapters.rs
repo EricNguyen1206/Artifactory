@@ -679,6 +679,19 @@ impl EventStream {
 
 const MCP_VERSION: &str = "2025-11-25";
 
+fn contains_credential(value: &Value, credential: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(credential),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| contains_credential(item, credential)),
+        Value::Object(fields) => fields.iter().any(|(name, field)| {
+            name.contains(credential) || contains_credential(field, credential)
+        }),
+        _ => false,
+    }
+}
+
 struct Mcp<'a> {
     client: &'a reqwest::Client,
     url: &'a str,
@@ -799,14 +812,23 @@ impl Mcp<'_> {
             result["isError"] != true && result["content"].is_array(),
             WorkerError::Failed
         );
-        let output = serde_json::to_vec(&result["content"])?;
-        if let Some(session) = &self.session {
+        let content = &result["content"];
+        let session = self
+            .session
+            .as_ref()
+            .map(|header| header.to_str())
+            .transpose()?;
+        for credential in session.into_iter().chain(self.bearer) {
             ensure!(
-                !std::str::from_utf8(&output)?.contains(session.to_str()?),
+                !contains_credential(content, credential),
                 WorkerError::Denied
             );
         }
-        Ok(output)
+        let output = serde_json::to_string(content)?;
+        if let Some(session) = session {
+            ensure!(!output.contains(session), WorkerError::Denied);
+        }
+        Ok(output.into_bytes())
     }
 }
 
@@ -1368,66 +1390,80 @@ mod adapter_contract {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn mcp_initializes_and_reads_json_or_streamed_result() -> Result<()> {
-        for streaming in [false, true] {
-            let listener = TcpListener::bind("127.0.0.1:0").await?;
-            let url = format!("http://{}/mcp", listener.local_addr()?);
-            let capture = tokio::spawn(async move {
-                for method in [
-                    "initialize",
-                    "notifications/initialized",
-                    "tools/call",
-                    "delete",
-                ] {
-                    let (mut socket, _) = listener.accept().await?;
-                    let request = read_request(&mut socket).await?;
-                    let (headers, body) = request.split_once("\r\n\r\n").context("body")?;
-                    ensure!(headers.contains("authorization: Bearer fake-only"));
-                    if method != "initialize" {
-                        ensure!(headers.contains("mcp-session-id: local-session"));
-                        ensure!(headers.contains("mcp-protocol-version: 2025-11-25"));
+    async fn mcp_server(
+        streaming: bool,
+        session: &'static str,
+        content: Value,
+    ) -> Result<(String, tokio::task::JoinHandle<Result<()>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/mcp", listener.local_addr()?);
+        let capture = tokio::spawn(async move {
+            for method in [
+                "initialize",
+                "notifications/initialized",
+                "tools/call",
+                "delete",
+            ] {
+                let (mut socket, _) = listener.accept().await?;
+                let request = read_request(&mut socket).await?;
+                let (headers, body) = request.split_once("\r\n\r\n").context("body")?;
+                ensure!(headers.contains("authorization: Bearer fake-only"));
+                if method != "initialize" {
+                    ensure!(headers.contains(&format!("mcp-session-id: {session}")));
+                    ensure!(headers.contains("mcp-protocol-version: 2025-11-25"));
+                }
+                if method == "delete" {
+                    ensure!(headers.starts_with("DELETE /mcp "));
+                    socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await?;
+                    break;
+                }
+                ensure!(headers.starts_with("POST /mcp "));
+                ensure!(headers.contains("accept: application/json, text/event-stream"));
+                let payload: Value = serde_json::from_str(body)?;
+                ensure!(payload["method"] == method, "wrong sequence");
+                let id = payload["id"].clone();
+                match method {
+                    "initialize" => {
+                        ensure!(payload["params"]["protocolVersion"] == "2025-11-25");
+                        let reply = json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-11-25","serverInfo":{"name":"fixture","version":"1"},"capabilities":{"tools":{}}}});
+                        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: {session}\r\nConnection: close\r\n\r\n{reply}").as_bytes()).await?;
                     }
-                    if method == "delete" {
-                        ensure!(headers.starts_with("DELETE /mcp "));
-                        socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await?;
-                        break;
+                    "notifications/initialized" => {
+                        ensure!(payload.get("id").is_none());
+                        socket
+                            .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+                            .await?;
                     }
-                    ensure!(headers.starts_with("POST /mcp "));
-                    ensure!(headers.contains("accept: application/json, text/event-stream"));
-                    let payload: Value = serde_json::from_str(body)?;
-                    ensure!(payload["method"] == method, "wrong sequence");
-                    let id = payload["id"].clone();
-                    match method {
-                        "initialize" => {
-                            ensure!(payload["params"]["protocolVersion"] == "2025-11-25");
-                            let reply = json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-11-25","serverInfo":{"name":"fixture","version":"1"},"capabilities":{"tools":{}}}});
-                            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: local-session\r\nConnection: close\r\n\r\n{reply}").as_bytes()).await?;
-                        }
-                        "notifications/initialized" => {
-                            ensure!(payload.get("id").is_none());
+                    _ => {
+                        ensure!(payload["params"]["name"] == "list");
+                        let reply = json!({"jsonrpc":"2.0","id":id,"result":{"content":content}});
+                        if streaming {
+                            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\r\n: ready\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\nda").await?;
+                            tokio::task::yield_now().await;
                             socket
-                                .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+                                .write_all(format!("ta: {reply}\r\n\r\n").as_bytes())
                                 .await?;
-                        }
-                        _ => {
-                            ensure!(payload["params"]["name"] == "list");
-                            let reply = json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"done"}]}});
-                            if streaming {
-                                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\r\n: ready\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\nda").await?;
-                                tokio::task::yield_now().await;
-                                socket
-                                    .write_all(format!("ta: {reply}\r\n\r\n").as_bytes())
-                                    .await?;
-                                socket.read_to_end(&mut Vec::new()).await?;
-                            } else {
-                                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{reply}").as_bytes()).await?;
-                            }
+                            socket.read_to_end(&mut Vec::new()).await?;
+                        } else {
+                            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{reply}").as_bytes()).await?;
                         }
                     }
                 }
-                Ok::<_, anyhow::Error>(())
-            });
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        Ok((url, capture))
+    }
+
+    #[tokio::test]
+    async fn mcp_initializes_and_reads_json_or_streamed_result() -> Result<()> {
+        for streaming in [false, true] {
+            let (url, capture) = mcp_server(
+                streaming,
+                "local-session",
+                json!([{"type":"text","text":"done"}]),
+            )
+            .await?;
             let root = tempfile::tempdir()?;
             let (mut worker, job) = fixture(
                 root.path(),
@@ -1448,6 +1484,42 @@ mod adapter_contract {
                 json!([{"type":"text","text":"done"}])
             );
             tokio::time::timeout(Duration::from_secs(2), capture).await???;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mcp_escaped_session_echo_denied_before_artifact() -> Result<()> {
+        for (streaming, session, detail) in [
+            (false, r#"local"session"#, json!(r#"echo local"session"#)),
+            (true, r"local\session", json!(r"echo local\session")),
+            (false, "123456", json!(123456)),
+        ] {
+            let content = json!([{"type":"text","text":"ok","_meta":{"details":[detail]}}]);
+            let (url, capture) = mcp_server(streaming, session, content).await?;
+            let root = tempfile::tempdir()?;
+            let (mut worker, job) = fixture(
+                root.path(),
+                Target::Mcp {
+                    url,
+                    bearer: Some("fake-only".into()),
+                    tool: "list".into(),
+                },
+            )?;
+            worker.grant.quota = 4096;
+            let result = worker.invoke_adapter(job, CancellationToken::new()).await;
+            tokio::time::timeout(Duration::from_secs(2), capture).await???;
+            assert_eq!(
+                result.expect_err("session leaked").downcast_ref(),
+                Some(&WorkerError::Denied)
+            );
+            let scope = worker.grant.scope;
+            let cache = root
+                .path()
+                .join("cache")
+                .join(scope.profile.to_string())
+                .join(scope.workspace.to_string());
+            assert!(std::fs::read_dir(cache)?.next().is_none());
         }
         Ok(())
     }
