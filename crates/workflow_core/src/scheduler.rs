@@ -1,7 +1,7 @@
 use crate::{EdgeBranch, EdgeKind, ExecutionPlan, ExecutionPolicy};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,7 +119,11 @@ struct Step {
     has_negative: bool,
     dependencies: Vec<(Uuid, Dependency)>,
     state: State,
-    started: u64,
+    started: Option<u64>,
+    remaining: usize,
+    successors: Vec<(Uuid, bool)>,
+    remaining_controls: usize,
+    owners: Vec<Uuid>,
     turns: BTreeMap<String, u32>,
 }
 
@@ -135,7 +139,10 @@ impl Step {
             identity.extend_from_slice(&count.to_be_bytes());
         }
         self.attempt.id = Uuid::new_v5(&run, &identity);
-        self.turns.clear();
+        if number == 1 {
+            self.turns.clear();
+            self.started = None;
+        }
         self.state = State::Pending;
     }
 }
@@ -150,7 +157,13 @@ pub struct Scheduler {
     now: u64,
     capacity: usize,
     steps: BTreeMap<Uuid, Step>,
-    order: Vec<Uuid>,
+    members: BTreeMap<Uuid, Vec<Uuid>>,
+    pending: usize,
+    candidates: VecDeque<Uuid>,
+    ready: VecDeque<Uuid>,
+    running: BTreeSet<Uuid>,
+    waiting: BTreeSet<Uuid>,
+    deadlines: BTreeMap<Uuid, u64>,
 }
 
 impl Scheduler {
@@ -277,7 +290,11 @@ impl Scheduler {
                     }),
                     dependencies: vec![],
                     state: State::Pending,
-                    started: 0,
+                    started: None,
+                    remaining: 0,
+                    successors: vec![],
+                    remaining_controls: 0,
+                    owners: vec![],
                     turns: BTreeMap::new(),
                 };
             step.create_attempt(run, 1);
@@ -292,7 +309,7 @@ impl Scheduler {
                     .push((*ids.get(&source).context("Unknown producer")?, dependency));
             }
         }
-        Ok(Self {
+        let mut scheduler = Self {
             run,
             started: false,
             paused: false,
@@ -301,8 +318,24 @@ impl Scheduler {
             now: 0,
             capacity: 0,
             steps,
-            order,
-        })
+            members: BTreeMap::new(),
+            pending: 0,
+            candidates: VecDeque::new(),
+            ready: VecDeque::new(),
+            running: BTreeSet::new(),
+            waiting: BTreeSet::new(),
+            deadlines: BTreeMap::new(),
+        };
+        for id in order {
+            let step = scheduler.steps.get_mut(&id).context("Unknown node")?;
+            for gate in step.attempt.iteration.keys() {
+                let owner = *ids.get(gate).context("Unknown loop gate")?;
+                step.owners.push(owner);
+                scheduler.members.entry(owner).or_default().push(id);
+            }
+            scheduler.register(id);
+        }
+        Ok(scheduler)
     }
 
     pub fn capacity(&self) -> usize {
@@ -344,6 +377,7 @@ impl Scheduler {
                         == matches!(event, RunEvent::StartNode(_)),
                     "Wrong action for policy"
                 );
+                self.waiting.remove(&id);
                 if matches!(event, RunEvent::Reject(_)) {
                     if !step.has_negative {
                         return Ok(self.stop(RunStatus::Rejected));
@@ -352,21 +386,16 @@ impl Scheduler {
                         condition: Some(false),
                         outputs: vec![],
                     };
+                    self.resolve(id);
                 } else {
                     step.state = State::Ready;
+                    self.ready.push_back(id);
                 }
             }
             RunEvent::Tick(now) => {
                 ensure!(now >= self.now, "Time moved backwards");
                 self.now = now;
-                if self.steps.values().any(|step| {
-                    matches!(step.state, State::Running)
-                        && step
-                            .attempt
-                            .exchanges
-                            .iter()
-                            .any(|exchange| now - step.started >= exchange.timeout_ms)
-                }) {
+                if self.deadlines.values().any(|deadline| now >= *deadline) {
                     return Ok(self.stop(RunStatus::TimedOut));
                 }
             }
@@ -387,7 +416,9 @@ impl Scheduler {
             RunEvent::Failed(id) => {
                 let step = self.running(id)?;
                 step.state = State::Failed;
-                if step.attempt.async_parents.is_empty() {
+                let independent = step.attempt.async_parents.is_empty();
+                self.resolve(id);
+                if independent {
                     return Ok(self.stop(RunStatus::Failed));
                 }
                 self.child_failed = true;
@@ -402,6 +433,10 @@ impl Scheduler {
                     .context("Attempt overflow")?;
                 step.create_attempt(run, number);
                 let replacement = step.clone();
+                self.running.remove(&id);
+                if let Some(deadline) = self.deadlines.remove(&id) {
+                    self.deadlines.insert(replacement.attempt.id, deadline);
+                }
                 self.replace(vec![(id, replacement)], false);
             }
             RunEvent::Succeeded {
@@ -430,8 +465,9 @@ impl Scheduler {
                     && let Some(count) = count
                 {
                     let frame = step.attempt.iteration.clone();
-                    self.repeat(&gate, &frame, count + 1);
+                    self.repeat(attempt, &gate, &frame, count + 1);
                 }
+                self.resolve(attempt);
             }
         }
         self.schedule(capacity, &mut commands);
@@ -452,32 +488,19 @@ impl Scheduler {
 
     fn stop(&mut self, status: RunStatus) -> Vec<Command> {
         self.finished = true;
-        self.order
+        self.running
             .iter()
-            .filter(|id| {
-                self.steps
-                    .get(id)
-                    .is_some_and(|step| matches!(step.state, State::Running))
-            })
             .map(|id| Command::Cancel(*id))
             .chain([Command::Finish(status)])
             .collect()
     }
 
-    fn repeat(&mut self, gate: &str, frame: &BTreeMap<String, u32>, count: u32) {
+    fn repeat(&mut self, owner: Uuid, gate: &str, frame: &BTreeMap<String, u32>, count: u32) {
         let mut replacements = vec![];
-        let mut included = std::collections::HashSet::new();
-        for id in &self.order {
+        for id in self.members.get(&owner).into_iter().flatten() {
             let Some(step) = self.steps.get(id) else {
                 continue;
             };
-            if !frame
-                .iter()
-                .all(|(name, value)| step.attempt.iteration.get(name) == Some(value))
-                || !included.insert(&step.attempt.node)
-            {
-                continue;
-            }
             let mut next = step.clone();
             for (name, value) in &mut next.attempt.iteration {
                 if name == gate {
@@ -505,102 +528,235 @@ impl Scheduler {
             .iter()
             .map(|(old, new)| (*old, new.attempt.id))
             .collect();
-        // Async descendants still need their original producers after the next iteration starts.
-        let mut retained = Vec::new();
-        for (old, new) in replacements {
-            if retain_frame {
-                retained.push(old);
-            } else {
+        // Rewire only the boundary of the replaced frame. An overlapping async
+        // child keeps the old producers until its own descendants have drained.
+        let mut boundary = BTreeSet::new();
+        let mut enclosing = BTreeSet::new();
+        for (old, step) in &replacements {
+            for (source, _) in &step.dependencies {
+                if !retain_frame
+                    && !ids.contains_key(source)
+                    && let Some(producer) = self.steps.get_mut(source)
+                {
+                    producer.successors.retain(|(id, _)| id != old);
+                }
+            }
+            for owner in &step.owners {
+                if !ids.contains_key(owner) {
+                    enclosing.insert(*owner);
+                }
+            }
+            if let Some(previous) = self.steps.get_mut(old) {
+                previous.successors.retain(|(target, _)| {
+                    if ids.contains_key(target) {
+                        true
+                    } else {
+                        boundary.insert(*target);
+                        false
+                    }
+                });
+            }
+        }
+        for owner in enclosing {
+            if let Some(members) = self.members.get_mut(&owner) {
+                for id in members {
+                    if let Some(next) = ids.get(id) {
+                        *id = *next;
+                    }
+                }
+            }
+        }
+        let mut created = vec![];
+        for (old, mut step) in replacements {
+            if !retain_frame {
                 self.steps.remove(&old);
             }
-            self.steps.insert(new.attempt.id, new);
-        }
-        for id in &mut self.order {
-            if let Some(next) = ids.get(id) {
-                *id = *next;
+            if let Some(mut members) = self.members.remove(&old) {
+                if retain_frame {
+                    self.members.insert(old, members.clone());
+                }
+                for id in &mut members {
+                    if let Some(next) = ids.get(id) {
+                        *id = *next;
+                    } else if let Some(member) = self.steps.get_mut(id) {
+                        for owner in &mut member.owners {
+                            if *owner == old {
+                                *owner = step.attempt.id;
+                            }
+                        }
+                    }
+                }
+                self.members.insert(step.attempt.id, members);
             }
-        }
-        self.order.extend(retained);
-        for step in self.steps.values_mut() {
-            if retain_frame && ids.contains_key(&step.attempt.id) {
-                continue;
+            for owner in &mut step.owners {
+                if let Some(next) = ids.get(owner) {
+                    *owner = *next;
+                }
             }
             for (source, _) in &mut step.dependencies {
                 if let Some(next) = ids.get(source) {
                     *source = *next;
                 }
             }
+            step.successors.clear();
+            created.push(step.attempt.id);
+            self.steps.insert(step.attempt.id, step);
+        }
+        for id in created {
+            self.register(id);
+        }
+        for id in boundary {
+            let Some(consumer) = self.steps.get_mut(&id) else {
+                continue;
+            };
+            let mut changed = vec![];
+            for (source, dependency) in &mut consumer.dependencies {
+                if let Some(next) = ids.get(source) {
+                    changed.push((*next, !matches!(dependency, Dependency::Data { .. })));
+                    *source = *next;
+                }
+            }
+            for (source, control) in changed {
+                if let Some(step) = self.steps.get_mut(&source) {
+                    step.successors.push((id, control));
+                }
+            }
+            self.count_remaining(id);
+        }
+    }
+
+    fn register(&mut self, id: Uuid) {
+        let Some(step) = self.steps.get(&id) else {
+            return;
+        };
+        let sources: Vec<_> = step
+            .dependencies
+            .iter()
+            .map(|(source, dependency)| (*source, !matches!(dependency, Dependency::Data { .. })))
+            .collect();
+        for (source, control) in sources {
+            if let Some(step) = self.steps.get_mut(&source) {
+                step.successors.push((id, control));
+            }
+        }
+        self.pending += 1;
+        self.count_remaining(id);
+    }
+
+    fn count_remaining(&mut self, id: Uuid) {
+        let Some(step) = self.steps.get(&id) else {
+            return;
+        };
+        let mut remaining = 0;
+        let mut controls = 0;
+        let mut remaining_controls = 0;
+        for (source, dependency) in &step.dependencies {
+            let control = !matches!(dependency, Dependency::Data { .. });
+            controls += usize::from(control);
+            if self.steps.get(source).is_some_and(|producer| {
+                !matches!(
+                    producer.state,
+                    State::Done { .. } | State::Failed | State::Skipped
+                )
+            }) {
+                remaining += 1;
+                remaining_controls += usize::from(control);
+            }
+        }
+        if let Some(step) = self.steps.get_mut(&id)
+            && matches!(step.state, State::Pending)
+        {
+            step.remaining = remaining;
+            step.remaining_controls = remaining_controls;
+            if remaining == 0 || (controls > 0 && remaining_controls == 0) {
+                self.candidates.push_back(id);
+            }
+        }
+    }
+
+    fn resolve(&mut self, id: Uuid) {
+        self.running.remove(&id);
+        self.deadlines.remove(&id);
+        let Some(step) = self.steps.get(&id) else {
+            return;
+        };
+        for (target, control) in step.successors.clone() {
+            if let Some(consumer) = self.steps.get_mut(&target)
+                && matches!(consumer.state, State::Pending)
+                && consumer.remaining > 0
+            {
+                consumer.remaining -= 1;
+                if control {
+                    consumer.remaining_controls -= 1;
+                }
+                if consumer.remaining == 0 || (control && consumer.remaining_controls == 0) {
+                    self.candidates.push_back(target);
+                }
+            }
         }
     }
 
     fn schedule(&mut self, capacity: usize, commands: &mut Vec<Command>) {
-        let mut available = capacity.saturating_sub(
-            self.steps
-                .values()
-                .filter(|step| matches!(step.state, State::Running))
-                .count(),
-        );
-        loop {
-            let mut propagated = false;
-            for id in &self.order {
-                let Some(step) = self.steps.get(id) else {
-                    continue;
-                };
-                if matches!(step.state, State::Pending) {
-                    let Some(ready) = self.ready(step) else {
-                        continue;
-                    };
-                    let Some(step) = self.steps.get_mut(id) else {
-                        continue;
-                    };
-                    let Some(attempt) = ready else {
-                        step.state = State::Skipped;
-                        commands.push(Command::Skipped(*id));
-                        propagated = true;
-                        continue;
-                    };
-                    step.attempt = attempt;
-                    step.state = match step.policy {
-                        ExecutionPolicy::Automatic => State::Ready,
-                        policy => {
-                            commands.push(if policy == ExecutionPolicy::Manual {
-                                Command::AwaitStart(step.attempt.clone())
-                            } else {
-                                Command::AwaitApproval(step.attempt.clone())
-                            });
-                            State::Waiting
-                        }
-                    };
-                }
-                if !self.paused
-                    && available > 0
-                    && let Some(step) = self.steps.get_mut(id)
-                    && matches!(step.state, State::Ready)
-                {
-                    step.state = State::Running;
-                    step.started = self.now;
-                    commands.push(Command::Dispatch(step.attempt.clone()));
-                    available -= 1;
-                }
+        while let Some(id) = self.candidates.pop_front() {
+            let Some(step) = self.steps.get(&id) else {
+                continue;
+            };
+            if step.remaining_controls != 0 || !matches!(step.state, State::Pending) {
+                continue;
             }
-            if !propagated {
-                break;
+            let Some(ready) = self.ready(step) else {
+                continue;
+            };
+            let Some(step) = self.steps.get_mut(&id) else {
+                continue;
+            };
+            self.pending -= 1;
+            let Some(attempt) = ready else {
+                step.state = State::Skipped;
+                commands.push(Command::Skipped(id));
+                self.resolve(id);
+                continue;
+            };
+            step.attempt = attempt;
+            if step.policy == ExecutionPolicy::Automatic {
+                step.state = State::Ready;
+                self.ready.push_back(id);
+            } else {
+                step.state = State::Waiting;
+                self.waiting.insert(id);
+                commands.push(if step.policy == ExecutionPolicy::Manual {
+                    Command::AwaitStart(step.attempt.clone())
+                } else {
+                    Command::AwaitApproval(step.attempt.clone())
+                });
             }
         }
-        if self.steps.values().all(|step| {
-            matches!(
-                step.state,
-                State::Done { .. } | State::Skipped | State::Failed | State::Pending
-            )
-        }) {
-            let blocked = self
-                .steps
-                .values()
-                .any(|step| matches!(step.state, State::Pending));
+        while !self.paused
+            && self.running.len() < capacity
+            && let Some(id) = self.ready.pop_front()
+        {
+            let Some(step) = self.steps.get_mut(&id) else {
+                continue;
+            };
+            step.state = State::Running;
+            self.running.insert(id);
+            let start = *step.started.get_or_insert(self.now);
+            if let Some(timeout) = step
+                .attempt
+                .exchanges
+                .iter()
+                .map(|exchange| exchange.timeout_ms)
+                .min()
+            {
+                self.deadlines.insert(id, start.saturating_add(timeout));
+            }
+            commands.push(Command::Dispatch(step.attempt.clone()));
+        }
+        if self.ready.is_empty() && self.waiting.is_empty() && self.running.is_empty() {
             self.finished = true;
             commands.push(Command::Finish(if self.child_failed {
                 RunStatus::Failed
-            } else if blocked {
+            } else if self.pending > 0 {
                 RunStatus::Blocked
             } else {
                 RunStatus::Succeeded
@@ -632,6 +788,7 @@ impl Scheduler {
                 State::Done { condition, outputs } => Some((*condition, outputs)),
                 _ => return None,
             };
+            let previously_taken = taken;
             match dependency {
                 Dependency::Async => {
                     controls += 1;
@@ -689,7 +846,14 @@ impl Scheduler {
                     }
                 }
             }
+            if taken > previously_taken {
+                attempt
+                    .async_parents
+                    .extend_from_slice(&source.attempt.async_parents);
+            }
         }
+        attempt.async_parents.sort_unstable();
+        attempt.async_parents.dedup();
         if controls > 0 && taken == 0 {
             return Some(None);
         }
@@ -992,9 +1156,11 @@ mod schedule_branches {
         let body = dispatch(&run.advance(RunEvent::Start, 2)?, "body")?;
         let first = run.advance(success(body), 2)?;
         let next = run.advance(success(dispatch(&first, "gate")?), 2)?;
-        dispatch(&next, "body")?;
+        let next_body = dispatch(&next, "body")?;
         let resumed = run.advance(success(dispatch(&first, "child")?), 2)?;
-        dispatch(&resumed, "grandchild")?;
+        let grandchild = dispatch(&resumed, "grandchild")?;
+        assert!(run.advance(RunEvent::Failed(grandchild), 2)?.is_empty());
+        dispatch(&run.advance(success(next_body), 2)?, "gate")?;
         Ok(())
     }
 
@@ -1115,6 +1281,97 @@ mod schedule_branches {
             run.advance(RunEvent::Approve(approval.id), 1)?,
             [Command::Dispatch(approval.clone())]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn retry_preserves_exchange_turns_and_deadline() -> Result<()> {
+        let mut graph = graph(&["caller", "peer"], &[("caller", "peer", Always)])?;
+        graph.edges.first_mut().context("bidi")?.kind = EdgeKind::Bidi {
+            initiator: "caller".into(),
+            max_turns: 2,
+            timeout_ms: 10,
+        };
+        let mut run = scheduler(&graph)?;
+        let caller = dispatch(&run.advance(RunEvent::Start, 1)?, "caller")?;
+        let peer = dispatch(&run.advance(success(caller), 1)?, "peer")?;
+        run.advance(
+            RunEvent::Turn {
+                attempt: peer,
+                edge: "0".into(),
+            },
+            1,
+        )?;
+        run.advance(RunEvent::Tick(9), 1)?;
+        let retry = dispatch(&run.advance(RunEvent::Retry(peer), 1)?, "peer")?;
+        let mut timeout = run.clone();
+        assert_eq!(
+            run.advance(
+                RunEvent::Turn {
+                    attempt: retry,
+                    edge: "0".into()
+                },
+                1
+            )?,
+            [
+                Command::Cancel(retry),
+                Command::Finish(RunStatus::TurnLimit)
+            ]
+        );
+        assert_eq!(
+            timeout.advance(RunEvent::Tick(10), 1)?,
+            [Command::Cancel(retry), Command::Finish(RunStatus::TimedOut)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn newly_ready_successor_does_not_starve_queued_work() -> Result<()> {
+        let graph = graph(&["a", "b", "root"], &[("a", "b", Always)])?;
+        let mut run = scheduler(&graph)?;
+        let first = dispatch(&run.advance(RunEvent::Start, 1)?, "a")?;
+        let root = dispatch(&run.advance(success(first), 1)?, "root")?;
+        dispatch(&run.advance(success(root), 1)?, "b")?;
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_control_does_not_wait_for_an_unresolved_data_dependency() -> Result<()> {
+        let mut graph = graph(
+            &["gate", "producer", "unused", "join"],
+            &[
+                ("gate", "unused", OnFalse),
+                ("gate", "join", OnTrue),
+                ("unused", "join", Always),
+            ],
+        )?;
+        let node = graph
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "unused")
+            .context("unused")?;
+        node.node_type = "consume".into();
+        node.ports.push(crate::Port {
+            name: "text".into(),
+            direction: crate::PortDirection::Input,
+            kind: crate::PortType::Text,
+            required: true,
+        });
+        node.bindings.insert(
+            "text".into(),
+            crate::Binding::Output {
+                source: crate::Endpoint {
+                    node: "producer".into(),
+                    port: "output".into(),
+                },
+                revision: 1,
+            },
+        );
+        let mut catalog = Catalog::default();
+        catalog.register("consume", 1, node.ports.clone())?;
+        let mut run = Scheduler::new(Uuid::new_v4(), validate(&graph, &catalog)?)?;
+        let first = run.advance(RunEvent::Start, 2)?;
+        dispatch(&run.advance(success(dispatch(&first, "gate")?), 2)?, "join")?;
         Ok(())
     }
 }
