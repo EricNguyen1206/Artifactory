@@ -46,7 +46,7 @@ use remote::{ConnectionState, RemoteClient, RemoteClientEvent};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use settings::{SemanticTokenRules, Settings, SettingsStore};
-use std::ops::RangeInclusive;
+use std::ops::{ControlFlow, RangeInclusive};
 use std::str::FromStr;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -653,12 +653,25 @@ impl ExtensionStore {
         })
     }
 
-    // Serialize the whole read-modify-write transaction and keep the commit alive if its UI closes.
     fn change_workflow<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut WorkflowInstallation) -> Result<T> + Send + 'static,
     ) -> Task<Result<T>> {
+        self.queue_workflow_change(cx, async move { Ok(ControlFlow::Continue(change)) })
+    }
+
+    // Reserve the commit position before awaiting validation. A slow update must never
+    // activate after a later removal, even when the originating UI closes.
+    fn queue_workflow_change<T, F>(
+        &mut self,
+        cx: &mut Context<Self>,
+        preparation: impl Future<Output = Result<ControlFlow<T, F>>> + 'static,
+    ) -> Task<Result<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut WorkflowInstallation) -> Result<T> + Send + 'static,
+    {
         let previous = self.workflow_commit.clone();
         let path = self.index_path.with_file_name("workflow-builder.json");
         let fs = self.fs.clone();
@@ -667,6 +680,10 @@ impl ExtensionStore {
             .spawn(async move |this, cx| {
                 previous.await;
                 let result = async {
+                    let change = match preparation.await? {
+                        ControlFlow::Continue(change) => change,
+                        ControlFlow::Break(value) => return Ok(value),
+                    };
                     let mut state = this.read_with(cx, |store, _| {
                         if let Some(error) = &store.workflow_error {
                             bail!("{error}");
@@ -1468,23 +1485,39 @@ impl ExtensionStore {
         source: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        let install = self.install_local_workflow(source, false, cx);
+        cx.spawn(async move |_, _| install.await.map(drop))
+    }
+
+    fn install_local_workflow(
+        &mut self,
+        source: PathBuf,
+        allow_dev_extension: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<ExtensionManifest>>> {
         let fs = self.fs.clone();
-        let validation =
-            cx.background_spawn(async move { WorkflowContribution::load(fs, &source).await });
-        cx.spawn(async move |this, cx| {
-            let package = validation.await?;
-            this.update(cx, |store, cx| {
-                store.change_workflow(cx, move |state| {
+        let preparation = cx.background_spawn(async move {
+            if allow_dev_extension {
+                let manifest = ExtensionManifest::load(fs.clone(), &source)
+                    .await
+                    .map_err(|_| anyhow!("Missing or invalid local extension manifest"))?;
+                if manifest.workflow.is_none() && manifest.id.as_ref() != WORKFLOW_ID {
+                    return Ok(ControlFlow::Break(Some(manifest)));
+                }
+            }
+            let package = WorkflowContribution::load(fs, &source).await?;
+            Ok(ControlFlow::Continue(
+                move |state: &mut WorkflowInstallation| {
                     if state.active.is_none() {
                         state.enabled = true;
                     }
                     state.active = Some(package.digest.clone());
                     state.packages.insert(package.digest.clone(), package);
-                    Ok(())
-                })
-            })?
-            .await
-        })
+                    Ok(None)
+                },
+            ))
+        });
+        self.queue_workflow_change(cx, preparation)
     }
 
     pub fn install_dev_extension(
@@ -1496,20 +1529,11 @@ impl ExtensionStore {
         let fs = self.fs.clone();
         let builder = self.builder.clone();
 
+        let install = self.install_local_workflow(extension_source_path.clone(), true, cx);
         cx.spawn(async move |this, cx| {
-            let mut extension_manifest =
-                ExtensionManifest::load(fs.clone(), &extension_source_path)
-                    .await
-                    .map_err(|_| anyhow!("Missing or invalid local extension manifest"))?;
-            if extension_manifest.workflow.is_some()
-                || extension_manifest.id.as_ref() == WORKFLOW_ID
-            {
-                return this
-                    .update(cx, |store, cx| {
-                        store.install_workflow(extension_source_path, cx)
-                    })?
-                    .await;
-            }
+            let Some(mut extension_manifest) = install.await? else {
+                return Ok(());
+            };
             let extension_id = extension_manifest.id.clone();
 
             if let Some(uninstall_task) = this

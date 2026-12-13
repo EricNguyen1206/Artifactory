@@ -4633,3 +4633,44 @@ async fn workflow_package_restore_rejects_tampered_snapshot(cx: &mut TestAppCont
             .is_none()
     );
 }
+
+#[gpui::test]
+async fn workflow_package_delayed_update_cannot_reverse_uninstall(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    for developer_picker in [false, true] {
+        install_builder(&store, &fs, BUILDER_MANIFEST, BUILDER_ENTRY, cx)
+            .await
+            .expect("install");
+        fs.insert_tree(
+            "/update",
+            json!({
+                "extension.toml": BUILDER_MANIFEST.replace("1.0.0", "1.1.0"),
+                "workflow.json": BUILDER_ENTRY
+            }),
+        )
+        .await;
+        // Issue both operations before the executor can finish reading the update.
+        let (update, uninstall) = store.update(cx, |store, cx| {
+            let update = if developer_picker {
+                store.install_dev_extension("/update".into(), cx)
+            } else {
+                store.install_workflow("/update".into(), cx)
+            };
+            (update, store.uninstall_workflow(cx))
+        });
+        uninstall.await.expect("uninstall");
+        update.await.expect("update");
+        assert!(store.read_with(cx, |store, _| store.installed_workflow_version().is_none()));
+        let restarted =
+            create_extension_store_with(fs.clone(), Arc::new(ExtensionHostProxy::new()), cx);
+        assert!(restarted.read_with(cx, |store, _| store.installed_workflow_version().is_none()));
+        assert!(
+            restarted
+                .update(cx, |store, cx| store.pin_workflow(uuid::Uuid::new_v4(), cx))
+                .await
+                .expect_err("removed")
+                .is::<crate::WorkflowLaunchDenied>()
+        );
+    }
+}
