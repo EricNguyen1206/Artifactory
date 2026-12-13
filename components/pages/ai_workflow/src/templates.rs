@@ -328,15 +328,10 @@ fn replace(path: &Path, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-fn lock(directory: &Path) -> Result<fs::File> {
+fn lock(directory: &Path) -> Result<crate::graph::WorkflowLock> {
     fs::create_dir_all(directory)?;
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(directory.join(".lock"))?;
-    lock.try_lock().context("Builder library is busy, retry")?;
-    Ok(lock)
+    crate::graph::WorkflowLock::acquire(&directory.join(".lock"))
+        .context("Builder library is busy, retry")
 }
 
 impl TemplateStore {

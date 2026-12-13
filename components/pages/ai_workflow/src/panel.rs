@@ -41,6 +41,7 @@ pub(crate) struct BuilderState {
     upgrade: Option<crate::graph::UpgradePreview>,
     proposal: Option<Node>,
     busy: bool,
+    refresh_failed: bool,
     expanded: bool,
 }
 
@@ -340,6 +341,11 @@ impl WorkflowPanel {
     }
 
     pub fn new_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.builder.enabled && self.builder.refresh_failed {
+            self.status_message = Some(("Refresh to verify this workspace first".into(), true));
+            cx.notify();
+            return;
+        }
         if self.builder.busy {
             self.status_message = Some(("Wait for the current save to finish".into(), true));
             cx.notify();
@@ -501,6 +507,10 @@ impl WorkflowPanel {
                         .into_any_element(),
                 );
             }};
+        }
+        if builder.refresh_failed {
+            label!("Refresh to retry loading this workspace");
+            return controls;
         }
         if builder.busy {
             label!("Saving…");
@@ -978,12 +988,14 @@ impl WorkflowPanel {
                 panel.builder.busy = false;
                 match result {
                     Ok((library, workflows, files)) => {
+                        panel.status_message = None;
+                        panel.builder.refresh_failed = false;
                         panel.builder.bind_library(library);
                         panel.workflows = workflows;
                         panel.discovered_context_files = files;
                     }
                     Err(error) => {
-                        panel.builder.bind_library(None);
+                        panel.builder.refresh_failed = true;
                         panel.status_message =
                             Some((format!("Failed to load workflows: {error:#}").into(), true));
                     }
@@ -1207,11 +1219,15 @@ impl Render for WorkflowPanel {
             .iter()
             .enumerate()
             .filter(|(_, document)| match document {
-                Document::V2(graph) => self
-                    .builder
-                    .library
-                    .as_ref()
-                    .is_some_and(|library| library.visible(graph)),
+                Document::V2(graph) => {
+                    !self.builder.refresh_failed
+                        && !self.builder.busy
+                        && self
+                            .builder
+                            .library
+                            .as_ref()
+                            .is_some_and(|library| library.visible(graph))
+                }
                 _ => true,
             })
             .map(|(index, document)| {
@@ -1339,6 +1355,7 @@ impl Render for WorkflowPanel {
                     }))
                     .into_any_element();
                 if self.builder.enabled
+                    && !self.builder.refresh_failed
                     && !self.builder.busy
                     && let Some(library) = &self.builder.library
                 {
@@ -1797,6 +1814,65 @@ fn exercise_root_switch(cx: &mut gpui::TestAppContext) -> Result<()> {
         panel.set_builder_enabled(false, cx);
         panel.set_builder_enabled(true, cx);
         assert!(panel.builder.editing.is_some());
+    });
+    let malformed = root.path().join("invalid.json");
+    std::fs::write(&malformed, b"{")?;
+    panel.update(cx, |panel, cx| {
+        panel.switch_root(Some(company_root.clone()), Some(company_root.clone()), cx)
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel
+                .status_message
+                .as_ref()
+                .is_some_and(|(_, error)| *error)
+        );
+        assert!(panel.builder.refresh_failed);
+        assert!(panel.builder.document.is_some());
+        assert!(panel.builder.editing.is_some());
+        assert!(panel.builder.upgrade.is_some());
+    });
+    std::fs::remove_file(malformed)?;
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.path().join("builder/.lock"))?;
+    lock.try_lock()?;
+    panel.update(cx, |panel, cx| {
+        panel.switch_root(Some(company_root.clone()), Some(company_root.clone()), cx)
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel
+                .status_message
+                .as_ref()
+                .is_some_and(|(_, error)| *error)
+        );
+        assert!(panel.builder.refresh_failed);
+        assert!(panel.builder.document.is_some());
+        assert!(panel.builder.editing.is_some());
+        assert!(panel.builder.upgrade.is_some());
+    });
+    lock.unlock()?;
+    panel.update(cx, |panel, cx| {
+        panel.switch_root(Some(company_root.clone()), Some(company_root.clone()), cx)
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        assert!(panel.status_message.is_none());
+        assert_eq!(
+            panel
+                .builder
+                .editing
+                .as_ref()
+                .expect("form")
+                .prompt
+                .read(cx)
+                .text(cx),
+            "Internal review"
+        );
+        assert!(panel.builder.document.is_some());
         panel.submit_scoped(
             cx,
             move || Ok(company),

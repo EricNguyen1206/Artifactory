@@ -113,6 +113,58 @@ fn check_saved(path: &Path, previous: &GraphV2) -> Result<()> {
     Ok(())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum BackupScope {
+    Stable {
+        profile: Uuid,
+        workspace: Option<Uuid>,
+    },
+    Assigning {
+        profile: Uuid,
+        target: Uuid,
+    },
+    Legacy(Uuid, Option<Uuid>),
+}
+
+impl BackupScope {
+    fn read(path: &Path, profile: Uuid) -> Result<Self> {
+        let scope = path.with_extension("v1.scope");
+        if !scope.try_exists()? {
+            return Ok(Self::Legacy(profile, None));
+        }
+        Ok(serde_json::from_slice(&fs::read(scope)?)?)
+    }
+
+    fn write(&self, path: &Path) -> Result<()> {
+        atomic_write(&path.with_extension("v1.scope"), &serde_json::to_vec(self)?)
+    }
+
+    fn restore_scope(self, graph: &GraphV2) -> (Uuid, Option<Uuid>) {
+        match self {
+            Self::Stable { profile, workspace } => (profile, workspace),
+            Self::Assigning { profile, target } => (profile, graph.workspace.map(|_| target)),
+            Self::Legacy(profile, workspace) => (profile, workspace),
+        }
+    }
+}
+
+fn verify_original(
+    path: &Path,
+    backup: &[u8],
+    profile: Uuid,
+    workspace: Option<Uuid>,
+    current: &[u8],
+) -> Result<()> {
+    let mut expected = require_legacy(path, backup)?.to_v2(profile)?;
+    expected.workspace = workspace;
+    ensure!(
+        serde_json::to_vec_pretty(&expected)? == current,
+        "Workflow changed since upgrade"
+    );
+    Ok(())
+}
+
 pub fn assign_workspace(
     directory: &Path,
     previous: &GraphV2,
@@ -132,20 +184,39 @@ pub fn assign_workspace(
     let mut graph = previous.clone();
     graph.workspace = Some(workspace);
     let bytes = serde_json::to_vec_pretty(&graph)?;
-    if path.with_extension("v1.bak").try_exists()? {
-        let scope = path.with_extension("v1.scope");
-        if scope.try_exists()? {
-            let original: (Uuid, Option<Uuid>) = serde_json::from_slice(&fs::read(&scope)?)?;
-            ensure!(
-                original == (profile, None),
-                "Backup belongs to another profile or workspace"
-            );
+    let backup = path.with_extension("v1.bak");
+    if backup.try_exists()? {
+        let scope = BackupScope::read(&path, profile)?;
+        match scope {
+            BackupScope::Stable {
+                profile: original,
+                workspace: None,
+            }
+            | BackupScope::Legacy(original, None)
+                if original == profile => {}
+            BackupScope::Legacy(original, Some(target))
+            | BackupScope::Assigning {
+                profile: original,
+                target,
+            } if original == profile && target == workspace => {
+                verify_original(&path, &fs::read(backup)?, profile, None, &fs::read(&path)?)?;
+            }
+            _ => anyhow::bail!("Backup belongs to another profile or workspace"),
         }
-        atomic_write(&scope, &serde_json::to_vec(&(profile, workspace))?)?;
-        if let Err(error) = atomic_write(&path, &bytes) {
-            atomic_write(&scope, &serde_json::to_vec(&(profile, None::<Uuid>))?)?;
-            return Err(error);
+        // A process can exit after either replacement. Only a pending assignment
+        // permits both the exact unassigned backup and the intended target.
+        BackupScope::Assigning {
+            profile,
+            target: workspace,
         }
+        .write(&path)?;
+        atomic_write(&path, &bytes)?;
+        BackupScope::Stable {
+            profile,
+            workspace: Some(workspace),
+        }
+        .write(&path)
+        .context("Workspace assigned. Refresh to reopen the workflow")?;
     } else {
         atomic_write(&path, &bytes)?;
     }
@@ -195,15 +266,33 @@ fn parent_directory(path: &Path) -> &Path {
 }
 
 // The lock must survive atomic replacement of the workflow and work on Windows.
-fn lock_directory(path: &Path) -> Result<fs::File> {
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(parent_directory(path).join(".workflows.lock"))?;
-    lock.try_lock().context("Workflow directory is busy")?;
-    Ok(lock)
+fn lock_directory(path: &Path) -> Result<WorkflowLock> {
+    WorkflowLock::acquire(&parent_directory(path).join(".workflows.lock"))
+        .context("Workflow directory is busy")
+}
+
+pub(crate) struct WorkflowLock(fs::File);
+
+impl WorkflowLock {
+    pub(crate) fn acquire(path: &Path) -> Result<Self> {
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        lock.try_lock()?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for WorkflowLock {
+    fn drop(&mut self) {
+        // A concurrently forked child can retain another descriptor until exec.
+        if let Err(error) = self.0.unlock() {
+            log::error!("Failed to unlock workflow storage: {error}");
+        }
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -261,10 +350,11 @@ impl UpgradePreview {
         let serialized = serde_json::to_vec_pretty(&self.graph)?;
         let backup = self.path.with_extension("v1.bak");
         atomic_write(&backup, &self.original).context("Failed to back up workflow")?;
-        atomic_write(
-            &self.path.with_extension("v1.scope"),
-            &serde_json::to_vec(&(self.graph.profile, self.graph.workspace))?,
-        )?;
+        BackupScope::Stable {
+            profile: self.graph.profile,
+            workspace: self.graph.workspace,
+        }
+        .write(&self.path)?;
         atomic_write(&self.path, &serialized).context("Failed to replace workflow")?;
         Ok(self.graph)
     }
@@ -276,6 +366,25 @@ pub fn upgrade(path: &Path, profile: Uuid) -> Result<GraphV2> {
     preview_upgrade(path, profile)?.confirm()
 }
 
+pub fn restore_interrupted_assignment(path: &Path, profile: Uuid, workspace: Uuid) -> Result<()> {
+    let _lock = lock_directory(path)?;
+    let current = fs::read(path)?;
+    let backup = fs::read(path.with_extension("v1.bak"))?;
+    let scope = BackupScope::read(path, profile)?;
+    let (original, target) = match scope {
+        BackupScope::Assigning { profile, target } | BackupScope::Legacy(profile, Some(target)) => {
+            (profile, target)
+        }
+        _ => anyhow::bail!("No interrupted assignment for this workspace"),
+    };
+    ensure!(
+        !workspace.is_nil() && (profile, workspace) == (original, target),
+        "Confirm the original profile and workspace"
+    );
+    verify_original(path, &backup, profile, None, &current)?;
+    atomic_write(path, &backup)
+}
+
 pub fn restore_legacy(path: &Path) -> Result<()> {
     let _lock = lock_directory(path)?;
     let current = fs::read(path)?;
@@ -283,18 +392,8 @@ pub fn restore_legacy(path: &Path) -> Result<()> {
         anyhow::bail!("Only an upgraded V2 graph can be restored");
     };
     let backup = fs::read(path.with_extension("v1.bak"))?;
-    let scope = path.with_extension("v1.scope");
-    let (profile, workspace) = if scope.try_exists()? {
-        serde_json::from_slice(&fs::read(&scope)?)?
-    } else {
-        (graph.profile, None)
-    };
-    let mut expected = require_legacy(path, &backup)?.to_v2(profile)?;
-    expected.workspace = workspace;
-    ensure!(
-        serde_json::to_vec_pretty(&expected)? == current,
-        "Workflow changed since upgrade"
-    );
+    let (profile, workspace) = BackupScope::read(path, graph.profile)?.restore_scope(&graph);
+    verify_original(path, &backup, profile, workspace, &current)?;
     atomic_write(path, &backup)
 }
 
@@ -537,6 +636,90 @@ mod tests {
     }
 
     #[test]
+    fn builder_activation_interrupted_assignment_can_resume_or_restore() -> Result<()> {
+        for (retry, old_scope) in [(true, true), (false, true), (true, false), (false, false)] {
+            let root = tempfile::tempdir()?;
+            let path = save_workflow(root.path(), &WorkflowGraph::template_agents_skill_loop())?;
+            let legacy = fs::read(&path)?;
+            let profile = Uuid::new_v4();
+            let workspace = Uuid::new_v4();
+            let original = upgrade(&path, profile)?;
+            let before = fs::read(&path)?;
+            if old_scope {
+                fs::write(
+                    path.with_extension("v1.scope"),
+                    serde_json::to_vec(&(profile, workspace))?,
+                )?;
+            } else {
+                BackupScope::Assigning {
+                    profile,
+                    target: workspace,
+                }
+                .write(&path)?;
+            }
+            assert!(assign_workspace(root.path(), &original, profile, Uuid::new_v4()).is_err());
+            let mut changed = original.clone();
+            changed.name = "Edited after crash".into();
+            fs::write(&path, serde_json::to_vec_pretty(&changed)?)?;
+            assert!(assign_workspace(root.path(), &changed, profile, workspace).is_err());
+            assert!(restore_legacy(&path).is_err());
+            fs::write(&path, &before)?;
+            if retry {
+                let assigned = assign_workspace(root.path(), &original, profile, workspace)?;
+                assert_eq!(assigned.workspace, Some(workspace));
+                restore_legacy(&path)?;
+            } else {
+                if old_scope {
+                    assert!(restore_legacy(&path).is_err());
+                }
+                assert!(restore_interrupted_assignment(&path, profile, Uuid::new_v4()).is_err());
+                assert!(restore_interrupted_assignment(&path, Uuid::new_v4(), workspace).is_err());
+                restore_interrupted_assignment(&path, profile, workspace)?;
+            }
+            assert_eq!(fs::read(&path)?, legacy);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn builder_activation_interruption_after_graph_write_keeps_restore_guard() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = save_workflow(root.path(), &WorkflowGraph::template_agents_skill_loop())?;
+        let legacy = fs::read(&path)?;
+        let profile = Uuid::new_v4();
+        let workspace = Uuid::new_v4();
+        let mut graph = upgrade(&path, profile)?;
+        BackupScope::Assigning {
+            profile,
+            target: workspace,
+        }
+        .write(&path)?;
+        graph.workspace = Some(Uuid::new_v4());
+        fs::write(&path, serde_json::to_vec_pretty(&graph)?)?;
+        assert!(restore_legacy(&path).is_err());
+        graph.workspace = Some(workspace);
+        fs::write(&path, serde_json::to_vec_pretty(&graph)?)?;
+        restore_legacy(&path)?;
+        assert_eq!(fs::read(&path)?, legacy);
+        Ok(())
+    }
+
+    #[test]
+    fn builder_activation_direct_upgrade_rejects_erased_workspace() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = save_workflow(root.path(), &WorkflowGraph::template_agents_skill_loop())?;
+        let workspace = Uuid::new_v4();
+        let mut graph = preview_upgrade(&path, Uuid::new_v4())?
+            .in_workspace(workspace)?
+            .confirm()?;
+        graph.workspace = None;
+        fs::write(&path, serde_json::to_vec_pretty(&graph)?)?;
+        assert!(restore_legacy(&path).is_err());
+        assert!(assign_workspace(root.path(), &graph, graph.profile, workspace).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn workflow_versions_lock_protects_replacement_and_allows_retry() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut workflow = WorkflowGraph::template_db_to_ai_graph();
@@ -547,8 +730,10 @@ mod tests {
         assert!(save_workflow(root.path(), &workflow).is_err());
         assert!(delete_workflow(root.path(), workflow.id).is_err());
         assert_eq!(fs::read(&path)?, original);
+        let inherited = lock.0.try_clone()?;
         drop(lock);
         save_workflow(root.path(), &workflow)?;
+        drop(inherited);
         assert_eq!(
             load_workflows(root.path())?,
             vec![Document::Legacy(workflow)]
