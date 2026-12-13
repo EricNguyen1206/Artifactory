@@ -17,7 +17,7 @@ use workspace::dock::{DockPosition, Panel, PanelEvent};
 use crate::ToggleFocus;
 use crate::canvas_view::WorkflowView;
 use crate::graph::{
-    TopologyKind, WorkflowGraph, default_workflows_dir, delete_workflow, load_workflows,
+    Document, TopologyKind, WorkflowGraph, default_workflows_dir, delete_workflow, load_workflows,
     save_workflow,
 };
 use crate::runner::discover_workspace_context_files;
@@ -29,7 +29,7 @@ pub struct WorkflowPanel {
     focus_handle: FocusHandle,
     position: DockPosition,
     workflows_dir: PathBuf,
-    workflows: Vec<WorkflowGraph>,
+    workflows: Vec<Document>,
     discovered_context_files: Vec<String>,
     status_message: Option<(SharedString, bool)>,
 }
@@ -97,9 +97,9 @@ impl WorkflowPanel {
     ) {
         match save_workflow(&self.workflows_dir, &template) {
             Ok(_) => {
-                self.workflows.push(template.clone());
+                self.workflows.push(Document::Legacy(template.clone()));
                 self.workflows
-                    .sort_by(|left, right| left.name.cmp(&right.name));
+                    .sort_by(|left, right| left.name().cmp(right.name()));
                 self.status_message = None;
                 self.open_workflow(template, window, cx);
             }
@@ -120,7 +120,9 @@ impl WorkflowPanel {
                 true,
             ));
         } else {
-            self.workflows.retain(|workflow| workflow.id != workflow_id);
+            self.workflows.retain(
+                |document| !matches!(document, Document::Legacy(graph) if graph.id == workflow_id),
+            );
         }
         cx.notify();
     }
@@ -233,7 +235,37 @@ impl Render for WorkflowPanel {
         let workflow_items: Vec<AnyElement> = self
             .workflows
             .iter()
-            .map(|workflow| {
+            .enumerate()
+            .map(|(index, document)| {
+                let workflow = match document {
+                    Document::Legacy(workflow) => workflow,
+                    Document::V2(_) | Document::Unsupported { .. } => {
+                        let badge = match document {
+                            Document::Unsupported { version, .. } => {
+                                format!("Unsupported v{version}")
+                            }
+                            _ => "V2 · Read only".to_owned(),
+                        };
+                        return ListItem::new(SharedString::from(format!("wf-readonly-{index}")))
+                            .spacing(ListItemSpacing::Dense)
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(
+                                        Typography::new(badge)
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Muted),
+                                    )
+                                    .child(
+                                        Typography::new(document.name().to_owned())
+                                            .size(LabelSize::Small)
+                                            .single_line()
+                                            .truncate(),
+                                    ),
+                            )
+                            .into_any_element();
+                    }
+                };
                 let workflow_id = workflow.id;
                 let workflow_for_open = workflow.clone();
                 let topology = workflow.analyze_topology().kind;

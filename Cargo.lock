@@ -267,6 +267,7 @@ dependencies = [
  "tokio",
  "ui",
  "uuid",
+ "workflow_core",
  "workspace",
 ]
 
@@ -16979,6 +16980,17 @@ dependencies = [
  "log",
  "thiserror 1.0.69",
  "wast",
+]
+
+[[package]]
+name = "workflow_core"
+version = "0.1.0"
+dependencies = [
+ "agent_harness",
+ "anyhow",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

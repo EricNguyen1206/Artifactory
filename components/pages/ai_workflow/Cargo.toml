@@ -25,11 +25,12 @@ paths.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 ui.workspace = true
 uuid.workspace = true
+workflow_core.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
