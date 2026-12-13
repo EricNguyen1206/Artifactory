@@ -17,12 +17,12 @@ class PolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, patch.dict(
             os.environ, HOME=home, CODEX_HOME=f"{home}/.codex"
         ):
-            skill = root / ".agents/skills/wu-dev/SKILL.md"
+            skill = root / test_catalog.SKILL
             index = root / "docs/README.md"
             self.assertIn("docs/README.md", (root / "AGENTS.md").read_text())
             guide = index.read_text()
-            instructions = skill.read_text()
-            self.assertIn("../../../docs/README.md#definition-of-done", instructions)
+            if skill.exists():
+                self.assertIn("../../../docs/README.md#definition-of-done", skill.read_text())
             self.assertEqual(guide.count("## Definition of Done"), 1)
             test_catalog.DocumentTests().check_documents(root)
 

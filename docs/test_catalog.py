@@ -35,7 +35,9 @@ class DocumentTests(unittest.TestCase):
 
     def check_documents(self, root):
         docs = root / "docs"
-        paths = [root / SKILL, docs / "README.md", docs / "ARCHITECTURE.md"]
+        paths = [docs / "README.md", docs / "ARCHITECTURE.md"]
+        if (root / SKILL).exists() or (root / SKILL).is_symlink():
+            paths.append(root / SKILL)
         for directory in (docs, docs / "plans", docs / "specs"):
             self.assertFalse(directory.is_symlink(), directory)
             paths.extend(directory.glob("*.md"))
@@ -86,6 +88,10 @@ class DocumentTests(unittest.TestCase):
                     current /= part
                     self.assertFalse(current.is_symlink(), message)
                 self.assertTrue(target.exists(), message)
+
+    def test_checkout_without_local_skill(self):
+        (self.root / SKILL).unlink()
+        self.check_documents(self.root)
 
     def test_active_references(self):
         sentinel = self.root / "docs/plans/archived"
