@@ -88,7 +88,7 @@ async fn fullstack(stop_before_tests: bool) -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
     std::fs::write(root.join("wu.feature.ts"), FEATURE)?;
-    commit(root, "wu.feature.ts")?;
+    commit(root, "wu.feature.ts").await?;
     let scope = scope();
     let store = Store::open(&root.join("store")).await?;
     let release = json!({"account":"123456789012","region":"us-east-1","environment":"staging","command":"./ship --dry-run","changes":"replace web"});
@@ -271,7 +271,7 @@ async fn fullstack(stop_before_tests: bool) -> Result<()> {
         Some(&WorkerError::Retest)
     );
     std::fs::write(root.join("wu.feature.ts"), FEATURE)?;
-    commit(root, "wu.feature.ts")?;
+    commit(root, "wu.feature.ts").await?;
     assert_eq!(
         dispatch(run, attempt.clone(), false)
             .await
@@ -280,11 +280,12 @@ async fn fullstack(stop_before_tests: bool) -> Result<()> {
         Some(&WorkerError::Retest)
     );
     ensure!(
-        std::process::Command::new("/usr/bin/git")
+        tokio::process::Command::new("/usr/bin/git")
             .env_clear()
             .current_dir(root)
             .args(["checkout", "-q", "HEAD^"])
-            .status()?
+            .status()
+            .await?
             .success()
     );
     dispatch(run, attempt, false).await?;

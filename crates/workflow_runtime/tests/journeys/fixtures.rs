@@ -62,9 +62,9 @@ echo '{"type":"result","subtype":"success","result":"A lighthouse near the sea",
             "youtube" => {
                 fs::write(project.join("brief"), "The sea")?;
                 let picture =
-                    media::generate(&project, "testsrc=size=320x180:rate=1", "fixture.png")?;
-                media::generate(&project, "sine=frequency=220", "voiceover.wav")?;
-                media::generate(&project, "sine=frequency=550", "music.wav")?;
+                    media::generate(&project, "testsrc=size=320x180:rate=1", "fixture.png").await?;
+                media::generate(&project, "sine=frequency=220", "voiceover.wav").await?;
+                media::generate(&project, "sine=frequency=550", "music.wav").await?;
                 let (url, traffic) = media::server(picture).await?;
                 register("comfyui", media::comfy(&url));
                 register(
@@ -94,9 +94,9 @@ echo '{"type":"result","subtype":"success","result":"A lighthouse near the sea",
         };
         if domain == "fullstack" {
             fs::write(project.join("wu.feature.ts"), floci::FEATURE)?;
-            floci::commit(&project, "wu.feature.ts")?;
+            floci::commit(&project, "wu.feature.ts").await?;
         } else {
-            floci::commit(&project, "brief")?;
+            floci::commit(&project, "brief").await?;
         }
         let path = root.join("daemon");
         let client = Coordinator::new(&path, scope.profile)?;

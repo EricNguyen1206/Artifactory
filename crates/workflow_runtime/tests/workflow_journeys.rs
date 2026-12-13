@@ -561,9 +561,7 @@ dd if=/dev/zero bs=1048576 count=2 >> preview.mp4"#
                 if let Ok(pid) = fs::read_to_string(&pid_path)
                     && let Ok(pid) = pid.trim().parse::<i32>()
                 {
-                    return Ok::<_, anyhow::Error>(
-                        rustix::process::Pid::from_raw(pid).context("pid")?,
-                    );
+                    return rustix::process::Pid::from_raw(pid).context("pid");
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }

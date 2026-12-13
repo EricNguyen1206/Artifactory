@@ -1531,11 +1531,12 @@ pub mod coordinator_ownership {
         }
     }
 
-    fn openssl(root: &Path, args: &[&str]) -> Result<()> {
-        let output = std::process::Command::new("openssl")
+    async fn openssl(root: &Path, args: &[&str]) -> Result<()> {
+        let output = tokio::process::Command::new("openssl")
             .current_dir(root)
             .args(args)
-            .output()?;
+            .output()
+            .await?;
         ensure!(
             output.status.success(),
             "{}",
@@ -1544,7 +1545,7 @@ pub mod coordinator_ownership {
         Ok(())
     }
 
-    fn issue(root: &Path, name: &str) -> Result<PathBuf> {
+    async fn issue(root: &Path, name: &str) -> Result<PathBuf> {
         let dir = root.join(name);
         private_directory(&dir)?;
         openssl(
@@ -1564,7 +1565,8 @@ pub mod coordinator_ownership {
                 "-out",
                 "request",
             ],
-        )?;
+        )
+        .await?;
         fs::copy(root.join("ca.pem"), dir.join("ca.pem"))?;
         fs::write(
             dir.join("extensions"),
@@ -1590,7 +1592,8 @@ pub mod coordinator_ownership {
                 "-out",
                 "identity.pem",
             ],
-        )?;
+        )
+        .await?;
         Ok(dir)
     }
 
@@ -1621,8 +1624,9 @@ pub mod coordinator_ownership {
                     "-addext",
                     "basicConstraints=critical,CA:TRUE",
                 ],
-            )?;
-            let server_root = issue(root, "server")?;
+            )
+            .await?;
+            let server_root = issue(root, "server").await?;
             let profile = Uuid::new_v4();
             let workspace = Uuid::new_v4();
             let scope = Scope { profile, workspace };
@@ -1635,13 +1639,13 @@ pub mod coordinator_ownership {
                 address: address.clone(),
                 name: "localhost".into(),
             };
-            let enroll = |name: &str| -> Result<PathBuf> {
-                let dir = issue(root, name)?;
+            let enroll = async |name: &str| -> Result<PathBuf> {
+                let dir = issue(root, name).await?;
                 fs::write(dir.join("endpoint.json"), serde_json::to_vec(&endpoint)?)?;
                 fs::copy(server_root.join("identity.pem"), dir.join("server.pem"))?;
                 Ok(dir)
             };
-            let editor = enroll(&format!("{profile}-{workspace}-{server}"))?;
+            let editor = enroll(&format!("{profile}-{workspace}-{server}")).await?;
             fs::copy(editor.join("identity.pem"), server_root.join("editor.pem"))?;
             let mut policy = Policy {
                 address,
@@ -1654,7 +1658,7 @@ pub mod coordinator_ownership {
             let worker = Uuid::new_v4();
             let laptop = Uuid::new_v4();
             for id in [worker, laptop] {
-                let dir = enroll(&id.to_string())?;
+                let dir = enroll(&id.to_string()).await?;
                 fs::copy(
                     dir.join("identity.pem"),
                     server_root.join(format!("{id}.pem")),
@@ -1931,7 +1935,7 @@ pub mod coordinator_ownership {
         let mut forged = offer.clone();
         forged.worker = Uuid::new_v4();
         assert!(poll(peer, &forged).await.is_err());
-        let unregistered = issue(fixture._temporary.path(), "unregistered")?;
+        let unregistered = issue(fixture._temporary.path(), "unregistered").await?;
         fs::copy(
             fixture.root.join("identity.pem"),
             unregistered.join("server.pem"),

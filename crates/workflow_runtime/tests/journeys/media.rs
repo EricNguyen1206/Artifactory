@@ -176,8 +176,8 @@ pub(super) fn tool(name: &str) -> Result<PathBuf> {
         .find(|path| path.is_file())
         .context("Install FFmpeg and ffprobe")
 }
-pub(super) fn generate(root: &Path, source: &str, name: &str) -> Result<Vec<u8>> {
-    let result = std::process::Command::new(tool("ffmpeg")?)
+pub(super) async fn generate(root: &Path, source: &str, name: &str) -> Result<Vec<u8>> {
+    let result = tokio::process::Command::new(tool("ffmpeg")?)
         .current_dir(root)
         .args([
             "-loglevel",
@@ -190,7 +190,8 @@ pub(super) fn generate(root: &Path, source: &str, name: &str) -> Result<Vec<u8>>
             "1",
             name,
         ])
-        .status()?;
+        .status()
+        .await?;
     ensure!(result.success());
     Ok(std::fs::read(root.join(name))?)
 }

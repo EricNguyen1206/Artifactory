@@ -21,7 +21,7 @@ async function integration() {
 
 }
 "#;
-pub(super) fn commit(root: &Path, file: &str) -> Result<()> {
+pub(super) async fn commit(root: &Path, file: &str) -> Result<()> {
     for args in [
         &["init", "-q"][..],
         &["add", file],
@@ -37,11 +37,12 @@ pub(super) fn commit(root: &Path, file: &str) -> Result<()> {
         ],
     ] {
         ensure!(
-            std::process::Command::new("/usr/bin/git")
+            tokio::process::Command::new("/usr/bin/git")
                 .env_clear()
                 .current_dir(root)
                 .args(args)
-                .status()?
+                .status()
+                .await?
                 .success()
         );
     }

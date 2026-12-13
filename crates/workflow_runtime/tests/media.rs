@@ -85,9 +85,9 @@ async fn comfy_recovery() -> Result<()> {
 async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
-    let picture = generate(root, "testsrc=size=320x180:rate=1", "fixture.png")?;
-    generate(root, "sine=frequency=220", "voiceover.wav")?;
-    generate(root, "sine=frequency=550", "music.wav")?;
+    let picture = generate(root, "testsrc=size=320x180:rate=1", "fixture.png").await?;
+    generate(root, "sine=frequency=220", "voiceover.wav").await?;
+    generate(root, "sine=frequency=550", "music.wav").await?;
     let (url, traffic) = server(picture).await?;
     let scope = scope();
     let store = Store::open(&root.join("database")).await?;
@@ -240,7 +240,7 @@ async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
         assert_eq!(video.media_type, "video/mp4");
         let bytes = artifacts.read(&video, 1024 * 1024).await?;
         std::fs::write(root.join("preview.mp4"), &bytes)?;
-        let probe = std::process::Command::new(tool("ffprobe")?)
+        let probe = tokio::process::Command::new(tool("ffprobe")?)
             .current_dir(root)
             .args([
                 "-v",
@@ -251,7 +251,8 @@ async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
                 "json",
                 "preview.mp4",
             ])
-            .output()?;
+            .output()
+            .await?;
         ensure!(probe.status.success());
         let info: Value = serde_json::from_slice(&probe.stdout)?;
         assert_eq!(info["streams"][0]["codec_name"], "h264");
@@ -270,7 +271,7 @@ async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
             info["streams"][1]["duration"]
         );
         assert!(
-            std::process::Command::new(tool("ffmpeg")?)
+            tokio::process::Command::new(tool("ffmpeg")?)
                 .current_dir(root)
                 .args([
                     "-v",
@@ -282,7 +283,8 @@ async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
                     "null",
                     "-"
                 ])
-                .status()?
+                .status()
+                .await?
                 .success()
         );
         if let Some(path) = std::env::var_os("WU_MEDIA_FIXTURE") {
@@ -492,7 +494,7 @@ async fn comfy_recovery_invalid_import_blocks_submit() -> Result<()> {
 #[tokio::test]
 async fn comfy_recovery_client_id_history_after_lost_post() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mp4 = generate(root.path(), "testsrc=size=160x90:rate=24", "clip.mp4")?;
+    let mp4 = generate(root.path(), "testsrc=size=160x90:rate=24", "clip.mp4").await?;
     let (url, traffic) = server(mp4.clone()).await?;
     traffic.lock().expect("traffic").scoped_only = true;
     let scope = scope();

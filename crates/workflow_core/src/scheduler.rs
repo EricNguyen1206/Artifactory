@@ -1277,7 +1277,7 @@ mod schedule_branches {
             1,
         )?;
         let before = serde_json::to_vec(&run)?;
-        let mut revised = plan.clone();
+        let mut revised = plan;
         revised.graph.revision += 1;
         let mut fork = run.fork(Uuid::new_v4(), revised, &[changed])?;
         let commands = fork.advance(RunEvent::Start, 1)?;
