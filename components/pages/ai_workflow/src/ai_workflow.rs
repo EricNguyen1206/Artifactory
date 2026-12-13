@@ -4,6 +4,7 @@ pub mod client;
 pub mod graph;
 #[cfg(unix)]
 pub mod local_services;
+pub mod minimap;
 pub mod panel;
 pub mod runner;
 pub mod templates;

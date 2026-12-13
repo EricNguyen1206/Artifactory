@@ -14,6 +14,8 @@ use ui::{
     Button, ButtonStyle, Color, Icon, IconButton, IconName, IconSize, LabelSize, Typography,
     prelude::*,
 };
+use uuid::Uuid;
+use workflow_core::{Edge, EdgeKind, RunEvent};
 use workspace::item::{Item, ItemEvent};
 
 use crate::RunWorkflow;
@@ -39,7 +41,8 @@ struct PaintedEdge {
     color: Hsla,
 }
 
-pub use crate::panel::builder::{GraphEdit, Viewport};
+pub use crate::minimap::Viewport;
+pub use crate::panel::builder::GraphEdit;
 
 pub struct WorkflowView {
     pub(crate) builder: Option<crate::panel::builder::BuilderCanvas>,
@@ -1864,5 +1867,129 @@ fn format_node_status(state: Option<&NodeRunState>) -> (String, Color) {
         (format!("{short_label} · iter {iteration_count}"), color)
     } else {
         (short_label.to_string(), color)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Waiting,
+    Active,
+    Completed,
+    Failed,
+    Canceled,
+    Skipped,
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Activity {
+    attempts: HashMap<Uuid, String>,
+    states: HashMap<String, Status>,
+    conditions: HashMap<String, bool>,
+    paused: bool,
+}
+
+impl Activity {
+    pub(crate) fn start(&mut self, graph: &workflow_core::GraphV2) {
+        *self = Self::default();
+        self.states.extend(
+            graph
+                .nodes
+                .iter()
+                .map(|node| (node.id.clone(), Status::Waiting)),
+        );
+    }
+
+    pub(crate) fn status(&self, node: &str) -> Option<Status> {
+        self.states.get(node).copied().map(|status| {
+            if self.paused && status == Status::Active {
+                Status::Waiting
+            } else {
+                status
+            }
+        })
+    }
+
+    pub(crate) fn dispatch(&mut self, id: Uuid, node: String) {
+        self.states.insert(node.clone(), Status::Active);
+        self.attempts.insert(id, node);
+    }
+
+    pub(crate) fn finish(&mut self, status: Status) {
+        self.attempts.clear();
+        for state in self.states.values_mut() {
+            if matches!(state, Status::Active | Status::Waiting) {
+                *state = status;
+            }
+        }
+    }
+
+    pub(crate) fn apply(&mut self, events: &[RunEvent]) {
+        for event in events {
+            match event {
+                RunEvent::Pause => self.paused = true,
+                RunEvent::Resume => self.paused = false,
+                RunEvent::Cancel => self.finish(Status::Canceled),
+                RunEvent::Succeeded {
+                    attempt, condition, ..
+                } => {
+                    if let Some(node) = self.attempts.remove(attempt) {
+                        if let Some(condition) = condition {
+                            self.conditions.insert(node.clone(), *condition);
+                        }
+                        self.states.insert(node, Status::Completed);
+                    }
+                }
+                RunEvent::Failed(id) | RunEvent::Retry(id) | RunEvent::Reject(id) => {
+                    if let Some(node) = self.attempts.remove(id) {
+                        self.states.insert(
+                            node,
+                            if matches!(event, RunEvent::Retry(_)) {
+                                Status::Waiting
+                            } else {
+                                Status::Failed
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn active(&self, edge: &Edge) -> bool {
+        let (source, target) = match &edge.kind {
+            EdgeKind::Bidi { initiator, .. } if initiator == &edge.to.node => {
+                (&edge.to.node, &edge.from.node)
+            }
+            _ => (&edge.from.node, &edge.to.node),
+        };
+        self.status(target) == Some(Status::Active)
+            && self.status(source) == Some(Status::Completed)
+            && match edge.branch {
+                workflow_core::EdgeBranch::Always => true,
+                workflow_core::EdgeBranch::OnTrue => self.conditions.get(source) == Some(&true),
+                workflow_core::EdgeBranch::OnFalse => self.conditions.get(source) == Some(&false),
+            }
+    }
+
+    pub(crate) fn packets(&self, edge: &Edge, reduced: bool) -> u8 {
+        if reduced || !self.active(edge) {
+            0
+        } else if matches!(edge.kind, EdgeKind::Bidi { .. }) {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+impl WorkflowView {
+    pub fn apply_events(&mut self, events: &[RunEvent], cx: &mut Context<Self>) {
+        if !events.is_empty()
+            && let Some(canvas) = self.builder.as_mut()
+        {
+            canvas.activity.apply(events);
+            cx.notify();
+        }
     }
 }

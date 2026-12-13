@@ -1,8 +1,13 @@
 use super::*;
-use gpui::{Point, point};
+use crate::{
+    canvas_view::{Activity, Status},
+    minimap::{MapDrag, Minimap},
+};
+use gpui::{Bounds, Point, point, size};
 
+use crate::minimap::Viewport;
 use std::collections::HashSet;
-use workflow_core::{Binding, Catalog, PortDirection, PortType};
+use workflow_core::{Binding, Catalog, PortDirection, PortType, RunEvent};
 
 pub enum GraphEdit {
     Move(String, Point<Pixels>),
@@ -10,28 +15,6 @@ pub enum GraphEdit {
     DeleteNode(String),
     DeleteWire(String),
     Undo,
-}
-
-#[derive(Clone, Copy)]
-pub struct Viewport {
-    pub offset: Point<Pixels>,
-    pub zoom: f32,
-}
-impl Default for Viewport {
-    fn default() -> Self {
-        Self {
-            offset: point(px(70.), px(120.)),
-            zoom: 1.,
-        }
-    }
-}
-impl Viewport {
-    pub fn screen_to_world(&self, point: Point<Pixels>) -> Point<Pixels> {
-        (point - self.offset) / self.zoom
-    }
-    fn screen(&self, world: Point<Pixels>) -> Point<Pixels> {
-        world * self.zoom + self.offset
-    }
 }
 
 fn file_node(path: &str) -> Result<Node> {
@@ -224,8 +207,32 @@ pub(super) struct RunControls {
     task: Option<gpui::Task<()>>,
     active: Option<(ApprovedRun, CancellationToken)>,
     diffs: Vec<Uuid>,
+    monitor: Option<Monitor>,
     message: String,
 }
+#[cfg(unix)]
+struct Monitor {
+    key: Uuid,
+    document: GraphV2,
+    sequence: usize,
+    // Keep a checkpoint before the latest batch so a reopened tab can catch up without replaying the run.
+    previous: Activity,
+    latest: client::RunDelta,
+    finished: Option<Status>,
+}
+
+#[cfg(unix)]
+impl Monitor {
+    fn advance(&mut self, delta: client::RunDelta) {
+        self.previous.apply(&self.latest.events);
+        if let Some((id, node)) = self.latest.dispatch.take() {
+            self.previous.dispatch(id, node);
+        }
+        self.sequence += 1;
+        self.latest = delta;
+    }
+}
+
 #[cfg(unix)]
 impl Drop for RunControls {
     fn drop(&mut self) {
@@ -316,6 +323,17 @@ impl WorkflowPanel {
                     );
                     panel.builder.run.message = "Running locally…".into();
                     panel.builder.run.diffs.clear();
+                    let document = panel.builder.graph()?.clone();
+                    let mut previous = Activity::default();
+                    previous.start(&document);
+                    panel.builder.run.monitor = Some(Monitor {
+                        key,
+                        document,
+                        previous,
+                        sequence: 0,
+                        latest: Default::default(),
+                        finished: None,
+                    });
                     cx.notify();
                     Ok::<_, anyhow::Error>(())
                 })??;
@@ -332,10 +350,33 @@ impl WorkflowPanel {
                 }
                 let client = gpui_tokio::Tokio::spawn_result(cx, connect(profile)).await?;
                 uncertain = true;
-                let report = gpui_tokio::Tokio::spawn_result(cx, async move {
-                    approved.execute(client, token).await
-                })
-                .await?;
+                let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+                let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+                    approved
+                        .execute(client, token, move |delta| {
+                            if sender.send(delta).is_err() {
+                                log::debug!("Workflow monitor closed");
+                            }
+                        })
+                        .await
+                });
+                while let Some(delta) = receiver.recv().await {
+                    if let Err(error) = this.update(cx, |panel, cx| {
+                        if let Some(monitor) = panel
+                            .builder
+                            .run
+                            .monitor
+                            .as_mut()
+                            .filter(|monitor| monitor.key == key)
+                        {
+                            monitor.advance(delta);
+                            cx.notify();
+                        }
+                    }) {
+                        log::debug!("Workflow monitor closed: {error}");
+                    }
+                }
+                let report = task.await?;
                 uncertain = false;
                 Ok(Some(report))
             }
@@ -372,6 +413,21 @@ impl WorkflowPanel {
                     controls.active = None;
                 }
                 controls.task = None;
+                if let Some(monitor) = controls
+                    .monitor
+                    .as_mut()
+                    .filter(|monitor| monitor.key == key)
+                {
+                    monitor.finished = Some(match &result {
+                        Ok(Some(report))
+                            if report.status == workflow_core::RunStatus::Succeeded =>
+                        {
+                            Status::Skipped
+                        }
+                        Err(_) => Status::Waiting,
+                        _ => Status::Canceled,
+                    });
+                }
                 controls.message = match result {
                     Ok(Some(report)) => {
                         controls.diffs = report.diffs;
@@ -415,7 +471,7 @@ impl WorkflowPanel {
             let key = approved.launch.key;
             let task = gpui_tokio::Tokio::spawn_result(cx, async move {
                 let client = client::connect_local(approved.scope.profile).await?;
-                approved.execute(client, cancel).await
+                approved.execute(client, cancel, |_| {}).await
             });
             controls.task = Some(cx.spawn(async move |this, cx| {
                 let result = task.await;
@@ -440,6 +496,9 @@ impl WorkflowPanel {
                         Ok(report) => {
                             controls.active = None;
                             controls.diffs = report.diffs;
+                            if let Some(monitor) = controls.monitor.as_mut() {
+                                monitor.finished = Some(Status::Canceled);
+                            }
                             format!("{:?} · {}", report.status, report.run)
                         }
                         Err(error) => format!("Stop failed. Retry Stop · {error}"),
@@ -505,6 +564,13 @@ pub(crate) struct BuilderCanvas {
     _subscription: gpui::Subscription,
     document: Uuid,
     viewport: Viewport,
+    pub(crate) activity: Activity,
+    activity_version: Option<(Uuid, usize, Option<Status>)>,
+    board_bounds: Bounds<Pixels>,
+    map_large: bool,
+    map_closed: bool,
+    map_focus: bool,
+    clock: std::time::Instant,
     drag: Option<Drag>,
     source: Option<Endpoint>,
     wire: Option<String>,
@@ -514,6 +580,7 @@ pub(crate) struct BuilderCanvas {
     error: Option<String>,
 }
 enum Drag {
+    Map(MapDrag),
     Add(usize),
     Node(String, Point<Pixels>, Point<Pixels>),
     Pan(Point<Pixels>, Point<Pixels>),
@@ -550,6 +617,7 @@ impl WorkflowPanel {
 }
 impl BuilderCanvas {
     fn reset(&mut self) {
+        self.map_focus = false;
         self.source = None;
         self.wire = None;
         self.settings = None;
@@ -579,6 +647,7 @@ impl BuilderCanvas {
             panel.builder.proposal = None;
             Ok(())
         })?;
+        self.map_focus = false;
         self.port = 0;
         self.settings = None;
         self.wire = None;
@@ -767,10 +836,48 @@ enum ActionKind {
     Palette,
     Add(usize),
     Zoom(f32),
+    Fit,
+    ToggleMap,
+    ResizeMap,
     Cancel,
 }
 
 impl WorkflowView {
+    #[cfg(unix)]
+    fn sync_activity(&mut self, panel: &Entity<WorkflowPanel>, cx: &mut Context<Self>) {
+        let state = &panel.read(cx).builder;
+        let Some(canvas) = self.builder.as_mut() else {
+            return;
+        };
+        let monitor = state.run.monitor.as_ref().filter(|monitor| {
+            state.enabled
+                && !state.refresh_failed
+                && Some(&monitor.document) == state.document.as_ref()
+        });
+        let version = monitor.map(|monitor| (monitor.key, monitor.sequence, monitor.finished));
+        if canvas.activity_version == version {
+            return;
+        }
+        canvas.activity_version = version;
+        let Some(monitor) = monitor else {
+            canvas.activity = Activity::default();
+            return;
+        };
+        canvas.activity = monitor.previous.clone();
+        let dispatch = monitor.latest.dispatch.clone();
+        let finished = monitor.finished;
+        let events = monitor.latest.events.clone();
+        self.apply_events(&events, cx);
+        if let Some(canvas) = self.builder.as_mut() {
+            if let Some((id, node)) = dispatch {
+                canvas.activity.dispatch(id, node);
+            }
+            if let Some(status) = finished {
+                canvas.activity.finish(status);
+            }
+        }
+    }
+
     fn new_builder(
         panel: &Entity<WorkflowPanel>,
         window: &mut Window,
@@ -819,10 +926,19 @@ impl WorkflowView {
                             canvas.settings = None;
                         }
                     }
+                    #[cfg(unix)]
+                    view.sync_activity(&panel, cx);
                     cx.notify();
                 }),
                 document,
                 viewport: Viewport::default(),
+                activity: Activity::default(),
+                activity_version: None,
+                board_bounds: Bounds::default(),
+                map_large: false,
+                map_closed: false,
+                map_focus: false,
+                clock: std::time::Instant::now(),
                 drag: None,
                 source: None,
                 wire: None,
@@ -831,6 +947,8 @@ impl WorkflowView {
                 palette: None,
                 error: None,
             });
+        #[cfg(unix)]
+        view.sync_activity(panel, cx);
         view
     }
 
@@ -1029,7 +1147,25 @@ impl BuilderCanvas {
         use ActionKind::*;
         match action {
             Cancel => self.reset(),
-            Zoom(delta) => self.viewport.zoom = (self.viewport.zoom + delta).clamp(0.5, 1.75),
+            Zoom(delta) => self
+                .viewport
+                .zoom_at(self.board_bounds.size.center(), 1. + delta),
+            Fit => {
+                let panel = self.panel.upgrade().context("Panel closed")?;
+                self.viewport = Viewport::fit(
+                    self.board_bounds.size,
+                    graph_bounds(panel.read(cx).builder.graph()?),
+                );
+            }
+            ToggleMap => {
+                self.map_closed = !self.map_closed;
+                self.map_focus = !self.map_closed;
+            }
+            ResizeMap => {
+                self.map_closed = false;
+                self.map_large = !self.map_large;
+                self.map_focus = true;
+            }
             Palette => {
                 self.reset();
                 self.palette = Some(0);
@@ -1106,12 +1242,14 @@ impl BuilderCanvas {
             return matches!(key, "s" | "z" | "enter");
         }
         if modifiers == gpui::Modifiers::shift() {
-            return matches!(key, "up" | "down" | "left" | "right" | "tab" | "+");
+            return matches!(key, "up" | "down" | "left" | "right" | "tab" | "+" | "m");
         }
         plain
             && matches!(
                 key,
                 "a" | "w"
+                    | "home"
+                    | "m"
                     | "delete"
                     | "backspace"
                     | "="
@@ -1175,6 +1313,9 @@ impl BuilderCanvas {
         }
         let action = match key {
             "a" => Palette,
+            "home" => Fit,
+            "m" if modifiers.shift => ResizeMap,
+            "m" => ToggleMap,
             "w" => Settings,
             "delete" | "backspace" => Delete,
             "=" | "+" => Zoom(0.1),
@@ -1211,6 +1352,12 @@ impl BuilderCanvas {
                     "up" => (0., -16.),
                     _ => (0., 16.),
                 };
+                if self.map_focus {
+                    let board = self.board_bounds.size;
+                    self.viewport.offset -=
+                        point(board.width * (dx / 80.), board.height * (dy / 80.));
+                    return Ok(());
+                }
                 if modifiers.shift {
                     self.viewport.offset += point(px(dx * 3.), px(dy * 3.));
                     return Ok(());
@@ -1320,11 +1467,48 @@ fn wire_label(edge: &Edge) -> &'static str {
     }
 }
 
+fn node_bounds(node: &Node) -> Bounds<Pixels> {
+    Bounds::new(position(node), size(px(WIDTH), px(height(node))))
+}
+
+fn graph_bounds(graph: &GraphV2) -> Option<Bounds<Pixels>> {
+    graph
+        .nodes
+        .iter()
+        .map(node_bounds)
+        .reduce(|a, b| a.union(&b))
+}
+
+impl Status {
+    fn color(self, cx: &App) -> Hsla {
+        let status = cx.theme().status();
+        match self {
+            Self::Waiting => status.warning,
+            Self::Active => status.info,
+            Self::Completed => status.success,
+            Self::Failed => status.error,
+            Self::Skipped | Self::Canceled => cx.theme().colors().text_muted,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "Waiting",
+            Self::Active => "▶ Active",
+            Self::Completed => "✓ Completed",
+            Self::Failed => "! Failed",
+            Self::Skipped => "Skipped",
+            Self::Canceled => "Canceled",
+        }
+    }
+}
+
 fn paint_wire(
     start: Point<Pixels>,
     end: Point<Pixels>,
     color: Hsla,
     bidi: bool,
+    packets: u8,
+    phase: f32,
     window: &mut Window,
 ) {
     let span = ((end.x - start.x).abs() * 0.5).max(px(48.));
@@ -1335,6 +1519,23 @@ fn paint_wire(
     stroke.cubic_bezier_to(end, first, last);
     if let Ok(path) = stroke.build() {
         window.paint_path(path, color)
+    }
+    for index in 0..packets {
+        let t = if index == 0 { phase } else { 1. - phase };
+        let u = 1. - t;
+        let center = start * (u * u * u)
+            + first * (3. * u * u * t)
+            + last * (3. * u * t * t)
+            + end * (t * t * t);
+        let packet = Bounds::centered_at(center, size(px(7.), px(7.)));
+        window.paint_quad(gpui::quad(
+            packet,
+            px(4.),
+            gpui::white(),
+            px(1.),
+            color,
+            Default::default(),
+        ));
     }
     crate::canvas_view::paint_arrowhead(window, last, end, color);
     if bidi {
@@ -1354,7 +1555,10 @@ impl BuilderCanvas {
         let origin = self.viewport.screen(position(node));
         let colors = cx.theme().colors();
         let trigger = node.configuration["shape"] == "trigger";
-        let color = if selected {
+        let status = self.activity.status(&node.id);
+        let color = if let Some(status) = status {
+            status.color(cx)
+        } else if selected {
             colors.border_focused
         } else if trigger {
             cx.theme().status().success
@@ -1419,6 +1623,20 @@ impl BuilderCanvas {
                 .border_color(color)
                 .rounded(px(if trigger { height(node) } else { 18. } * zoom));
         }
+        if zoom < 0.65 {
+            return element
+                .child(
+                    div()
+                        .text_size(px((14. * zoom).max(8.)))
+                        .max_w(px(WIDTH * zoom))
+                        .truncate()
+                        .child(status.map_or_else(
+                            || node.label.clone(),
+                            |status| status.label().to_string(),
+                        )),
+                )
+                .into_any_element();
+        }
         let badge = node.configuration["icon"].as_str().unwrap_or(if trigger {
             "▶"
         } else if diamond(node) {
@@ -1443,7 +1661,9 @@ impl BuilderCanvas {
                     .child(node.label.clone()),
             )
             .child(
-                Typography::new(if !resolved {
+                Typography::new(if let Some(status) = status {
+                    status.label()
+                } else if !resolved {
                     "Unresolved"
                 } else if node.worker.is_some() {
                     "Assigned"
@@ -1538,6 +1758,152 @@ impl BuilderCanvas {
         element.into_any_element()
     }
 
+    fn minimap(
+        &self,
+        graph: &GraphV2,
+        wires: Vec<(Point<Pixels>, Point<Pixels>, Hsla)>,
+        cx: &Context<WorkflowView>,
+    ) -> AnyElement {
+        let colors = cx.theme().colors();
+        let mut header = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .p_1()
+            .child(
+                Typography::new(format!("Mini Map  {:.0}%", self.viewport.zoom * 100.))
+                    .size(LabelSize::Small),
+            );
+        if !self.map_closed {
+            header = header.child(control(
+                "size-map",
+                if self.map_large { "↙" } else { "↗" },
+                ActionKind::ResizeMap,
+                cx,
+            ));
+        }
+        header = header.child(control(
+            "fold-map",
+            if self.map_closed { "+" } else { "−" },
+            ActionKind::ToggleMap,
+            cx,
+        ));
+        let mut frame = v_flex()
+            .absolute()
+            .right(px(16.))
+            .bottom(px(16.))
+            .rounded_lg()
+            .border_1()
+            .bg(colors.elevated_surface_background)
+            .border_color(if self.map_focus {
+                colors.border_focused
+            } else {
+                colors.border
+            })
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left)
+                    && let Some(canvas) = view.builder.as_mut()
+                    && let Some(Drag::Map(drag)) = &canvas.drag
+                {
+                    drag.pan(event.position, false, &mut canvas.viewport);
+                    cx.notify();
+                }
+            }))
+            .child(header);
+        if !self.map_closed {
+            let board = self.board_bounds.size;
+            let width = if self.map_large {
+                (board.width * 0.48).min(px(440.))
+            } else {
+                (board.width * 0.19).min(px(290.))
+            }
+            .max(px(200.))
+            .min((board.width - px(32.)).max(px(1.)));
+            let area = size(width, (width / 1.75).min(board.height * 0.38));
+            let viewport = self.viewport;
+            let map = if let Some(Drag::Map(drag)) = &self.drag {
+                drag.map
+            } else {
+                Minimap::new(board, area, graph_bounds(graph), viewport)
+            };
+            let markers = graph
+                .nodes
+                .iter()
+                .map(|node| {
+                    let status = self.activity.status(&node.id);
+                    let color = status.map(|status| status.color(cx)).unwrap_or_else(|| {
+                        if diamond(node) {
+                            cx.theme().status().warning
+                        } else {
+                            colors.text_accent
+                        }
+                    });
+                    (node_bounds(node), color, status == Some(Status::Active))
+                })
+                .collect();
+            let origin = std::rc::Rc::new(std::cell::Cell::new(Point::default()));
+            let layout_origin = origin.clone();
+            let wheel_origin = origin.clone();
+            let accent = colors.text_accent;
+            frame = frame.child(
+                div()
+                    .id("map")
+                    .debug_selector(|| "mini-map".into())
+                    .w(area.width)
+                    .h(area.height)
+                    .relative()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .bg(colors.editor_background)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| layout_origin.set(bounds.origin),
+                            move |bounds, _, window, _| {
+                                map.paint(bounds, viewport, markers, wires, accent, window);
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            view.interact(window, cx, |canvas, _, _| {
+                                canvas.map_focus = true;
+                                canvas.drag = Some(Drag::Map(MapDrag::begin(
+                                    map,
+                                    event.position,
+                                    event.position - origin.get(),
+                                    &mut canvas.viewport,
+                                )));
+                                Ok(())
+                            });
+                        }),
+                    )
+                    .on_scroll_wheel(cx.listener(
+                        move |view, event: &gpui::ScrollWheelEvent, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(canvas) = view.builder.as_mut() {
+                                let world = map
+                                    .transform
+                                    .screen_to_world(event.position - wheel_origin.get());
+                                let factor =
+                                    (f32::from(event.delta.pixel_delta(px(20.)).y) * 0.002).exp();
+                                canvas.viewport.zoom_at(board.center(), factor);
+                                canvas.viewport.center_at(world, board);
+                                cx.notify();
+                            }
+                        },
+                    )),
+            );
+        }
+        frame.into_any_element()
+    }
+
     fn board(
         &self,
         state: &BuilderState,
@@ -1564,11 +1930,17 @@ impl BuilderCanvas {
                         node: node.id.clone(),
                         port: port.name.clone(),
                     },
-                    self.viewport.screen(position(node) + handle(node, port)),
+                    position(node) + handle(node, port),
                 );
             }
         }
+        let board = self.board_bounds.size;
+        let visible = self
+            .viewport
+            .visible(board)
+            .dilate(px(14.) / self.viewport.zoom);
         let mut wires = Vec::new();
+        let mut overview = Vec::new();
         let mut labels = Vec::new();
         let mut wire_bar = None;
         let colors = cx.theme().colors();
@@ -1577,19 +1949,39 @@ impl BuilderCanvas {
                 continue;
             };
             let chosen = self.wire.as_ref() == Some(&edge.id);
-            let color = if chosen {
+            let active = self.activity.active(edge);
+            let color = if active {
+                Status::Active.color(cx)
+            } else if chosen {
                 colors.text_accent
             } else if edge.kind == EdgeKind::Data {
                 cx.theme().status().warning
             } else {
                 colors.text_muted
             };
+            if !self.map_closed {
+                overview.push((start, end, color));
+            }
+            let start = self.viewport.screen(start);
+            let end = self.viewport.screen(end);
+            let span = ((end.x - start.x).abs() * 0.5).max(px(48.));
+            if start.y.min(end.y) > board.height + px(14.)
+                || start.y.max(end.y) < px(-14.)
+                || start.x.min(end.x) - span > board.width
+                || start.x.max(end.x) + span < px(0.)
+            {
+                continue;
+            }
             wires.push((
                 start,
                 end,
                 color,
                 matches!(edge.kind, EdgeKind::Bidi { .. }),
+                self.activity.packets(edge, cx.reduce_motion()),
             ));
+            if self.viewport.zoom < 0.65 && !chosen {
+                continue;
+            }
             let middle = (start + end) * 0.5;
             if chosen {
                 use ActionKind::*;
@@ -1660,8 +2052,12 @@ impl BuilderCanvas {
                 .as_ref()
                 .and_then(|endpoint| points.get(endpoint))
         {
-            wires.push((start, start + *delta, colors.text_accent, false));
+            let start = self.viewport.screen(start);
+            wires.push((start, start + *delta, colors.text_accent, false, 0));
         }
+        let phase = (self.clock.elapsed().as_secs_f64() / 1.2).fract() as f32;
+        let previous = self.board_bounds;
+        let view = cx.weak_entity();
         div()
             .id("builder-board")
             .relative()
@@ -1671,14 +2067,32 @@ impl BuilderCanvas {
             .min_w_0()
             .child(
                 canvas(
-                    |_, _, _| (),
+                    move |bounds, window, cx| {
+                        if previous != bounds {
+                            window.defer(cx, move |_, cx| {
+                                if let Some(view) = view.upgrade() {
+                                    view.update(cx, |view, cx| {
+                                        if let Some(canvas) = view.builder.as_mut() {
+                                            canvas.board_bounds = bounds;
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    },
                     move |bounds, _, window, _| {
-                        for (start, end, color, bidi) in wires {
+                        if wires.iter().any(|wire| wire.4 > 0) {
+                            window.request_animation_frame();
+                        }
+                        for (start, end, color, bidi, packets) in wires {
                             paint_wire(
                                 bounds.origin + start,
                                 bounds.origin + end,
                                 color,
                                 bidi,
+                                packets,
+                                phase,
                                 window,
                             );
                         }
@@ -1689,15 +2103,32 @@ impl BuilderCanvas {
                 .size_full(),
             )
             .children(labels)
-            .children(graph.nodes.iter().map(|node| {
-                self.node(
-                    node,
-                    state.selected.as_ref() == Some(&node.id),
-                    state.resolved(node),
-                    cx,
-                )
-            }))
+            .children(
+                graph
+                    .nodes
+                    .iter()
+                    .filter(|node| visible.intersects(&node_bounds(node)))
+                    .map(|node| {
+                        self.node(
+                            node,
+                            state.selected.as_ref() == Some(&node.id),
+                            state.resolved(node),
+                            cx,
+                        )
+                    }),
+            )
             .children(wire_bar)
+            .child(self.minimap(graph, overview, cx))
+            .on_scroll_wheel(cx.listener(|view, event: &gpui::ScrollWheelEvent, _, cx| {
+                if let Some(canvas) = view.builder.as_mut() {
+                    let factor = (f32::from(event.delta.pixel_delta(px(20.)).y) * 0.002).exp();
+                    canvas
+                        .viewport
+                        .zoom_at(event.position - canvas.board_bounds.origin, factor);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .when(graph.nodes.is_empty(), |board| {
                 board.child(div().p_6().child("Press A to open the Node Palette"))
             })
@@ -1725,6 +2156,7 @@ impl BuilderCanvas {
                         Drag::Node(_, origin, delta) | Drag::Wire(origin, delta) => {
                             *delta = event.position - *origin
                         }
+                        Drag::Map(drag) => drag.pan(event.position, false, &mut canvas.viewport),
                         Drag::Add(_) => {}
                         Drag::Pan(origin, offset) => {
                             canvas.viewport.offset = *offset + event.position - *origin
@@ -1738,6 +2170,9 @@ impl BuilderCanvas {
                 cx.listener(move |view, event: &gpui::MouseUpEvent, window, cx| {
                     view.interact(window, cx, |canvas, _, cx| {
                         let drag = canvas.drag.take();
+                        if let Some(Drag::Map(drag)) = drag {
+                            drag.pan(event.position, true, &mut canvas.viewport);
+                        }
                         if let Some(Drag::Add(index)) = drag {
                             return canvas.add(index, Some(event.position - origin.get()), cx);
                         }
@@ -1757,10 +2192,13 @@ impl BuilderCanvas {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
+                cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
                     if let Some(canvas) = view.builder.as_mut()
-                        && canvas.drag.take().is_some()
+                        && let Some(drag) = canvas.drag.take()
                     {
+                        if let Drag::Map(drag) = drag {
+                            drag.pan(event.position, true, &mut canvas.viewport);
+                        }
                         cx.notify();
                     }
                 }),
@@ -1906,6 +2344,7 @@ impl WorkflowView {
                 ("delete", "Delete", Delete),
                 ("minus", "−", Zoom(-0.1)),
                 ("plus", "+", Zoom(0.1)),
+                ("fit", "Fit", Fit),
                 ("run", "Run", Run),
             ] {
                 toolbar = toolbar.child(control(id, title, action, cx));
@@ -2082,6 +2521,61 @@ mod builder_canvas {
     }
 
     #[test]
+    fn viewport_roundtrip() -> Result<()> {
+        let board = size(px(800.), px(600.));
+        let mut viewport = Viewport::default();
+        let anchor = point(px(310.), px(225.));
+        let fixed = viewport.screen_to_world(anchor);
+        viewport.zoom_at(anchor, 1.65);
+        assert!((viewport.screen(fixed) - anchor).magnitude() < 1.);
+        let world = point(px(-370.), px(1425.));
+        let graph = Bounds::new(world, size(px(6500.), px(2600.)));
+        for width in [190., 440.] {
+            let map = Minimap::new(
+                board,
+                size(px(width), px(width / 1.75)),
+                Some(graph),
+                viewport,
+            );
+            let error = map.transform.screen_to_world(map.transform.screen(world)) - world;
+            assert!(error.magnitude() < 1.);
+            viewport.center_at(world, board);
+            assert!(
+                (map.visible_rect(&viewport).center() - map.transform.screen(world)).magnitude()
+                    < 1.
+            );
+        }
+        let empty = Minimap::new(board, board, None, viewport);
+        assert!(empty.visible_rect(&viewport).size.width > px(0.));
+        let root = tempfile::tempdir()?;
+        let state = fixture(root.path())?;
+        let mut edge = state.graph()?.edges.first().context("wire")?.clone();
+        let mut activity = Activity::default();
+        assert_eq!(activity.packets(&edge, false), 0);
+        let source = Uuid::new_v4();
+        activity.dispatch(source, edge.from.node.clone());
+        activity.apply(&[RunEvent::Succeeded {
+            attempt: source,
+            condition: None,
+            outputs: vec![],
+        }]);
+        let target = Uuid::new_v4();
+        activity.dispatch(target, edge.to.node.clone());
+        assert_eq!(activity.packets(&edge, false), 1);
+        edge.kind = EdgeKind::Bidi {
+            initiator: edge.from.node.clone(),
+            max_turns: 4,
+            timeout_ms: 1000,
+        };
+        assert_eq!(activity.packets(&edge, false), 2);
+        assert_eq!(activity.packets(&edge, true), 0);
+        assert_eq!(activity.status(&edge.to.node), Some(Status::Active));
+        activity.apply(&[RunEvent::Failed(target), RunEvent::Cancel]);
+        assert_eq!(activity.status(&edge.to.node), Some(Status::Failed));
+        assert_eq!(activity.packets(&edge, false), 0);
+        Ok(())
+    }
+    #[test]
     fn failed_rewire_keeps_original() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut state = fixture(root.path())?;
@@ -2223,8 +2717,14 @@ mod builder_canvas {
         assert!(state.launch().is_err());
         Ok(())
     }
-    #[gpui::test]
-    fn native_builder_shortcuts(cx: &mut gpui::TestAppContext) {
+    fn native_fixture(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<WorkflowPanel>,
+        Entity<WorkflowView>,
+        &mut gpui::VisualTestContext,
+    ) {
         cx.update(|cx| {
             let settings = settings::SettingsStore::test(cx);
             cx.set_global(settings);
@@ -2251,6 +2751,218 @@ mod builder_canvas {
         let (view, cx) =
             cx.add_window_view(|window, cx| WorkflowView::new_builder(&panel, window, cx));
         view.update_in(cx, |view, window, cx| view.focus_handle.focus(window, cx));
+        (root, panel, view, cx)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn viewport_roundtrip_native(cx: &mut gpui::TestAppContext) {
+        let (_root, panel, view, cx) = native_fixture(cx);
+        cx.run_until_parked();
+        let (source, target) = (Uuid::new_v4(), Uuid::new_v4());
+        panel.update(cx, |panel, cx| {
+            let document = panel.builder.graph().expect("graph").clone();
+            let edge = document.edges.first().expect("wire").clone();
+            let mut monitor = Monitor {
+                key: Uuid::new_v4(),
+                document,
+                previous: Activity::default(),
+                sequence: 0,
+                latest: Default::default(),
+                finished: None,
+            };
+            monitor.previous.start(&monitor.document);
+            monitor.advance(client::RunDelta {
+                events: vec![RunEvent::Start],
+                dispatch: Some((source, edge.from.node)),
+            });
+            monitor.advance(client::RunDelta {
+                events: vec![RunEvent::Succeeded {
+                    attempt: source,
+                    condition: None,
+                    outputs: vec![],
+                }],
+                dispatch: Some((target, edge.to.node)),
+            });
+            panel.builder.run.monitor = Some(monitor);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let assert_markers = |cx: &mut gpui::VisualTestContext, motion: bool| {
+            let map = cx.debug_bounds("mini-map").expect("minimap");
+            let node = cx.debug_bounds("node-bun").expect("target");
+            cx.update(|window, cx| {
+                let active = Status::Active.color(cx);
+                let quads: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.border_color == active)
+                    .map(|quad| quad.bounds.map(|value| px(value.0 / window.scale_factor())))
+                    .collect();
+                assert!(
+                    quads.iter().any(|bounds| bounds.contains(&node.center())),
+                    "{quads:?}"
+                );
+                assert!(
+                    quads.iter().any(|bounds| map.contains(&bounds.center())),
+                    "{quads:?}"
+                );
+                assert_eq!(
+                    quads
+                        .iter()
+                        .filter(|bounds| bounds.size == size(px(7.), px(7.)))
+                        .count(),
+                    usize::from(motion)
+                );
+            });
+        };
+        assert_markers(cx, true);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_keystrokes("shift-right");
+        assert_markers(cx, false);
+        view.update(cx, |view, cx| view.apply_events(&[RunEvent::Cancel], cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(
+                !window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.border_color == Status::Active.color(cx))
+            )
+        });
+        let map = cx.debug_bounds("mini-map").expect("minimap");
+        cx.simulate_keystrokes("shift-m");
+        assert!(cx.debug_bounds("mini-map").expect("large").size.width > map.size.width);
+        cx.simulate_keystrokes("shift-m");
+        assert_eq!(cx.debug_bounds("mini-map").expect("small").size, map.size);
+        let click = map.center() + point(px(20.), px(0.));
+        let offset = |cx: &gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                view.builder.as_ref().expect("canvas").viewport.offset
+            })
+        };
+        let first = offset(cx);
+        cx.simulate_mouse_down(click, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(click, MouseButton::Left, Default::default());
+        assert!(
+            offset(cx).x < first.x,
+            "first={first:?}, now={:?}, map={map:?}",
+            offset(cx)
+        );
+        let after = offset(cx);
+        cx.simulate_keystrokes("right");
+        assert!(offset(cx).x < after.x);
+        assert!(panel.read_with(cx, |panel, _| panel.builder.undo.is_empty()));
+        cx.simulate_keystrokes("home");
+        assert!(cx.debug_bounds("node-agent").is_some());
+        let start = cx.debug_bounds("mini-map").expect("map").center();
+        let end = start + point(px(-40.), px(0.));
+        let before = offset(cx);
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        let shifted = offset(cx);
+        assert!(shifted.x > before.x);
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        assert_eq!(shifted, offset(cx));
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        cx.simulate_keystrokes("right right right right right right right right right right");
+        assert!(cx.debug_bounds("node-agent").is_none());
+        cx.simulate_keystrokes("m");
+        assert!(cx.debug_bounds("mini-map").is_none());
+        cx.simulate_keystrokes("m home");
+        assert!(cx.debug_bounds("node-agent").is_some());
+    }
+    #[gpui::test]
+    fn viewport_roundtrip_v9_samples(cx: &mut gpui::TestAppContext) {
+        let (_root, panel, view, cx) = native_fixture(cx);
+        for (name, groups) in [("fullstack", 1), ("youtube", 1), ("demo", 6)] {
+            panel.update(cx, |panel, cx| {
+                let state = &mut panel.builder;
+                let templates = &state
+                    .package
+                    .as_ref()
+                    .expect("package")
+                    .configuration
+                    .templates;
+                let presets = (0..groups)
+                    .flat_map(|index| {
+                        let id = if name != "demo" {
+                            name
+                        } else if index % 2 == 0 {
+                            "fullstack"
+                        } else {
+                            "youtube"
+                        };
+                        templates
+                            .iter()
+                            .find(|template| template.id == id)
+                            .expect("template")
+                            .nodes
+                            .clone()
+                    })
+                    .collect::<Vec<_>>();
+                state.saved = state.document.clone();
+                state.start(name, &presets).expect("template");
+                let graph = state.document.as_mut().expect("graph");
+                let positions = [
+                    (315., 205.),
+                    (0., 205.),
+                    (315., 0.),
+                    (635., 0.),
+                    (635., 205.),
+                    (635., 410.),
+                    (955., 205.),
+                    (1280., 205.),
+                    (1610., 82.),
+                    (1610., 357.),
+                ];
+                for (index, (node, (x, y))) in graph
+                    .nodes
+                    .iter_mut()
+                    .zip(positions.into_iter().cycle())
+                    .enumerate()
+                {
+                    node.x = x + ((index / 10) % 3) as f32 * 2090.;
+                    node.y = y + (index / 30) as f32 * 800.;
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("home");
+            let map = cx.debug_bounds("mini-map").expect("map");
+            let (board, viewport) = view.read_with(cx, |view, _| {
+                let canvas = view.builder.as_ref().expect("canvas");
+                (canvas.board_bounds.size, canvas.viewport)
+            });
+            panel.read_with(cx, |panel, _| {
+                let graph = panel.builder.graph().expect("sample");
+                let extent = graph_bounds(graph).expect("bounds");
+                let visible = viewport.visible(board);
+                assert!(
+                    visible.contains(&extent.origin) && visible.contains(&extent.bottom_right())
+                );
+            });
+            let count = cx.update(|window, cx| {
+                let colors = [cx.theme().colors().text_accent, cx.theme().status().warning];
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|quad| {
+                        let marker = quad.bounds.map(|value| px(value.0 / window.scale_factor()));
+                        map.contains(&marker.center())
+                            && colors
+                                .iter()
+                                .any(|color| quad.background == gpui::Background::from(*color))
+                    })
+                    .count()
+            });
+            assert_eq!(count, groups * 10, "{name}");
+        }
+    }
+
+    #[gpui::test]
+    fn native_builder_shortcuts(cx: &mut gpui::TestAppContext) {
+        let (_root, panel, view, cx) = native_fixture(cx);
         let keys = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let _watch = cx.update(|_, cx| {
             cx.observe_keystrokes({
@@ -2597,7 +3309,25 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
                     .await
             })
         });
-        let window = cx.add_empty_window();
+        let (view, window) =
+            cx.add_window_view(|window, cx| WorkflowView::new_builder(&panel, window, cx));
+        let active = std::rc::Rc::new(std::cell::RefCell::new(HashSet::new()));
+        let _observation = window.update(|_, cx| {
+            let active = active.clone();
+            let panel = panel.clone();
+            cx.observe(&view, move |view, cx| {
+                let Some(canvas) = &view.read(cx).builder else {
+                    return;
+                };
+                if let Some(graph) = &panel.read(cx).builder.document {
+                    for node in &graph.nodes {
+                        if canvas.activity.status(&node.id) == Some(Status::Active) {
+                            active.borrow_mut().insert(node.id.clone());
+                        }
+                    }
+                }
+            })
+        });
         let (launch, scope, task) = window.update(|window, cx| {
             panel.update(cx, |panel, cx| -> Result<_> {
                 let connection = client.clone();
@@ -2616,6 +3346,14 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         assert!(detail.contains(&provider.endpoint.to_string()));
         window.simulate_prompt_answer("Grant and run");
         task.await;
+        window.run_until_parked();
+        view.read_with(window, |view, _| {
+            let canvas = view.builder.as_ref().expect("canvas");
+            for node in &launch.revision.nodes {
+                assert!(active.borrow().contains(&node.id));
+                assert_eq!(canvas.activity.status(&node.id), Some(Status::Completed));
+            }
+        });
         let launch_key = launch.key;
         let diff = panel.read_with(window, |panel, _| -> Result<_> {
             let controls = &panel.builder.run;
@@ -2707,7 +3445,11 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
         let approved = crate::client::ApprovedRun::new(launch, root.path().to_owned(), None)?;
         let report = approved
-            .execute(client.clone(), agent_harness::CancellationToken::new())
+            .execute(
+                client.clone(),
+                agent_harness::CancellationToken::new(),
+                |_| {},
+            )
             .await?;
         assert_eq!(report.status, workflow_core::RunStatus::Succeeded);
         let events = client.events(report.run, 0).await?;

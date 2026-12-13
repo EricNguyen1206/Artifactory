@@ -69,6 +69,12 @@ pub(crate) struct RunReport {
     pub diffs: Vec<Uuid>,
     pub failure: Option<String>,
 }
+#[derive(Default)]
+pub(crate) struct RunDelta {
+    pub events: Vec<RunEvent>,
+    pub dispatch: Option<(Uuid, String)>,
+}
+
 impl ApprovedRun {
     pub fn new(launch: Launch, root: PathBuf, provider: Option<ProviderRef>) -> Result<Self> {
         let scope = Scope {
@@ -155,9 +161,12 @@ impl ApprovedRun {
         &self,
         client: Coordinator,
         cancel: CancellationToken,
+        mut progress: impl FnMut(RunDelta),
     ) -> Result<RunReport> {
         let run = client.submit(self.launch.clone()).await?;
         let mut failure = None;
+        let mut cursor = 0;
+        let mut diffs = Vec::new();
         while client.status(run).await?.is_none() {
             if cancel.is_cancelled() {
                 client.cancel(run).await?;
@@ -170,6 +179,13 @@ impl ApprovedRun {
                 }
                 bail!("No ready step. Verify the last attempt before retrying")
             };
+            let events = client.events(run, cursor).await?;
+            cursor += events.len() as u64;
+            collect_diffs(&events, &mut diffs);
+            progress(RunDelta {
+                events,
+                dispatch: Some((attempt.id, attempt.node.clone())),
+            });
             let result = async {
                 let grant = self.grant(run, client.local_worker_id(), &attempt.node)?;
                 client
@@ -192,23 +208,31 @@ impl ApprovedRun {
             }
         }
         let status = client.status(run).await?.context("Run has not stopped")?;
-        let mut diffs = Vec::new();
-        for event in client.events(run, 0).await? {
-            if let RunEvent::Succeeded { outputs, .. } = event {
-                diffs.extend(
-                    outputs
-                        .into_iter()
-                        .filter(|output| output.port == "diff")
-                        .map(|output| output.id),
-                );
-            }
-        }
+        let events = client.events(run, cursor).await?;
+        collect_diffs(&events, &mut diffs);
+        progress(RunDelta {
+            events,
+            dispatch: None,
+        });
         Ok(RunReport {
             run,
             status,
             diffs,
             failure,
         })
+    }
+}
+
+fn collect_diffs(events: &[RunEvent], diffs: &mut Vec<Uuid>) {
+    for event in events {
+        if let RunEvent::Succeeded { outputs, .. } = event {
+            diffs.extend(
+                outputs
+                    .iter()
+                    .filter(|output| output.port == "diff")
+                    .map(|output| output.id),
+            );
+        }
     }
 }
 
