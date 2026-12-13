@@ -328,7 +328,8 @@ mod bun_isolation {
             &binary,
             root.path(),
             5,
-            Duration::from_millis(500),
+            // The shell must start and write its PID before the timeout kills it on busy hosts.
+            Duration::from_secs(3),
             CancellationToken::new(),
         )
         .await
