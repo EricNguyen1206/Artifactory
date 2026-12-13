@@ -16994,6 +16994,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "workflow_runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.17",
+ "tokio",
+ "uuid",
+ "workflow_core",
+]
+
+[[package]]
 name = "workspace"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,616 @@
+use anyhow::{Context, Result, ensure};
+use sqlx::{
+    SqliteConnection, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    types::Json,
+};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+use workflow_core::{
+    Attempt, Command, CoordinatorRef, ExecutionPlan, GraphV2, RunEvent, Scheduler,
+};
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum StoreError {
+    #[error("Launch key or event sequence conflict")]
+    Conflict,
+    #[error("Attempt no longer owns the lease")]
+    Stale,
+    #[error("Run is closed")]
+    Closed,
+    #[error("Operation requires the appropriate lease recovery path")]
+    Denied,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    pool: SqlitePool,
+    now: fn() -> i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Write,
+    Idempotent,
+}
+
+const MAX_ATTEMPTS: u32 = 3;
+
+impl Store {
+    pub async fn open(path: &Path) -> Result<Self> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true),
+            )
+            .await?;
+        sqlx::raw_sql(
+            "
+CREATE TABLE IF NOT EXISTS runs (
+ run BLOB PRIMARY KEY, launch_key BLOB UNIQUE NOT NULL, graph TEXT NOT NULL, digest TEXT NOT NULL,
+ capacity INTEGER NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, snapshot TEXT NOT NULL,
+ paused INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS events (
+ run BLOB NOT NULL REFERENCES runs(run), sequence INTEGER NOT NULL, event TEXT NOT NULL,
+ commands TEXT NOT NULL, PRIMARY KEY(run, sequence)
+);
+CREATE TABLE IF NOT EXISTS attempts (
+ id BLOB PRIMARY KEY, run BLOB NOT NULL REFERENCES runs(run), attempt TEXT NOT NULL,
+ state TEXT NOT NULL, expires INTEGER, idempotent INTEGER
+);
+CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
+",
+        )
+        .execute(&pool)
+        .await?;
+        Ok(Self {
+            pool,
+            now: || {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(i64::MAX, |elapsed| {
+                        i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+                    })
+            },
+        })
+    }
+
+    pub async fn submit(
+        &self,
+        key: Uuid,
+        plan: ExecutionPlan,
+        owner: CoordinatorRef,
+        digest: &str,
+        capacity: usize,
+    ) -> Result<Uuid> {
+        ensure!(
+            plan.graph.coordinator == owner && !key.is_nil() && !digest.is_empty() && capacity > 0,
+            StoreError::Conflict
+        );
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some((run, graph, stored_digest)) =
+            sqlx::query_as::<_, (Uuid, Json<GraphV2>, String)>(
+                "SELECT run,graph,digest FROM runs WHERE launch_key=?",
+            )
+            .bind(key)
+            .fetch_optional(&mut *transaction)
+            .await?
+        {
+            ensure!(
+                graph.0 == plan.graph && stored_digest == digest,
+                StoreError::Conflict
+            );
+            transaction.commit().await?;
+            return Ok(run);
+        }
+        let run = Uuid::new_v4();
+        let graph = serde_json::to_string(&plan.graph)?;
+        let scheduler = Scheduler::new(run, plan)?;
+        sqlx::query(
+            "INSERT INTO runs(run,launch_key,graph,digest,capacity,snapshot) VALUES(?,?,?,?,?,?)",
+        )
+        .bind(run)
+        .bind(key)
+        .bind(graph)
+        .bind(digest)
+        .bind(i64::try_from(capacity)?)
+        .bind(Json(scheduler))
+        .execute(&mut *transaction)
+        .await?;
+        Self::advance(&mut transaction, run, 0, RunEvent::Start).await?;
+        transaction.commit().await?;
+        Ok(run)
+    }
+
+    /// Accept only an independently verified outcome for a write that lost its lease.
+    pub async fn reconcile(
+        &self,
+        run: Uuid,
+        sequence: u64,
+        event: RunEvent,
+    ) -> Result<Vec<Command>> {
+        let attempt = match event {
+            RunEvent::Succeeded { attempt, .. } | RunEvent::Failed(attempt) => attempt,
+            _ => return Err(StoreError::Denied.into()),
+        };
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let uncertain = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE run=? AND id=? AND state='uncertain')",
+        )
+        .bind(run)
+        .bind(attempt)
+        .fetch_one(&mut *transaction)
+        .await?;
+        ensure!(uncertain, StoreError::Stale);
+        let commands =
+            Self::advance(&mut transaction, run, i64::try_from(sequence)?, event).await?;
+        transaction.commit().await?;
+        Ok(commands)
+    }
+
+    pub async fn run_for(&self, attempt: Uuid) -> Result<Uuid> {
+        Ok(sqlx::query_scalar("SELECT run FROM attempts WHERE id=?")
+            .bind(attempt)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    pub async fn commands(&self, run: Uuid, sequence: u64) -> Result<Vec<Command>> {
+        let Json(commands) = sqlx::query_scalar::<_, Json<Vec<Command>>>(
+            "SELECT commands FROM events WHERE run=? AND sequence=?",
+        )
+        .bind(run)
+        .bind(i64::try_from(sequence)?)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(commands)
+    }
+
+    pub async fn events(&self, run: Uuid, after: u64) -> Result<Vec<(u64, RunEvent)>> {
+        let rows = sqlx::query_as::<_, (i64, Json<RunEvent>)>(
+            "SELECT sequence,event FROM events WHERE run=? AND sequence>? ORDER BY sequence",
+        )
+        .bind(run)
+        .bind(i64::try_from(after)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(sequence, event)| Ok((u64::try_from(sequence)?, event.0)))
+            .collect()
+    }
+
+    pub async fn pending(&self, run: Uuid) -> Result<Vec<Attempt>> {
+        self.attempts(run, "pending").await
+    }
+
+    pub async fn uncertain(&self, run: Uuid) -> Result<Vec<Attempt>> {
+        self.attempts(run, "uncertain").await
+    }
+
+    async fn attempts(&self, run: Uuid, state: &str) -> Result<Vec<Attempt>> {
+        let rows = sqlx::query_scalar::<_, Json<Attempt>>(
+            "SELECT attempt FROM attempts JOIN runs USING(run)
+             WHERE run=? AND state=? AND (state!='pending' OR (NOT paused AND NOT closed))
+             ORDER BY attempts.rowid",
+        )
+        .bind(run)
+        .bind(state)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|attempt| attempt.0).collect())
+    }
+
+    /// Commit this lease before contacting the worker. An attempt can be claimed only once.
+    pub async fn claim(
+        &self,
+        run: Uuid,
+        attempt: Uuid,
+        effect: Effect,
+        expires_unix_ms: i64,
+    ) -> Result<()> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        ensure!(expires_unix_ms > (self.now)(), StoreError::Stale);
+        let result = sqlx::query(
+            "UPDATE attempts SET state='leased', expires=?, idempotent=?
+             WHERE run=? AND id=? AND state='pending'
+             AND run IN (SELECT run FROM runs WHERE NOT paused AND NOT closed)",
+        )
+        .bind(expires_unix_ms)
+        .bind(effect == Effect::Idempotent)
+        .bind(run)
+        .bind(attempt)
+        .execute(&mut *transaction)
+        .await?;
+        ensure!(result.rows_affected() == 1, StoreError::Stale);
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub async fn apply(
+        &self,
+        run: Uuid,
+        expected_sequence: u64,
+        event: RunEvent,
+    ) -> Result<Vec<Command>> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        match event {
+            RunEvent::Retry(_) => return Err(StoreError::Denied.into()),
+            RunEvent::Succeeded { attempt, .. }
+            | RunEvent::Failed(attempt)
+            | RunEvent::Turn { attempt, .. } => {
+                let valid = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM attempts
+                     WHERE run=? AND id=? AND state='leased' AND expires>?)",
+                )
+                .bind(run)
+                .bind(attempt)
+                .bind((self.now)())
+                .fetch_one(&mut *transaction)
+                .await?;
+                ensure!(valid, StoreError::Stale);
+            }
+            _ => {}
+        }
+        let commands = Self::advance(
+            &mut transaction,
+            run,
+            i64::try_from(expected_sequence)?,
+            event,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(commands)
+    }
+
+    async fn advance(
+        connection: &mut SqliteConnection,
+        run: Uuid,
+        expected: i64,
+        event: RunEvent,
+    ) -> Result<Vec<Command>> {
+        let (sequence, Json(mut scheduler), capacity, paused, closed) =
+            sqlx::query_as::<_, (i64, Json<Scheduler>, i64, bool, bool)>(
+                "SELECT sequence,snapshot,capacity,paused,closed FROM runs WHERE run=?",
+            )
+            .bind(run)
+            .fetch_one(&mut *connection)
+            .await?;
+        ensure!(sequence == expected, StoreError::Conflict);
+        ensure!(!closed, StoreError::Closed);
+        let sequence = sequence.checked_add(1).context("Sequence overflow")?;
+        let commands = scheduler.advance(event.clone(), usize::try_from(capacity)?)?;
+        let paused = match event {
+            RunEvent::Pause => true,
+            RunEvent::Resume => false,
+            _ => paused,
+        };
+        if let RunEvent::Retry(id)
+        | RunEvent::Failed(id)
+        | RunEvent::Succeeded { attempt: id, .. } = event
+        {
+            sqlx::query("UPDATE attempts SET state='finished' WHERE id=? AND run=?")
+                .bind(id)
+                .bind(run)
+                .execute(&mut *connection)
+                .await?;
+        }
+        let mut closed = false;
+        for command in &commands {
+            match command {
+                Command::Dispatch(attempt) => {
+                    sqlx::query(
+                        "INSERT INTO attempts(id,run,attempt,state) VALUES(?,?,?,'pending')",
+                    )
+                    .bind(attempt.id)
+                    .bind(run)
+                    .bind(Json(attempt))
+                    .execute(&mut *connection)
+                    .await?;
+                }
+                Command::Cancel(id) => {
+                    sqlx::query(
+                        "UPDATE attempts SET state=CASE
+                         WHEN state='leased' THEN 'uncertain' ELSE 'canceled' END
+                         WHERE id=? AND run=? AND state IN ('pending','leased')",
+                    )
+                    .bind(id)
+                    .bind(run)
+                    .execute(&mut *connection)
+                    .await?;
+                }
+                Command::Finish(_) => closed = true,
+                _ => {}
+            }
+        }
+        sqlx::query("INSERT INTO events(run,sequence,event,commands) VALUES(?,?,?,?)")
+            .bind(run)
+            .bind(sequence)
+            .bind(Json(event))
+            .bind(Json(&commands))
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query("UPDATE runs SET sequence=?,snapshot=?,paused=?,closed=? WHERE run=?")
+            .bind(sequence)
+            .bind(Json(scheduler))
+            .bind(paused)
+            .bind(closed)
+            .bind(run)
+            .execute(&mut *connection)
+            .await?;
+        Ok(commands)
+    }
+
+    /// Call on coordinator restart, after stopping dispatch. Claimed writes may already have executed.
+    pub async fn recover(&self) -> Result<Vec<Uuid>> {
+        self.sweep(true).await
+    }
+
+    pub async fn expire_leases(&self) -> Result<Vec<Uuid>> {
+        self.sweep(false).await
+    }
+
+    async fn sweep(&self, restart: bool) -> Result<Vec<Uuid>> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let now = (self.now)();
+        sqlx::query(
+            "UPDATE attempts SET state='uncertain'
+             WHERE state='leased' AND NOT idempotent AND (? OR expires<=?)",
+        )
+        .bind(restart)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        let expired = sqlx::query_as::<_, (Uuid, Json<Attempt>, i64)>(
+            "SELECT run,attempt,expires FROM attempts
+             WHERE state='leased' AND idempotent AND expires<=? ORDER BY rowid",
+        )
+        .bind(now)
+        .fetch_all(&mut *transaction)
+        .await?;
+        for (run, Json(attempt), expires) in expired {
+            let event = if attempt.number >= MAX_ATTEMPTS {
+                RunEvent::Failed(attempt.id)
+            } else if now.saturating_sub(expires) >= 1000 * i64::from(attempt.number) {
+                RunEvent::Retry(attempt.id)
+            } else {
+                continue;
+            };
+            if let Some(sequence) =
+                sqlx::query_scalar::<_, i64>("SELECT sequence FROM runs WHERE run=? AND NOT closed")
+                    .bind(run)
+                    .fetch_optional(&mut *transaction)
+                    .await?
+            {
+                Self::advance(&mut transaction, run, sequence, event).await?;
+            }
+        }
+        let ready = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM attempts JOIN runs USING(run)
+             WHERE state='pending' AND NOT paused AND NOT closed ORDER BY attempts.rowid",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(ready)
+    }
+}
+
+#[cfg(test)]
+mod recover_attempts {
+    use super::*;
+    use workflow_core::{Catalog, RunStatus, WorkflowGraph, validate};
+
+    fn plan() -> Result<ExecutionPlan> {
+        let mut graph = WorkflowGraph::template_agents_skill_loop().to_v2(Uuid::new_v4())?;
+        graph.nodes.truncate(2);
+        graph.edges.truncate(1);
+        validate(&graph, &Catalog::default())
+    }
+
+    async fn start(store: &Store) -> Result<Uuid> {
+        store
+            .submit(Uuid::new_v4(), plan()?, CoordinatorRef::Local, "digest", 1)
+            .await
+    }
+    fn success(attempt: Uuid) -> RunEvent {
+        RunEvent::Succeeded {
+            attempt,
+            condition: None,
+            outputs: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_pending_but_never_replay_ambiguous_write() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("db");
+        let store = Store::open(&path).await?;
+        let run = start(&store).await?;
+        drop(store);
+        let store = Store::open(&path).await?;
+        let ready = store.recover().await?;
+        assert_eq!(ready.len(), 1);
+        let attempt = ready.first().copied().context("no ready attempt")?;
+        store.claim(run, attempt, Effect::Write, i64::MAX).await?;
+        assert!(
+            store
+                .claim(run, attempt, Effect::Write, i64::MAX)
+                .await
+                .is_err()
+        );
+        drop(store);
+        let store = Store::open(&path).await?;
+        assert!(store.recover().await?.is_empty());
+        assert!(store.pending(run).await?.is_empty());
+        assert_eq!(
+            store.uncertain(run).await?.first().map(|item| item.id),
+            Some(attempt)
+        );
+        assert!(store.apply(run, 1, RunEvent::Retry(attempt)).await.is_err());
+        assert!(store.apply(run, 1, success(attempt)).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancellation_fences_late_completion_and_replay_is_ordered() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("db");
+        let store = Store::open(&path).await?;
+        let run = start(&store).await?;
+        let attempt = store
+            .pending(run)
+            .await?
+            .first()
+            .context("no ready attempt")?
+            .id;
+        store.apply(run, 1, RunEvent::Pause).await?;
+        assert!(
+            store
+                .claim(run, attempt, Effect::Write, i64::MAX)
+                .await
+                .is_err()
+        );
+        assert!(store.apply(run, 1, RunEvent::Cancel).await.is_err());
+        store.apply(run, 2, RunEvent::Resume).await?;
+        store.claim(run, attempt, Effect::Write, i64::MAX).await?;
+        assert!(
+            store
+                .apply(run, 3, RunEvent::Cancel)
+                .await?
+                .contains(&Command::Finish(RunStatus::Canceled))
+        );
+        drop(store);
+        let store = Store::open(&path).await?;
+        assert!(store.apply(run, 4, success(attempt)).await.is_err());
+        assert_eq!(
+            store.events(run, 2).await?,
+            vec![(3, RunEvent::Resume), (4, RunEvent::Cancel)]
+        );
+        assert!(store.recover().await?.is_empty());
+        assert_eq!(store.uncertain(run).await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn duplicate_submission_pins_graph_and_digest() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("db")).await?;
+        let key = Uuid::new_v4();
+        let plan = plan()?;
+        let submit = |plan, digest| store.submit(key, plan, CoordinatorRef::Local, digest, 1);
+        let run = submit(plan.clone(), "abc").await?;
+        assert_eq!(submit(plan.clone(), "abc").await?, run);
+        assert!(submit(plan.clone(), "different").await.is_err());
+        let mut changed = plan;
+        changed.graph.revision += 1;
+        assert!(submit(changed, "abc").await.is_err());
+        assert_eq!(store.events(run, 0).await?, vec![(1, RunEvent::Start)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_idempotent_attempts_back_off_and_stop() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("db");
+        let mut store = Store::open(&path).await?;
+        store.now = || 0;
+        let run = start(&store).await?;
+        let first = store
+            .pending(run)
+            .await?
+            .first()
+            .context("missing first")?
+            .id;
+        assert!(store.apply(run, 1, success(first)).await.is_err());
+        store.claim(run, first, Effect::Idempotent, 10).await?;
+        drop(store);
+        let mut store = Store::open(&path).await?;
+        store.now = || 10;
+        assert!(store.apply(run, 1, success(first)).await.is_err());
+        assert!(store.recover().await?.is_empty());
+        store.now = || 1010;
+        let second = store
+            .recover()
+            .await?
+            .first()
+            .copied()
+            .context("missing second")?;
+        assert_ne!(first, second);
+        assert!(store.apply(run, 2, success(first)).await.is_err());
+        store.claim(run, second, Effect::Idempotent, 1020).await?;
+        store.now = || 3019;
+        assert!(store.recover().await?.is_empty());
+        store.now = || 3020;
+        let third = store
+            .recover()
+            .await?
+            .first()
+            .copied()
+            .context("missing third")?;
+        store.claim(run, third, Effect::Idempotent, 3030).await?;
+        store.now = || 99999;
+        assert!(store.recover().await?.is_empty());
+        assert_eq!(
+            store.events(run, 3).await?,
+            vec![(4, RunEvent::Failed(third))]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_lease_can_finish_then_expired_write_needs_reconciliation() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(&root.path().join("db")).await?;
+        store.now = || 10;
+        let run = start(&store).await?;
+        let first = store.pending(run).await?.first().context("first")?.id;
+        store.claim(run, first, Effect::Write, 20).await?;
+        store.expire_leases().await?;
+        assert!(store.uncertain(run).await?.is_empty());
+        store.apply(run, 1, success(first)).await?;
+        let second = store.pending(run).await?.first().context("second")?.id;
+        store.claim(run, second, Effect::Write, 20).await?;
+        store.now = || 21;
+        store.expire_leases().await?;
+        assert_eq!(store.uncertain(run).await?.len(), 1);
+        assert_eq!(
+            store.reconcile(run, 2, success(second)).await?,
+            vec![Command::Finish(RunStatus::Succeeded)]
+        );
+        assert!(store.uncertain(run).await?.is_empty());
+        assert!(store.reconcile(run, 3, success(second)).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snapshot_failure_rolls_back_success_and_next_dispatch() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("db");
+        let store = Store::open(&path).await?;
+        let run = start(&store).await?;
+        let first = store.pending(run).await?.first().context("first")?.id;
+        store.claim(run, first, Effect::Write, i64::MAX).await?;
+        sqlx::query(
+            "CREATE TEMP TRIGGER fail BEFORE UPDATE ON runs
+             BEGIN SELECT RAISE(ABORT,'unavailable'); END",
+        )
+        .execute(&store.pool)
+        .await?;
+        assert!(store.apply(run, 1, success(first)).await.is_err());
+        drop(store);
+        let store = Store::open(&path).await?;
+        assert!(store.pending(run).await?.is_empty());
+        assert!(store.events(run, 1).await?.is_empty());
+        let commands = store.apply(run, 1, success(first)).await?;
+        let next = store.recover().await?.first().copied().context("second")?;
+        assert_eq!(store.run_for(next).await?, run);
+        assert_eq!(store.commands(run, 2).await?, commands);
+        Ok(())
+    }
+}

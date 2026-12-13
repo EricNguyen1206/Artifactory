@@ -166,6 +166,7 @@ members = [
     "crates/watch",
     "crates/windows_resources",
     "crates/workflow_core",
+    "crates/workflow_runtime",
     "components/pages/workspace",
     "components/pages/wu_shell",
     "crates/worktree",
@@ -362,6 +363,7 @@ util = { path = "crates/util" }
 util_macros = { path = "crates/util_macros" }
 watch = { path = "crates/watch" }
 workflow_core = { path = "crates/workflow_core" }
+workflow_runtime = { path = "crates/workflow_runtime" }
 workspace = { path = "components/pages/workspace" }
 worktree = { path = "crates/worktree" }
 wu_actions = { path = "crates/wu_actions" }
