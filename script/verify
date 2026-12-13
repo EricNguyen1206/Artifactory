@@ -2,6 +2,10 @@
 """Select checks for changes in the Wu workspace."""
 
 import argparse
+import html
+import signal
+import threading
+import time
 import json
 import math
 import os
@@ -30,6 +34,7 @@ class Scope(NamedTuple):
     workspace: set[str]
     unknown: set[str]
     test_targets: dict[str, bool]
+    component_packages: set[str]
 
 
 def merge_base(base: str | None) -> str:
@@ -60,7 +65,8 @@ def changed_paths(base: str | None) -> set[str]:
 
 def harness_path(path: str) -> bool:
     return (path.startswith(("docs/", ".agents/")) or path.endswith(".md")
-            or path in {"script/verify", "script/verify_ui.py", ".github/workflows/build-linux.yml"})
+            or path.startswith(".github/workflows/")
+            or path in {"script/verify", "script/verify_ui.py", "script/ci-smoke", "script/ci-linux-deps"})
 
 
 def classify(revision: str, paths: set[str], metadata: dict) -> Scope:
@@ -103,7 +109,9 @@ def classify(revision: str, paths: set[str], metadata: dict) -> Scope:
         )
         for package in packages.values()
     }
-    return Scope(revision, paths, owners, consumers, harness, workspace, unknown, test_targets)
+    components = {package["name"] for directory, package in packages.items()
+                  if directory.is_relative_to(root / "components")}
+    return Scope(revision, paths, owners, consumers, harness, workspace, unknown, test_targets, components)
 
 
 def affected(paths: set[str], metadata: dict) -> tuple[set[str], set[str]]:
@@ -144,6 +152,129 @@ def scope(base: str | None, full: bool = False) -> Scope:
     return selection
 
 
+MANDATORY = ("db_client", "ai_workflow")
+PHASES = ("diff", "scanner", "catalog", "workflow", "harness", "fmt", "check", "clippy",
+          "affected", "components", *MANDATORY)
+SCANNER = ["python3", "docs/scan_ui.py", "--check"]
+
+
+def diff_commands(revision: str, untracked: list[str]) -> list[list[str]]:
+    commands = [["git", "diff", "--check", revision, "--", *ACTIVE_PATHS]]
+    for name in untracked:
+        path = Path(name)
+        if not path.is_symlink() and path.is_file():
+            commands.append(["git", "diff", "--no-index", "--check", "--", os.devnull, name])
+    return commands
+
+
+def rust_command(phase: str, package: str | None) -> list[str]:
+    target = ["-p", package] if package else []
+    if phase == "fmt":
+        return ["cargo", "fmt", *(target or ["--all"]), "--", "--check"]
+    if phase == "clippy":
+        return ["./script/clippy", *target]
+    return ["cargo", phase, "--locked", *(target or ["--workspace"])]
+
+
+def test_modules() -> list[str]:
+    return [f"docs.{path.stem}" for path in sorted(Path("docs").glob("test_*.py"))]
+
+
+def unittest_command(modules: list[str]) -> list[str]:
+    return ["python3", "-m", "unittest", "-v", *modules]
+
+
+def needs_scanner(paths) -> bool:
+    return (Path("docs/scan_ui.py").is_file() or Path("docs/storybook.html").exists()) and any(
+        path.startswith(("crates/", "components/", "extensions/", "tooling/", "website/src/"))
+        and path.endswith((".rs", ".tsx")) for path in paths
+    )
+
+
+def ci_plan(before: str, *, full: bool = False) -> dict:
+    head = merge_base(None)
+    if full:
+        reason = "Explicit full verification"
+    elif not re.fullmatch(r"[0-9a-f]{40}", before) or before == "0" * 40:
+        reason = "Missing or invalid before SHA"
+        full = True
+    elif subprocess.run(["git", "merge-base", "--is-ancestor", before, head],
+                        stderr=subprocess.PIPE).returncode:
+        reason = "Before SHA missing or not an ancestor"
+        full = True
+    else:
+        reason = "Changes since previous commit"
+    selection = scope(None if full else before, full)
+    if not full and not selection.paths:
+        raise ValueError("Empty targeted scope")
+    if not (full or selection.workspace) and selection.unknown:
+        raise ValueError("Unclassified paths require a scope decision")
+    if selection.workspace and not full:
+        reason = "Workspace inputs changed"
+    plan = {name: sorted(value) if isinstance(value, set) else value
+            for name, value in selection._asdict().items()}
+    plan.update(sha=head, mode="full" if full else "targeted", reason=reason,
+                untracked=sorted(untracked_paths()))
+    plan["phases"] = [phase for phase in PHASES if phase_commands(plan, phase)]
+    return plan
+
+
+def phase_commands(plan: dict, phase: str) -> list[list[str]]:
+    if phase not in PHASES:
+        raise ValueError(f"Unknown phase {phase}")
+    full = plan["mode"] == "full"
+    if phase == "diff":
+        return diff_commands(plan["revision"], plan["untracked"])
+    if phase in ("scanner", "catalog", "workflow", "harness"):
+        harness = full or plan["harness"]
+        if phase == "scanner":
+            return [SCANNER] if harness or needs_scanner(plan["paths"]) else []
+        if not harness:
+            return []
+        if phase != "harness":
+            return [unittest_command([f"docs.test_{phase}"])]
+        modules = [module for module in test_modules()
+                   if module not in ("docs.test_catalog", "docs.test_workflow")]
+        return [unittest_command(modules or ["docs.test_harness"])]
+
+    workspace = full or plan["workspace"]
+    targets = plan["test_targets"]
+    packages = sorted(targets if workspace else set(plan["owners"]) | set(plan["consumers"]))
+    if phase in ("fmt", "check", "clippy"):
+        return [rust_command(phase, name) for name in ([None] if workspace else packages)]
+    if phase in MANDATORY:
+        return [rust_command("test", phase)]
+    components = set(plan["component_packages"])
+    return [rust_command("test", name) for name in packages
+            if targets[name] and name not in MANDATORY
+            and (name in components) == (phase == "components")]
+
+
+def load_plan(path: Path) -> dict:
+    plan = json.loads(path.read_text())
+    if not isinstance(plan, dict) or plan.get("sha") != merge_base(None):
+        raise ValueError("Plan does not match HEAD")
+    if plan.get("mode") not in ("full", "targeted") or not re.fullmatch(
+            r"[0-9a-f]{40}", str(plan.get("revision"))):
+        raise ValueError("Invalid verification scope")
+    for key in ("paths", "untracked", "owners", "consumers", "workspace", "harness",
+                "unknown", "component_packages", "phases"):
+        if not isinstance(plan.get(key), list) or not all(isinstance(v, str) for v in plan[key]):
+            raise ValueError(f"Invalid plan field {key}")
+    targets = plan.get("test_targets")
+    if not isinstance(targets, dict) or not all(
+            re.fullmatch(r"[\w-]+", name) and not name.startswith("-") and isinstance(value, bool)
+            for name, value in targets.items()):
+        raise ValueError("Invalid package targets")
+    if (set(plan["owners"]) | set(plan["consumers"]) | set(plan["component_packages"])) - targets.keys():
+        raise ValueError("Unknown package")
+    if plan["mode"] == "targeted" and (not plan["paths"] or (plan["unknown"] and not plan["workspace"])):
+        raise ValueError("Invalid targeted scope")
+    if plan["phases"] != [phase for phase in PHASES if phase_commands(plan, phase)]:
+        raise ValueError("Invalid phase selection")
+    return plan
+
+
 def summarize(results: list[str]) -> tuple[str, int]:
     if "FAIL" in results:
         return "FAIL", 1
@@ -152,68 +283,278 @@ def summarize(results: list[str]) -> tuple[str, int]:
     return "PASS", 0
 
 
-def run_check(command: list[str], dry_run: bool) -> str:
+def run_check(command: list[str], dry_run: bool, *, timeout_seconds: float | None = None,
+              record: dict | None = None) -> str:
     print("$", shlex.join(command), flush=True)
     if dry_run:
         return "PLANNED"
     cargo_tests = command[:2] == ["cargo", "test"]
     python_tests = command[:3] == ["python3", "-m", "unittest"]
-    passed = ignored = 0
+    passed = failed = ignored = 0
+    observed = incomplete = timed_out = False
+    code = None
+    started = time.monotonic()
+
+    def finish(status: str, reason: str = "") -> str:
+        if record is not None:
+            record.update(status=status, reason=reason, exit_code=code,
+                          elapsed_ms=round((time.monotonic() - started) * 1000),
+                          passed=passed if observed else None, failed=failed if observed else None,
+                          ignored=ignored if observed else None)
+        print(status, f"(exit {code})" if code is not None else "", reason)
+        return status
+
     try:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, errors="replace") as process:
-            for line in process.stdout:
-                print(line, end="", flush=True)
-                if cargo_tests:
+                              text=True, errors="replace", start_new_session=timeout_seconds is not None) as process:
+            # A child retaining stdout can keep the reader blocked even after Cargo exits.
+            def expire():
+                nonlocal timed_out
+                timed_out = True
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+            timer = None
+            if timeout_seconds is not None:
+                timer = threading.Timer(timeout_seconds, expire)
+                timer.start()
+            try:
+                for line in process.stdout:
+                    print(line, end="", flush=True)
                     clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
-                    match = re.match(r"test result: \w+\. (\d+) passed; \d+ failed; (\d+) ignored", clean)
-                    if match:
-                        passed += int(match[1])
-                        ignored += int(match[2])
-                if python_tests:
-                    if match := re.match(r"Ran (\d+) tests? in ", line):
-                        passed = int(match[1])
-                    if match := re.search(r"skipped=(\d+)", line):
-                        ignored = int(match[1])
-                        passed -= ignored
+                    if record is not None and record.get("package") == "workspace":
+                        if match := re.search(r"error: could not compile [\x60']([\w-]+)", clean):
+                            record["diagnostic_package"] = match[1]
+                    if cargo_tests:
+                        if re.match(r"running \d+ tests?\b", clean):
+                            incomplete = True
+                        match = re.match(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", clean)
+                        if match:
+                            observed, incomplete = True, False
+                            passed += int(match[1])
+                            failed += int(match[2])
+                            ignored += int(match[3])
+                    if python_tests:
+                        if match := re.match(r"Ran (\d+) tests? in ", clean):
+                            passed = int(match[1])
+                            incomplete = True
+                        if incomplete and re.match(r"^(OK|FAILED)\b", clean):
+                            counts = dict(re.findall(r"(\w+)=(\d+)", clean))
+                            ignored = int(counts.get("skipped", 0))
+                            failed = int(counts.get("failures", 0)) + int(counts.get("errors", 0))
+                            passed -= ignored + failed
+                            observed, incomplete = True, False
+                code = process.wait()
+            finally:
+                if timer:
+                    timer.cancel()
+                    timer.join()
     except OSError as error:
-        print("BLOCKED", error)
-        return "BLOCKED"
-    code = process.returncode
+        return finish("BLOCKED", str(error))
+    if timed_out:
+        return finish("FAIL", f"Timeout after {timeout_seconds}s")
     # Some Git versions also set the difference bit for clean new files.
     if command[:4] == ["git", "diff", "--no-index", "--check"] and code == 1:
         code = 0
-    if code:
-        status = "BLOCKED" if command[1:] == ["docs/scan_ui.py", "--check"] and code == 2 else "FAIL"
-        print(status, f"(exit {code})")
-        return status
+    if code or failed:
+        return finish("BLOCKED" if command == SCANNER and code == 2 else "FAIL")
     if cargo_tests or python_tests:
+        if incomplete:
+            return finish("BLOCKED", "Incomplete test output")
         print(f"{passed} passed, {ignored} ignored")
         if passed <= 0:
-            print("SKIP (exit 0) No passing tests")
-            return "SKIP"
-    print("PASS (exit 0)")
-    return "PASS"
+            return finish("SKIP", "No passing tests")
+    return finish("PASS")
+
+
+def output(name: str, value: str):
+    if path := os.getenv("GITHUB_OUTPUT"):
+        with open(path, "a") as stream:
+            print(f"{name}={value}", file=stream)
+
+
+def escape_command(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def command_package(command: list[str]) -> str:
+    return command[command.index("-p") + 1] if "-p" in command else "workspace"
+
+
+def ci_phase(plan: dict, phase: str, path: Path) -> int:
+    if phase not in plan["phases"]:
+        raise ValueError(f"Phase not selected: {phase}")
+    for index, command in enumerate(phase_commands(plan, phase)):
+        package = command_package(command)
+        record = dict(phase=phase, package=package, index=index, sha=plan["sha"])
+        print("::group::" + escape_command(f"{phase} / {package}"), flush=True)
+        try:
+            status = run_check(command, False, record=record,
+                               timeout_seconds=1200 if command[:2] == ["cargo", "test"] else None)
+        finally:
+            print("::endgroup::", flush=True)
+        if status != "PASS" and "diagnostic_package" in record:
+            record["package"] = record["diagnostic_package"]
+        with path.open("a") as stream:
+            print(json.dumps(record), file=stream)
+        if status != "PASS":
+            message = (f"{phase} / {record['package']} {status} (exit {record['exit_code']}, "
+                       f"{record['elapsed_ms']} ms) {record['reason']}")
+            print("::error::" + escape_command(message))
+            return summarize([status])[1]
+    return 0
+
+
+def markdown(value: str) -> str:
+    return html.escape(" ".join(value.splitlines())).replace("|", "&#124;").replace("[", "&#91;")
+
+
+def phase_rows(plan_path: Path, path: Path):
+    steps = json.loads(os.getenv("CI_STEPS", "{}"))
+    for name, step in steps.items():
+        if name not in PHASES:
+            outcome = step.get("outcome")
+            status = {"success": "PASS", "failure": "FAIL", "skipped": "SKIPPED"}.get(outcome, "PARTIAL")
+            yield name, status, "—", markdown(str(outcome))
+    plan = load_plan(plan_path)
+    selected = (set(plan["test_targets"]) if plan["mode"] == "full" or plan["workspace"]
+                else set(plan["owners"]) | set(plan["consumers"]))
+    for package in sorted(selected - set(MANDATORY)):
+        if not plan["test_targets"][package]:
+            yield "Tests", "SKIPPED", "—", markdown(f"{package} · no test targets")
+    records = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                record = json.loads(line)
+                key = record["phase"], record["index"]
+                if key in records or record["sha"] != plan["sha"] or key[0] not in plan["phases"]:
+                    raise ValueError("Unexpected or duplicate result")
+                records[key] = record
+            except (ValueError, KeyError, TypeError) as error:
+                yield "Evidence", "PARTIAL", "—", markdown(str(error))
+    stopped = False
+    for phase in PHASES:
+        if phase not in plan["phases"]:
+            yield phase, "SKIPPED", "—", "Outside scope"
+            continue
+        outcome = steps.get(phase, {}).get("outcome")
+        reported_failure = False
+        commands = phase_commands(plan, phase)
+        for index, command in enumerate(commands):
+            record = records.pop((phase, index), None)
+            if not record:
+                if stopped:
+                    yield phase, "SKIPPED", "—", "Upstream check stopped"
+                    break
+                yield phase, "PARTIAL", "—", "Missing result"
+                stopped = True
+                break
+            status = record["status"]
+            if status == "PASS" and (record["package"] != command_package(command)
+                                     or record["exit_code"] != 0):
+                yield phase, "PARTIAL", "—", "Result does not match command"
+                stopped = True
+                continue
+            if status not in ("PASS", "FAIL"):
+                status = "PARTIAL"
+            details = [record["package"]]
+            if record["passed"] is not None:
+                details.append(f"{record['passed']} passed, {record['failed']} failed, {record['ignored']} ignored")
+            if record["reason"]:
+                details.append(record["reason"])
+            if status != "PASS":
+                reported_failure = True
+                details.append(f"exit {record['exit_code']}")
+                stopped = True
+            yield phase, status, f"{record['elapsed_ms']} ms", markdown(" · ".join(details))
+        if outcome in ("failure", "cancelled") and not reported_failure:
+            yield phase, "FAIL" if outcome == "failure" else "PARTIAL", "—", outcome
+            stopped = True
+    if records:
+        raise ValueError("Unexpected command result")
+
+
+def job_rows():
+    for name, job in json.loads(os.environ["CI_JOBS"]).items():
+        result = job["result"]
+        outputs = job.get("outputs", {})
+        status = {"success": "PASS", "failure": "FAIL", "skipped": "SKIPPED"}.get(result, "PARTIAL")
+        if result == "success":
+            status = outputs.get("status", "PASS")
+        elif result == "failure" and outputs.get("status") == "PARTIAL":
+            status = "PARTIAL"
+        if status not in ("PASS", "FAIL", "SKIPPED", "PARTIAL"):
+            status = "PARTIAL"
+        links = []
+        for key, title in (("job_url", "Logs"), ("artifact_url", "Download")):
+            url = outputs.get(key, "")
+            if re.fullmatch(r"https://github\.com/[\w./-]+", url):
+                links.append(f"[{title}]({url})")
+        duration = str(outputs.get("elapsed_ms", ""))
+        yield name, status, f"{duration} ms" if duration.isdecimal() else "—", " · ".join(links) or markdown(result)
+
+
+def write_summary(rows) -> int:
+    statuses = []
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+        sha = os.getenv("GITHUB_SHA", "unknown")
+        attempt = os.getenv("GITHUB_RUN_ATTEMPT", "unknown")
+        print(f"### {markdown(sha)} · attempt {markdown(attempt)}", file=stream)
+        if os.getenv("GITHUB_RUN_ID"):
+            url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+            print(f"[Run logs]({url})", file=stream)
+        print("\nStage | Status | Duration | Details\n--- | --- | --- | ---", file=stream)
+        try:
+            for stage, status, duration, details in rows:
+                print(markdown(stage), status, duration, details, sep=" | ", file=stream)
+                if status != "SKIPPED":
+                    statuses.append(status)
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+            print(f"Evidence | PARTIAL | — | {markdown(str(error))}", file=stream)
+            statuses.append("PARTIAL")
+        status, code = summarize(statuses)
+        print(f"\n**{status}**", file=stream)
+        output("status", status)
+        return code
+
+
+def ci_main(args) -> int:
+    if args.mode == "ci-final":
+        return write_summary(job_rows())
+    root = Path(os.environ["RUNNER_TEMP"])
+    path = root / "wu-plan.json"
+    results = root / "wu-results.jsonl"
+    if args.mode == "ci-plan":
+        plan = ci_plan(os.getenv("BEFORE", ""), full=args.full)
+        if (plan["mode"] == "full" or plan["workspace"]) and not plan["test_targets"]:
+            raise ValueError("No workspace members found")
+        print(plan["mode"], plan["reason"], plan["phases"])
+        path.write_text(json.dumps(plan, sort_keys=True))
+        results.write_text("")
+        for phase in PHASES:
+            output(phase, str(phase in plan["phases"]).lower())
+        return 0
+    if args.mode == "ci-phase":
+        return ci_phase(load_plan(path), str(args.files[0]), results)
+    return write_summary(phase_rows(path, results))
 
 
 def harness_checks(dry_run: bool) -> list[str]:
-    modules = [f"docs.{path.stem}" for path in sorted(Path("docs").glob("test_*.py"))]
+    modules = test_modules()
     if modules or dry_run:
-        tests = run_check(["python3", "-m", "unittest", "-v", *modules], dry_run)
+        tests = run_check(unittest_command(modules), dry_run)
     else:
         print("BLOCKED No harness test modules")
         tests = "BLOCKED"
-    inventory = run_check(["python3", "docs/scan_ui.py", "--check"], dry_run)
+    inventory = run_check(SCANNER, dry_run)
     return [tests, inventory]
 
 
 def rust_checks(package: str | None, test_targets: dict[str, bool], quick: bool, dry_run: bool) -> list[str]:
-    target = ["-p", package] if package else ["--workspace"]
-    commands = [
-        ["cargo", "fmt", *(target if package else ["--all"]), "--", "--check"],
-        ["cargo", "check", "--locked", *target],
-    ]
-    results = [run_check(command, dry_run) for command in commands]
+    results = [run_check(rust_command(phase, package), dry_run) for phase in ("fmt", "check")]
     if quick:
         return results
     if not test_targets:
@@ -221,11 +562,11 @@ def rust_checks(package: str | None, test_targets: dict[str, bool], quick: bool,
         results.append("BLOCKED")
     for name in sorted(test_targets) if package is None else [package]:
         if test_targets[name]:
-            results.append(run_check(["cargo", "test", "--locked", "-p", name], dry_run))
+            results.append(run_check(rust_command("test", name), dry_run))
         else:
             print(f"N/A {name} has no test targets")
             results.append("N/A")
-    results.append(run_check(["./script/clippy", *(target if package else [])], dry_run))
+    results.append(run_check(rust_command("clippy", package), dry_run))
     return results
 
 
@@ -240,11 +581,8 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
     selection = scope(base, full=mode == "full")
     if not selection.paths and mode != "full":
         return []
-    results = [run_check(["git", "diff", "--check", selection.revision, "--", *ACTIVE_PATHS], dry_run)]
-    for name in sorted(untracked_paths()):
-        path = Path(name)
-        if not path.is_symlink() and path.is_file():
-            results.append(run_check(["git", "diff", "--no-index", "--check", "--", os.devnull, name], dry_run))
+    results = [run_check(command, dry_run)
+               for command in diff_commands(selection.revision, sorted(untracked_paths()))]
     if mode == "full" or selection.workspace:
         results.extend(rust_checks(None, selection.test_targets, mode == "quick", dry_run))
     else:
@@ -262,11 +600,8 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
             results.append("BLOCKED")
     if mode == "full" or selection.harness:
         results.extend(harness_checks(dry_run))
-    elif (Path("docs/scan_ui.py").is_file() or Path("docs/storybook.html").exists()) and any(
-        path.startswith(("crates/", "components/", "extensions/", "tooling/", "website/src/"))
-        and path.endswith((".rs", ".tsx")) for path in selection.paths
-    ):
-        results.append(run_check(["python3", "docs/scan_ui.py", "--check"], dry_run))
+    elif needs_scanner(selection.paths):
+        results.append(run_check(SCANNER, dry_run))
     return results
 
 
@@ -305,11 +640,23 @@ def compare_files(before: Path, after: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default="targeted",
-                        choices=["quick", "targeted", "harness", "ui", "full", "compare"])
+                        choices=["quick", "targeted", "harness", "ui", "full", "compare",
+                                 "ci-plan", "ci-phase", "ci-summary", "ci-final"])
+    parser.add_argument("--full", action="store_true")
     parser.add_argument("--base")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("files", nargs="*", type=Path, metavar="JSON")
     args = parser.parse_args()
+    if args.full and args.mode != "ci-plan":
+        parser.error("--full requires ci-plan")
+    if args.mode.startswith("ci-"):
+        if args.dry_run or args.base is not None or len(args.files) != int(args.mode == "ci-phase"):
+            parser.error("expected ci-plan [--full], ci-phase NAME, ci-summary or ci-final")
+        try:
+            return ci_main(args)
+        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            print("::error::" + escape_command(str(error)))
+            return 2
     if args.mode == "compare":
         if len(args.files) != 2 or args.base is not None or args.dry_run:
             parser.error("expected compare BEFORE.json AFTER.json")

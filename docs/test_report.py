@@ -6,7 +6,9 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 
 VERIFY = Path(__file__).resolve().parents[1] / "script/verify"
@@ -41,12 +43,76 @@ esac
         script.chmod(0o755)
 
     def verify(self, expected, *args, **env):
+        env.setdefault("GITHUB_OUTPUT", os.devnull)
         result = subprocess.run(
             [VERIFY, *args], cwd=self.root, text=True, capture_output=True,
             env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", **env),
         )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout
+
+    def test_forced_full(self):
+        self.change.unlink()
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        packages = [
+            {"name": name, "manifest_path": f"components/pages/{name}/Cargo.toml"}
+            for name in ("wu_shell", "db_client", "ai_workflow")
+        ]
+        verifier = runpy.run_path(str(VERIFY))
+        with patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
+                        GRAPH=json.dumps({"packages": packages})):
+            plan = verifier["ci_plan"](head, full=True)
+        self.assertEqual(plan["mode"], "full")
+        self.assertTrue(plan["reason"])
+        self.assertEqual(plan["sha"], head)
+        self.assertFalse(plan["paths"])
+        required = {"fmt", "check", "clippy", "scanner", "catalog", "workflow"}
+        self.assertTrue(required.issubset(plan["phases"]))
+        commands = verifier["phase_commands"]
+        self.assertEqual(commands(plan, "check"), [["cargo", "check", "--locked", "--workspace"]])
+        tests = [command for phase in plan["phases"] for command in commands(plan, phase)
+                 if command[:2] == ["cargo", "test"]]
+        self.assertCountEqual(tests, [["cargo", "test", "--locked", "-p", package["name"]]
+                                      for package in packages])
+
+    def test_partition(self):
+        verifier = runpy.run_path(str(VERIFY))
+        (self.root / "docs").mkdir()
+        (self.root / "docs/scan_ui.py").touch()
+        subprocess.run(["git", "add", "docs/scan_ui.py"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                        "commit", "-qm", "scanner"], cwd=self.root, check=True)
+        base = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+        ).strip()
+        packages = [
+            {"name": name, "manifest_path": f"{directory}/{name}/Cargo.toml",
+             "dependencies": [{"path": "crates/a"}] if name != "a" else [],
+             "targets": [{"test": name != "no_tests", "doctest": False}]}
+            for directory, name in (("crates", "a"), ("crates", "no_tests"),
+                                    ("components/pages", "wu_shell"),
+                                    ("components/pages", "db_client"),
+                                    ("components/pages", "ai_workflow"))
+        ]
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        with patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
+                        GRAPH=json.dumps({"packages": packages})):
+            for workspace in (False, True):
+                if workspace:
+                    Path("Cargo.lock").touch()
+                plan = verifier["ci_plan"](base)
+                commands = verifier["phase_commands"]
+                for phase, name in (("affected", "a"), ("components", "wu_shell"),
+                                    ("db_client", "db_client"), ("ai_workflow", "ai_workflow")):
+                    self.assertEqual(commands(plan, phase), [["cargo", "test", "--locked", "-p", name]])
+                self.assertEqual("--workspace" in commands(plan, "check")[0], workspace)
+                if not workspace:
+                    self.assertIn("wu_shell", plan["consumers"])
+                    self.assertNotIn("harness", plan["phases"])
+                    self.assertIn("scanner", plan["phases"])
 
     def test_precedence(self):
         summarize = runpy.run_path(str(VERIFY))["summarize"]
@@ -55,6 +121,118 @@ esac
         self.assertEqual(summarize(["BLOCKED"]), ("PARTIAL", 2))
         self.assertEqual(summarize(["SKIP", "FAIL"]), ("FAIL", 1))
         self.assertEqual(summarize([]), ("PARTIAL", 2))
+
+    def test_ci_stops_after_first_package_failure(self):
+        with tempfile.TemporaryDirectory() as runner:
+            base = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+            ).strip()
+            packages = [
+                {"name": name, "manifest_path": f"crates/{name}/Cargo.toml"}
+                for name in ("a", "b")
+            ]
+            Path(self.root, "crates/b").mkdir()
+            Path(self.root, "crates/b/lib.rs").touch()
+            env = dict(RUNNER_TEMP=runner, BEFORE=base, GRAPH=json.dumps({"packages": packages}),
+                       GITHUB_OUTPUT=str(Path(runner, "outputs")))
+            self.verify(0, "ci-plan", **env)
+            self.executable("script/clippy", 'echo "$@" >> attempts\nexit 17')
+            output = self.verify(1, "ci-phase", "clippy", **env)
+            self.assertEqual((self.root / "attempts").read_text().splitlines(), ["-p a"])
+            self.assertIn("::error", output)
+            self.assertIn("17", output)
+            self.assertEqual(output.count("::group::"), output.count("::endgroup::"))
+            records = Path(runner, "wu-results.jsonl").read_text().splitlines()
+            result = json.loads(records[-1])
+            self.assertEqual(result["package"], "a")
+            self.assertEqual(result["status"], "FAIL")
+
+    @unittest.skipUnless(os.name == "posix", "CI process groups require POSIX")
+    def test_timeout_stops_child(self):
+        run_check = runpy.run_path(str(VERIFY))["run_check"]
+        marker = self.root / "child-survived"
+        script = self.root / "stall"
+        self.executable("stall", '(sleep 2; touch "$1") &\nwait')
+
+        started = time.monotonic()
+        status = run_check([str(script), str(marker)], False, timeout_seconds=0.5)
+        self.assertEqual(status, "FAIL")
+        self.assertLess(time.monotonic() - started, 2)
+        time.sleep(2)
+        self.assertFalse(marker.exists())
+
+    def test_incomplete_evidence(self):
+        with tempfile.TemporaryDirectory() as runner:
+            summary = Path(runner, "summary")
+            env = dict(RUNNER_TEMP=runner, GITHUB_STEP_SUMMARY=str(summary),
+                       BEFORE=subprocess.check_output(
+                           ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+                       ).strip())
+            self.verify(0, "ci-plan", **env)
+            self.verify(0, "ci-phase", "diff", **env)
+            self.verify(2, "ci-summary", **env)
+            self.assertIn("PARTIAL", summary.read_text())
+            output = "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored\nrunning 5 tests"
+            self.verify(2, "ci-phase", "affected", OUTPUT=output, **env)
+            self.executable("script/clippy", "exit 17")
+            self.verify(1, "ci-phase", "clippy", **env)
+            self.verify(1, "ci-summary", **env)
+            self.assertIn("FAIL", summary.read_text())
+            with Path(runner, "wu-results.jsonl").open("a") as stream:
+                stream.write('{"phase":')
+            self.verify(1, "ci-summary", **env)
+
+    def test_ci_success_and_tampered_results(self):
+        with tempfile.TemporaryDirectory() as runner:
+            summary = Path(runner, "summary")
+            env = dict(RUNNER_TEMP=runner, GITHUB_STEP_SUMMARY=str(summary),
+                       BEFORE=subprocess.check_output(
+                           ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+                       ).strip(), OUTPUT="test result: ok. 2 passed; 0 failed; 1 ignored")
+            self.verify(0, "ci-plan", **env)
+            plan = json.loads(Path(runner, "wu-plan.json").read_text())
+            for phase in plan["phases"]:
+                self.verify(0, "ci-phase", phase, **env)
+            self.verify(0, "ci-summary", **env)
+            self.assertIn("2 passed, 0 failed, 1 ignored", summary.read_text())
+            results = Path(runner, "wu-results.jsonl")
+            rows = [json.loads(line) for line in results.read_text().splitlines()]
+            rows[-1]["package"] = "unrelated"
+            results.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.verify(2, "ci-summary", **env)
+
+    def test_checkout_failure_without_plan(self):
+        with tempfile.TemporaryDirectory() as runner:
+            summary = Path(runner, "summary")
+            self.verify(1, "ci-summary", RUNNER_TEMP=runner, GITHUB_STEP_SUMMARY=str(summary),
+                        CI_STEPS=json.dumps({"checkout": {"outcome": "failure"}}))
+            self.assertIn("checkout | FAIL", summary.read_text())
+
+    def test_summary_escaping(self):
+        with tempfile.TemporaryDirectory() as runner:
+            summary = Path(runner, "summary")
+            jobs = {"linux": {"result": "success", "outputs": {"status": "PASS"}},
+                    "mac|<bad>\n": {"result": "failure", "outputs": {}}}
+            self.verify(1, "ci-final", GITHUB_STEP_SUMMARY=str(summary),
+                        CI_JOBS=json.dumps(jobs))
+            text = summary.read_text()
+            self.assertIn("Stage | Status | Duration | Details", text)
+            self.assertNotIn("<bad>", text)
+            self.assertNotIn("mac|", text)
+            self.assertIn("FAIL", text)
+
+    def test_final_keeps_partial_and_skipped_distinct(self):
+        with tempfile.TemporaryDirectory() as runner:
+            summary = Path(runner, "summary")
+            jobs = {"validate": {"result": "failure", "outputs": {"status": "PARTIAL"}},
+                    "linux": {"result": "skipped"}, "macos": {"result": "skipped"}}
+            self.verify(2, "ci-final", GITHUB_STEP_SUMMARY=str(summary),
+                        CI_JOBS=json.dumps(jobs))
+            self.assertIn("validate | PARTIAL", summary.read_text())
+            self.assertIn("macos | SKIPPED", summary.read_text())
+            jobs["validate"]["outputs"]["status"] = "PASS"
+            self.verify(1, "ci-final", GITHUB_STEP_SUMMARY=str(summary),
+                        CI_JOBS=json.dumps(jobs))
 
     def test_zero_matches(self):
         for output in ("", "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured"):

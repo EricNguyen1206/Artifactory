@@ -17,4 +17,6 @@ jobs:
       - run: rustup show active-toolchain
       - run: python3 -m pip install tree-sitter==0.27.0 tree-sitter-rust==0.24.2 tree-sitter-typescript==0.23.2
       - run: python3 docs/scan_ui.py --check
-      - run: python3 -m unittest docs.test_catalog docs.test_workflow
+      - run: python3 -m unittest docs.test_catalog
+      - name: Verification and workflow regressions
+        run: python3 -m unittest -v docs.test_scope docs.test_report docs.test_workflow

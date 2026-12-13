@@ -51,12 +51,12 @@ Use the PR UI contract job for Python fixtures. First add a named CI test step r
 
 **Interfaces:** `ci_plan(before: str, *, full: bool = False) -> dict`, `load_plan(path: Path) -> dict`, `phase_commands(plan: dict, phase: str) -> list[list[str]]`. Add `./script/verify ci-plan` reading BEFORE, accepting --full for nightly and tags, and writing RUNNER_TEMP/wu-plan.json. Keep existing commands intact.
 
-- [ ] Add test_forced_full for a valid unchanged base. Assert explicit full takes precedence, schedules workspace checks and every mandatory package once, and reports the selection reason. Keep the ordinary empty dev diff PARTIAL.
-- [ ] Add test_ci_base using the Git fixture from docs/test_workflow.py. Assert a valid ancestor selects targeted and empty, all-zero, malformed, missing and divergent before values select full with a recorded reason.
+- [x] Add test_forced_full for a valid unchanged base. Assert explicit full takes precedence, schedules workspace checks and every mandatory package once, and reports the selection reason. Keep the ordinary empty dev diff PARTIAL.
+- [x] Add test_ci_base using the Git fixture from docs/test_workflow.py. Assert a valid ancestor selects targeted and empty, all-zero, malformed, missing and divergent before values select full with a recorded reason.
 - [ ] Add test_plan_integrity and test_partition. Reject invalid JSON, wrong HEAD and unknown phases. Assert nested components, direct consumers, workspace triggers, harness-only changes, source-only scanner, unknown paths, empty diff and no-test targets match existing decisions. Count db_client and ai_workflow exactly once even as component owners.
 - [ ] RED on Actions with docs.test_scope and docs.test_report must show missing plan behavior.
-- [ ] Extract shared command construction from verify, rust_checks and harness_checks. Persist SHA, revision, mode, reason, sorted Scope fields, component names from member manifests under components/, test-target flags and active phases. Preserve exclusions and CLI dry-run output. Add all modified and new workflow paths and script/ci-smoke to harness_path.
-- [ ] Emit boolean outputs for diff, scanner, catalog, workflow, harness, fmt, check, clippy, affected, components, db_client and ai_workflow. Reserve mandatory names first, partition remaining testable members by manifest location. Preserve individual locked test commands. Preserve full workspace check flags. Validate scope before adding mandatory tests so empty targeted work remains PARTIAL.
+- [x] Extract shared command construction from verify, rust_checks and harness_checks. Persist SHA, revision, mode, reason, sorted Scope fields, component names from member manifests under components/, test-target flags and active phases. Preserve exclusions and CLI dry-run output. Add all modified and new workflow paths and script/ci-smoke to harness_path.
+- [x] Emit boolean outputs for diff, scanner, catalog, workflow, harness, fmt, check, clippy, affected, components, db_client and ai_workflow. Reserve mandatory names first, partition remaining testable members by manifest location. Preserve individual locked test commands. Preserve full workspace check flags. Validate scope before adding mandatory tests so empty targeted work remains PARTIAL.
 - [ ] GREEN on Actions must pass both modules and docs.test_workflow. Commit `Plan Wu verification phases from one scope`.
 
 ### Task 2 — Make execution observable and preserve failures
@@ -67,10 +67,12 @@ Use the PR UI contract job for Python fixtures. First add a named CI test step r
 
 - [ ] Add test_phase_failure, test_incomplete_evidence and test_summary_escaping using the existing fake Cargo fixture. Assert wu_shell exit 17 yields FAIL 1, balanced groups and an error annotation. Assert missing tools, truncated or zero-pass suites and missing required records give PARTIAL 2. FAIL outranks PARTIAL. Cover ANSI, ignored tests, multiple suites, Markdown delimiters and workflow-command escapes.
 - [ ] RED on Actions with docs.test_report must fail on absent phase and summary interfaces.
-- [ ] Extend run_check with an optional record sink. Stream output and append phase, package, status, exit code, elapsed milliseconds and observed passed/failed/ignored counts per finished command. Use null for unknown counts. Record interrupted work as incomplete. Keep current CLI behavior and handle scanner exit 2. Close groups in finally. For workspace diagnostics use confirmed package names or workspace with a log link.
-- [ ] Add progress markers around existing inventory, ownership, Storybook and token checks in docs/scan_ui.py. Execute the scanner once. Preserve generation and exit behavior.
-- [ ] Render Stage | Status | Duration | Details with SHA, run attempt, links and reasons. Compare required planned checks with completed records. Distinguish skipped downstream work, intentional omissions and incomplete results. A required missing record fails the gate. Preserve the initial failure if summary generation fails.
+- [x] Extend run_check with an optional record sink. Stream output and append phase, package, status, exit code, elapsed milliseconds and observed passed/failed/ignored counts per finished command. Use null for unknown counts. Record interrupted work as incomplete. Keep current CLI behavior and handle scanner exit 2. Close groups in finally. For workspace diagnostics use confirmed package names or workspace with a log link.
+- [x] Add progress markers around existing inventory, ownership, Storybook and token checks in docs/scan_ui.py. Execute the scanner once. Preserve generation and exit behavior.
+- [x] Render Stage | Status | Duration | Details with SHA, run attempt, links and reasons. Compare required planned checks with completed records. Distinguish skipped downstream work, intentional omissions and incomplete results. A required missing record fails the gate. Preserve the initial failure if summary generation fails.
 - [ ] GREEN on Actions must pass docs.test_report and docs.test_catalog. Commit `Report measured verification outcomes by phase`.
+
+Local evidence for T1 and T2 uses a restricted PATH with Python, temporary Git repositories and mock Cargo only. The new tests first reproduced missing interfaces, incomplete summaries and failure precedence errors. The CI-only verification tasks remain open. Integration of ci-plan, ci-phase, ci-summary and ci-final into production jobs belongs to T3–T5.
 
 ### Task 3 — Wire validation and PR steps
 

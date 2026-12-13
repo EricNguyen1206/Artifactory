@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import runpy
@@ -67,6 +68,41 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("docs/change.md", result.stdout)
         self.assertNotIn("unrelated", result.stdout)
+
+    def test_ci_base(self):
+        plan = self.verify["ci_plan"]
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        self.git("commit", "--allow-empty", "-qm", "old tip")
+        old_tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        self.git("checkout", "-q", "--detach", base)
+        self.write("docs/change.md")
+        self.git("add", ".")
+        self.git("commit", "-qm", "mixed history")
+        targeted = plan(base)
+        self.assertEqual(targeted["mode"], "targeted")
+        self.assertEqual(targeted["revision"], base)
+        self.assertIn("harness", targeted["phases"])
+        self.assertNotIn("check", targeted["phases"])
+        for before in ("", "0" * 40, "f" * 40, "--help", old_tip):
+            with self.subTest(before=before):
+                fallback = plan(before)
+                self.assertEqual(fallback["mode"], "full")
+                self.assertTrue(fallback["reason"])
+
+    def test_plan_integrity(self):
+        load = self.verify["load_plan"]
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        self.write(".github/workflows/ui-contract.yml")
+        plan = self.verify["ci_plan"](base)
+        self.assertFalse(plan["unknown"])
+        path = Path("plan.json")
+        path.write_text(json.dumps(plan))
+        self.assertEqual(load(path), plan)
+        for content in ("{", json.dumps(dict(plan, sha="a" * 40)),
+                        json.dumps(dict(plan, phases=["untrusted"]))):
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                path.write_text(content)
+                load(path)
 
     def test_domain_edges(self):
         from docs.scan_ui import forbidden_edges, normal_local_edges
