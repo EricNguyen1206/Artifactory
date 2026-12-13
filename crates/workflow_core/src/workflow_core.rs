@@ -738,3 +738,6 @@ fn migrated_ports(node_type: &str) -> Vec<Port> {
 
 pub mod validation;
 pub use validation::{Catalog, ExecutionPlan, try_connect, validate};
+
+pub mod scheduler;
+pub use scheduler::{Attempt, Command, OutputRef, RunEvent, RunStatus, Scheduler};
