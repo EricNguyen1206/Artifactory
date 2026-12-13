@@ -1,3 +1,5 @@
+#[path = "bun.rs"]
+mod bun;
 use crate::{
     Effect, Store, StoreError,
     artifacts::{ArtifactRef, Artifacts, Scope, scoped_file},
@@ -5,6 +7,8 @@ use crate::{
 };
 use agent_harness::{AgentEvent, CancellationToken, DoneStatus, Harness, PermissionMode, SkillRef};
 use anyhow::{Context, Result, ensure};
+pub(crate) use bun::is_normalizer;
+pub use bun::runtime_catalog;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,6 +28,8 @@ use workflow_core::{Attempt, Command, GraphV2, Node, NodeKind, OutputRef, RunEve
 pub enum WorkerError {
     #[error("Step is outside the approved workspace, tool or endpoint")]
     Denied,
+    #[error("Bun requires a local Docker sandbox and the pinned workflow image")]
+    IsolationUnavailable,
     #[error("Waiting for the authorized database host")]
     WaitingForHost,
     #[error("Step interrupted. Check effects before retrying")]
@@ -58,6 +64,24 @@ pub struct Grant {
     pub endpoint: Option<Uuid>,
     pub credential: Option<Uuid>,
     pub quota: u64,
+}
+
+impl Grant {
+    pub(crate) fn valid_trust(&self) -> bool {
+        if self.node.node_type == "bun" {
+            self.trust == Trust::RequiresIsolation
+                && is_normalizer(&self.node)
+                && self.credential.is_none()
+                && self.endpoint.is_none()
+        } else {
+            self.trust == Trust::Trusted
+        }
+    }
+}
+
+enum Adapter {
+    Native(NodeKind),
+    Bun,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -138,7 +162,7 @@ impl Worker {
     /// A disposable checkout is not a sandbox for third-party code.
     pub fn trusted(mut grant: Grant, cache: PathBuf, service: Service) -> Result<Self> {
         ensure!(
-            grant.trust == Trust::Trusted
+            grant.valid_trust()
                 && !grant.id.is_nil()
                 && !grant.worker.is_nil()
                 && !grant.run.is_nil()
@@ -162,16 +186,20 @@ impl Worker {
         self.revoked.cancel();
     }
 
-    fn authorize(&self) -> Result<NodeKind> {
+    fn authorize(&self) -> Result<Adapter> {
         let grant = &self.grant;
         let configuration = &grant.node.configuration;
-        let kind: NodeKind =
-            serde_json::from_value(configuration.clone()).map_err(|_| WorkerError::Denied)?;
         ensure!(!self.revoked.is_cancelled(), WorkerError::Canceled);
         ensure!(
             grant.node.worker.is_none_or(|id| id == grant.worker),
             WorkerError::Denied
         );
+        if grant.node.node_type == "bun" {
+            ensure!(matches!(self.service, Service::None), WorkerError::Denied);
+            return Ok(Adapter::Bun);
+        }
+        let kind: NodeKind =
+            serde_json::from_value(configuration.clone()).map_err(|_| WorkerError::Denied)?;
         let expected = grant
             .credential
             .map(|id| serde_json::json!({"profile":grant.scope.profile,"id":id}));
@@ -228,7 +256,7 @@ impl Worker {
             }
             _ => return Err(WorkerError::Denied.into()),
         }
-        Ok(kind)
+        Ok(Adapter::Native(kind))
     }
 
     async fn inputs(
@@ -385,7 +413,7 @@ impl Worker {
                 && job.attempt.node == self.grant.node.id,
             WorkerError::Denied
         );
-        let kind = self.authorize()?;
+        let adapter = self.authorize()?;
         let remaining = job
             .deadline
             .duration_since(SystemTime::now())
@@ -397,7 +425,7 @@ impl Worker {
             _ = self.revoked.cancelled() => Err(WorkerError::Canceled.into()),
             _ = cancel.cancelled() => Err(WorkerError::Canceled.into()),
             _ = tokio::time::sleep(remaining) => Err(WorkerError::Timeout.into()),
-            result = self.run(kind, execution, interrupt) => {
+            result = self.run(adapter, execution, interrupt) => {
                 result.map_err(|error| {
                     if error.is::<StoreError>() || error.is::<WorkerError>() {
                         error
@@ -411,10 +439,14 @@ impl Worker {
 
     async fn run(
         &self,
-        kind: NodeKind,
+        adapter: Adapter,
         execution: &mut Execution<'_>,
         cancel: CancellationToken,
     ) -> Result<Vec<ArtifactRef>> {
+        let Adapter::Native(kind) = adapter else {
+            execution.claim(Effect::Idempotent).await?;
+            return self.normalize(execution.job, cancel).await;
+        };
         if matches!(
             kind,
             NodeKind::ContextFile { .. } | NodeKind::ConditionLoop { .. }

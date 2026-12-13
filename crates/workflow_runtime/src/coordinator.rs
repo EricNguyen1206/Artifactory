@@ -24,7 +24,7 @@ use tokio::{
 };
 use uuid::Uuid;
 use workflow_core::{
-    Binding, Catalog, CoordinatorRef, ExecutionPlan, GraphV2, Node, NodeKind, RunEvent, validate,
+    Binding, CoordinatorRef, ExecutionPlan, GraphV2, Node, NodeKind, RunEvent, validate,
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,6 +82,10 @@ struct SecretReference {
 }
 
 fn check_configuration(node: &Node, profile: Uuid) -> Result<()> {
+    if node.node_type == "bun" {
+        ensure!(crate::worker::is_normalizer(node), CoordinatorError::Denied);
+        return Ok(());
+    }
     let configuration = node
         .configuration
         .as_object()
@@ -200,7 +204,8 @@ impl Launch {
             }
         }
         check_text(&serde_json::to_value(&self.revision)?)?;
-        validate(&self.revision, &Catalog::default()).map_err(|_| CoordinatorError::Invalid.into())
+        validate(&self.revision, &crate::worker::runtime_catalog()?)
+            .map_err(|_| CoordinatorError::Invalid.into())
     }
 }
 
@@ -574,7 +579,7 @@ async fn dispatch(
         database,
     } = request;
     ensure!(
-        grant.trust == crate::worker::Trust::Trusted
+        grant.valid_trust()
             && profile == grant.scope.profile
             && grant.worker == local_worker_id(root, profile)
             && store.owns_run(profile, grant.run).await?

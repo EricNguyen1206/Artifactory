@@ -701,7 +701,7 @@ impl WorkflowGraph {
     }
 }
 
-fn migrated_ports(node_type: &str) -> Vec<Port> {
+pub fn migrated_ports(node_type: &str) -> Vec<Port> {
     let mut ports = vec![
         Port {
             name: "in".into(),

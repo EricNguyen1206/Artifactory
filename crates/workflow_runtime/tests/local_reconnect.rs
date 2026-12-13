@@ -409,6 +409,104 @@ if [ -d "$2" ]; then touch "$2/stopped"; fi
         Ok(())
     }
     #[tokio::test]
+    async fn bun_isolation_native_graph_starts_without_bun() -> Result<()> {
+        let root = private_root()?;
+        let profile = Uuid::new_v4();
+        let mut child = start(root.path())?;
+        let client = Coordinator::new(root.path(), profile)?;
+        let request = launch(profile)?;
+        let run = client.submit(request.clone()).await?;
+        assert_eq!(client.pending(run).await?.len(), 1);
+        let mut request = request;
+        request.key = Uuid::new_v4();
+        let node = request.revision.nodes.last_mut().expect("agent");
+        node.node_type = "bun".into();
+        node.configuration = serde_json::json!({"type":"bun","shape":"action"});
+        let mut modified = request.clone();
+        modified
+            .revision
+            .nodes
+            .last_mut()
+            .expect("bun")
+            .configuration["module"] = "../unsafe.ts".into();
+        assert!(client.submit(modified).await.is_err());
+        let run = client.submit(request).await?;
+        assert_eq!(client.pending(run).await?.len(), 1);
+        child.kill().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Docker and the pinned Bun image"]
+    async fn bun_isolation_real_normalized_output_matches_schema() -> Result<()> {
+        use agent_harness::CancellationToken;
+        use workflow_runtime::{
+            artifacts::Scope,
+            worker::{Grant, Trust, WorkerError},
+        };
+        let root = private_root()?;
+        let scope = Scope {
+            profile: Uuid::new_v4(),
+            workspace: Uuid::new_v4(),
+        };
+        let mut child = start(root.path())?;
+        let client = Coordinator::new(root.path(), scope.profile)?;
+        let mut request = launch(scope.profile)?;
+        request.revision.workspace = Some(scope.workspace);
+        let file = request.revision.nodes.first().expect("file").clone();
+        let normalize = request.revision.nodes.last_mut().expect("agent");
+        normalize.node_type = "bun".into();
+        normalize.configuration = serde_json::json!({"type":"bun","shape":"action"});
+        let normalize = normalize.clone();
+        let run = client.submit(request).await?;
+        let project = tempfile::tempdir()?;
+        std::fs::write(project.path().join("AGENTS.md"), "  hello  \n world  ")?;
+        let mut grant = Grant {
+            trust: Trust::Trusted,
+            id: Uuid::new_v4(),
+            worker: client.local_worker_id(),
+            root: project.path().to_owned(),
+            run,
+            scope,
+            node: file,
+            endpoint: None,
+            credential: None,
+            quota: 4096,
+        };
+        let duration = std::time::Duration::from_secs(20);
+        let attempt = client.pending(run).await?.first().expect("file").id;
+        client
+            .dispatch_trusted(&grant, attempt, duration, CancellationToken::new(), None)
+            .await?;
+        grant.node = normalize;
+        grant.id = Uuid::new_v4();
+        let attempt = client.pending(run).await?.first().expect("bun").id;
+        let denied = client
+            .dispatch_trusted(&grant, attempt, duration, CancellationToken::new(), None)
+            .await
+            .expect_err("isolation required");
+        assert_eq!(denied.downcast_ref(), Some(&WorkerError::Denied));
+        grant.trust = Trust::RequiresIsolation;
+        client
+            .dispatch_trusted(&grant, attempt, duration, CancellationToken::new(), None)
+            .await?;
+        let events = client.events(run, 0).await?;
+        let Some(RunEvent::Succeeded { outputs, .. }) = events.last() else {
+            anyhow::bail!("missing success")
+        };
+        let [output] = outputs.as_slice() else {
+            anyhow::bail!("expected one output")
+        };
+        assert_eq!(output.port, "output");
+        let artifacts = client.artifacts(scope)?;
+        let artifact = artifacts.lookup(output.id).await?;
+        assert_eq!(artifact.media_type, "text/plain");
+        assert_eq!(artifacts.read(&artifact, 4096).await?, b"hello world");
+        child.kill().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn worker_scope_daemon_dispatch_and_saved_host() -> Result<()> {
         use agent_harness::CancellationToken;
         use std::time::Duration;
