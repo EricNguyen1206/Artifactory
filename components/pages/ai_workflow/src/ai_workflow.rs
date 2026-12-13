@@ -1,4 +1,6 @@
 pub mod canvas_view;
+#[cfg(unix)]
+pub mod client;
 pub mod graph;
 pub mod panel;
 pub mod runner;

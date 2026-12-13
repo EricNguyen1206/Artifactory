@@ -100,6 +100,7 @@ if [[ "$target_dir" = "release" ]]; then
 else
     cargo --config .cargo/bundle-config.toml build ${build_flag} ${zed_features} --package wu --package cli --target $target_triple
 fi
+cargo --config .cargo/bundle-config.toml build ${build_flag} --package workflow_runtime --bin wu-workflow --target "$target_triple"
 # Build remote_server in separate invocation to prevent feature unification from other crates
 # from influencing dynamic libraries required by it.
 cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple
@@ -326,6 +327,7 @@ function sign_binary() {
 
 
 cp target/${target_triple}/${target_dir}/wu "${app_path}/Contents/MacOS/wu"
+cp target/${target_triple}/${target_dir}/wu-workflow "${app_path}/Contents/MacOS/wu-workflow"
 cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
 
 if [[ "$target_dir" = "release" && -n "${CI:-}${BUNDLE_DSYM:-}" ]]; then
@@ -346,6 +348,7 @@ if [[ "$target_dir" = "release" && "$local_install" != true ]]; then
     strip -x "target/${target_triple}/${target_dir}/remote_server"
 fi
 
+sign_binary "${app_path}/Contents/MacOS/wu-workflow"
 sign_app_binaries
 
 sign_binary "target/$target_triple/release/remote_server"

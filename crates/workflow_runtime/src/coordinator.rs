@@ -1,0 +1,504 @@
+use crate::{Store, StoreError};
+use anyhow::{Context, Result, ensure};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    process::Command,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+use workflow_core::{Catalog, CoordinatorRef, GraphV2, RunEvent, validate};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Launch {
+    pub key: Uuid,
+    pub revision: GraphV2,
+    pub owner: CoordinatorRef,
+    pub package_digest: String,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
+pub enum CoordinatorError {
+    #[error("Launch key already pinned to another request")]
+    Conflict,
+    #[error("Workflow access denied. Check profile, credentials and coordinator")]
+    Denied,
+    #[error("Workflow helper unavailable. Retry with the original coordinator")]
+    Unavailable,
+    #[error("Incompatible workflow helper. Restart the matching version of wu-workflow")]
+    Incompatible,
+    #[error("Invalid workflow revision. Check node versions and required inputs")]
+    Invalid,
+}
+
+pub const PROTOCOL: u16 = 1;
+const MAX_FRAME: usize = 4 * 1024 * 1024;
+const DEADLINE: Duration = Duration::from_secs(5);
+
+#[derive(Serialize, Deserialize)]
+enum Request {
+    Ping,
+    Submit(Box<Launch>),
+    Events { run: Uuid, after: u64 },
+}
+
+#[derive(Serialize, Deserialize)]
+enum Reply {
+    Ready,
+    Run(Uuid),
+    Events {
+        page: Vec<RunEvent>,
+        next: Option<u64>,
+    },
+}
+type Response = std::result::Result<Reply, CoordinatorError>;
+
+fn check_credentials(value: &serde_json::Value, profile: Uuid) -> Result<()> {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                if key == "secret_ref" {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Reference {
+                        profile: Uuid,
+                        id: Uuid,
+                    }
+                    let reference: Reference = serde_json::from_value(field.clone())
+                        .map_err(|_| CoordinatorError::Denied)?;
+                    ensure!(
+                        reference.profile == profile && !reference.id.is_nil(),
+                        CoordinatorError::Denied
+                    );
+                    continue;
+                }
+                let normalized = key.to_ascii_lowercase().replace(['-', '_', ' '], "");
+                ensure!(
+                    normalized != "auth"
+                        && ![
+                            "password",
+                            "passwd",
+                            "secret",
+                            "token",
+                            "apikey",
+                            "privatekey",
+                            "credential",
+                            "authorization",
+                            "cookie",
+                            "accesskey"
+                        ]
+                        .iter()
+                        .any(|name| normalized.contains(name)),
+                    CoordinatorError::Denied
+                );
+                check_credentials(field, profile)?;
+            }
+        }
+        Value::Array(values) => {
+            for field in values {
+                check_credentials(field, profile)?;
+            }
+        }
+        Value::String(text) => {
+            let lower = text.to_ascii_lowercase();
+            ensure!(
+                ![
+                    "bearer ",
+                    "authorization:",
+                    "authorization=",
+                    "api-key:",
+                    "api-key=",
+                    "private key-----",
+                    "password=",
+                    "api_key=",
+                    "token=",
+                    "secret=",
+                    "sk-proj-",
+                    "ghp_"
+                ]
+                .iter()
+                .any(|pattern| lower.contains(pattern)),
+                CoordinatorError::Denied
+            );
+            if let Some((_, rest)) = lower.split_once("://") {
+                ensure!(
+                    !rest
+                        .split('/')
+                        .next()
+                        .is_some_and(|host| host.contains('@')),
+                    CoordinatorError::Denied
+                );
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+impl Launch {
+    fn check(&self, profile: Uuid) -> Result<()> {
+        ensure!(
+            !profile.is_nil()
+                && self.revision.profile == profile
+                && self.owner == CoordinatorRef::Local
+                && self.owner == self.revision.coordinator,
+            CoordinatorError::Denied
+        );
+        ensure!(
+            !self.key.is_nil()
+                && self.package_digest.len() == 64
+                && self
+                    .package_digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit()),
+            CoordinatorError::Invalid
+        );
+        check_credentials(&serde_json::to_value(&self.revision)?, profile)
+    }
+}
+
+fn private_directory(path: &Path) -> Result<()> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.is_dir()
+            && metadata.uid() == rustix::process::geteuid().as_raw()
+            && metadata.mode() & 0o077 == 0,
+        CoordinatorError::Denied
+    );
+    Ok(())
+}
+
+fn socket(root: &Path) -> Result<PathBuf> {
+    let direct = root.join("ipc");
+    if direct.as_os_str().len() < 103 {
+        return Ok(direct);
+    }
+    // Darwin sockaddr_un limits paths to 103 bytes even for long custom data roots.
+    let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    let short = Path::new("/tmp").join(format!("wu-workflow-{hash:x}"));
+    private_directory(&short)?;
+    Ok(short.join("ipc"))
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Pin {
+    profile: Uuid,
+    owner: CoordinatorRef,
+    hash: [u8; 32],
+}
+
+#[derive(Clone)]
+pub struct Coordinator {
+    root: PathBuf,
+    profile: Uuid,
+    helper: Option<PathBuf>,
+}
+
+impl Coordinator {
+    pub fn new(root: &Path, profile: Uuid) -> Result<Self> {
+        ensure!(!profile.is_nil(), CoordinatorError::Denied);
+        private_directory(root)?;
+        Ok(Self {
+            root: root.canonicalize()?,
+            profile,
+            helper: None,
+        })
+    }
+
+    pub async fn launch(root: &Path, profile: Uuid, helper: &Path) -> Result<Self> {
+        let mut client = Self::new(root, profile)?;
+        let output = timeout(
+            DEADLINE,
+            Command::new(helper)
+                .arg("--protocol-version")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("Workflow helper version check timed out")?
+        .context("Cannot run wu-workflow. Install the helper alongside Wu")?;
+        ensure!(
+            output.status.success() && output.stdout == format!("{PROTOCOL}\n").as_bytes(),
+            CoordinatorError::Incompatible
+        );
+        client.helper = Some(helper.to_path_buf());
+        ensure!(
+            matches!(client.call(Request::Ping).await?, Reply::Ready),
+            CoordinatorError::Incompatible
+        );
+        Ok(client)
+    }
+
+    fn start(&self, helper: &Path) -> Result<()> {
+        let mut child = Command::new(helper)
+            .arg("--serve")
+            .arg(&self.root)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Could not start wu-workflow")?;
+        tokio::spawn(async move {
+            if let Err(error) = child.wait().await {
+                eprintln!("Workflow helper wait failed: {error}");
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn pinned_owner(&self, key: Uuid) -> Result<CoordinatorRef> {
+        let bytes = tokio::fs::read(self.root.join(key.to_string())).await?;
+        let pin: Pin = serde_json::from_slice(&bytes)?;
+        ensure!(pin.profile == self.profile, CoordinatorError::Denied);
+        Ok(pin.owner)
+    }
+
+    pub async fn submit(&self, request: Launch) -> Result<Uuid> {
+        request.check(self.profile)?;
+        let bytes = serde_json::to_vec(&request)?;
+        ensure!(bytes.len() + 32 <= MAX_FRAME, CoordinatorError::Invalid);
+        let pin = Pin {
+            profile: self.profile,
+            owner: request.owner.clone(),
+            hash: Sha256::digest(bytes).into(),
+        };
+        let root = self.root.clone();
+        let key = request.key;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let path = root.join(key.to_string());
+            let mut temp = tempfile::NamedTempFile::new_in(&root)?;
+            serde_json::to_writer(&mut temp, &pin)?;
+            temp.as_file().sync_all()?;
+            match temp.persist_noclobber(&path) {
+                Ok(_) => File::open(root)?.sync_all()?,
+                Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+                    ensure!(
+                        serde_json::from_slice::<Pin>(&fs::read(path)?)? == pin,
+                        CoordinatorError::Conflict
+                    );
+                }
+                Err(error) => return Err(error.into()),
+            }
+            Ok(())
+        })
+        .await??;
+        match self.call(Request::Submit(Box::new(request))).await? {
+            Reply::Run(run) => Ok(run),
+            _ => Err(CoordinatorError::Incompatible.into()),
+        }
+    }
+
+    pub async fn events(&self, run: Uuid, after: u64) -> Result<Vec<RunEvent>> {
+        let mut cursor = after;
+        let mut events = Vec::new();
+        loop {
+            let Reply::Events { page, next } =
+                self.call(Request::Events { run, after: cursor }).await?
+            else {
+                return Err(CoordinatorError::Incompatible.into());
+            };
+            events.extend(page);
+            let Some(next) = next else {
+                return Ok(events);
+            };
+            ensure!(next > cursor, CoordinatorError::Incompatible);
+            cursor = next;
+        }
+    }
+
+    async fn call(&self, request: Request) -> Result<Reply> {
+        let payload = serde_json::to_vec(&request)?;
+        ensure!(payload.len() <= MAX_FRAME, CoordinatorError::Invalid);
+        let mut started = false;
+        for delay in [0, 25, 50, 100, 200, 400, 800] {
+            sleep(Duration::from_millis(delay)).await;
+            match timeout(DEADLINE, self.exchange(&payload)).await {
+                Ok(Ok(response)) => return Ok(response?),
+                Ok(Err(error)) if error.is::<CoordinatorError>() => return Err(error),
+                _ => {
+                    if !started && let Some(helper) = &self.helper {
+                        self.start(helper)?;
+                        started = true;
+                    }
+                }
+            }
+        }
+        Err(CoordinatorError::Unavailable.into())
+    }
+
+    async fn exchange(&self, payload: &[u8]) -> Result<Response> {
+        let mut stream = UnixStream::connect(socket(&self.root)?).await?;
+        check_user(&stream)?;
+        let token = tokio::fs::read(self.root.join("token")).await?;
+        ensure!(token.len() == 16, CoordinatorError::Denied);
+        stream.write_u16(PROTOCOL).await?;
+        stream.write_all(&token).await?;
+        stream.write_all(self.profile.as_bytes()).await?;
+        match stream.read_u8().await? {
+            0 => {}
+            1 => return Err(CoordinatorError::Incompatible.into()),
+            _ => return Err(CoordinatorError::Denied.into()),
+        }
+        send(&mut stream, payload).await?;
+        receive(&mut stream).await
+    }
+}
+
+fn check_user(stream: &UnixStream) -> Result<()> {
+    ensure!(
+        stream.peer_cred()?.uid() == rustix::process::geteuid().as_raw(),
+        CoordinatorError::Denied
+    );
+    Ok(())
+}
+
+async fn send(stream: &mut UnixStream, payload: &[u8]) -> Result<()> {
+    ensure!(payload.len() <= MAX_FRAME, CoordinatorError::Invalid);
+    stream.write_u32(u32::try_from(payload.len())?).await?;
+    stream.write_all(payload).await?;
+    Ok(())
+}
+
+async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
+    let length = usize::try_from(stream.read_u32().await?)?;
+    ensure!(length <= MAX_FRAME, CoordinatorError::Invalid);
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply> {
+    match request {
+        Request::Ping => Ok(Reply::Ready),
+        Request::Submit(launch) => {
+            launch.check(profile)?;
+            let plan = validate(&launch.revision, &Catalog::default())
+                .map_err(|_| CoordinatorError::Invalid)?;
+            let run = store
+                .submit(launch.key, plan, launch.owner, &launch.package_digest, 1)
+                .await?;
+            Ok(Reply::Run(run))
+        }
+        Request::Events { run, after } => {
+            ensure!(
+                store.owns_run(profile, run).await?,
+                CoordinatorError::Denied
+            );
+            const PAGE_SIZE: usize = 64;
+            let rows = store
+                .event_page(run, after, i64::try_from(PAGE_SIZE + 1)?)
+                .await?;
+            let mut page = Vec::new();
+            let mut cursor = after;
+            // Reserve room for the response envelope and cursor.
+            let mut remaining = MAX_FRAME - 128;
+            for (sequence, event) in rows {
+                let length = serde_json::to_vec(&event)?.len() + 1;
+                if page.len() == PAGE_SIZE || length > remaining {
+                    ensure!(!page.is_empty(), CoordinatorError::Invalid);
+                    return Ok(Reply::Events {
+                        page,
+                        next: Some(cursor),
+                    });
+                }
+                remaining -= length;
+                cursor = sequence;
+                page.push(event);
+            }
+            Ok(Reply::Events { page, next: None })
+        }
+    }
+}
+
+async fn serve_one(mut stream: UnixStream, token: Uuid, store: &Store) -> Result<()> {
+    check_user(&stream)?;
+    let version = stream.read_u16().await?;
+    let supplied = stream.read_u128().await?;
+    let profile = Uuid::from_u128(stream.read_u128().await?);
+    if version != PROTOCOL {
+        stream.write_u8(1).await?;
+        return Ok(());
+    }
+    if supplied != token.as_u128() || profile.is_nil() {
+        stream.write_u8(2).await?;
+        return Ok(());
+    }
+    stream.write_u8(0).await?;
+    let request = receive(&mut stream).await?;
+    let result = handle(store, profile, request).await.map_err(|error| {
+        if error.downcast_ref() == Some(&StoreError::Conflict) {
+            CoordinatorError::Conflict
+        } else {
+            error
+                .downcast::<CoordinatorError>()
+                .unwrap_or(CoordinatorError::Unavailable)
+        }
+    });
+    let bytes = serde_json::to_vec(&result)?;
+    send(&mut stream, &bytes).await
+}
+
+pub async fn serve(root: &Path) -> Result<()> {
+    private_directory(root)?;
+    let root = root.canonicalize()?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("daemon.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let socket = socket(&root)?;
+    if socket.try_exists()? {
+        fs::remove_file(&socket)?;
+    }
+    let store = Store::open(&root.join("runs.sqlite")).await?;
+    store.recover().await?;
+    let token = Uuid::new_v4();
+    let mut temp = tempfile::NamedTempFile::new_in(&root)?;
+    temp.write_all(token.as_bytes())?;
+    temp.persist(root.join("token"))?;
+    let listener = UnixListener::bind(&socket)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    let mut sweep = tokio::time::interval(Duration::from_secs(1));
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = sweep.tick() => {
+                store.expire_leases().await?;
+            }
+            connection = listener.accept() => {
+                let (stream, _) = connection?;
+                let store = store.clone();
+                tokio::spawn(async move {
+                    match timeout(DEADLINE, serve_one(stream, token, &store)).await {
+                        Ok(Ok(())) => {},
+                        Ok(Err(_)) => eprintln!("Workflow IPC request failed"),
+                        Err(_) => eprintln!("Workflow IPC request timed out"),
+                    }
+                });
+            }
+        }
+    }
+}

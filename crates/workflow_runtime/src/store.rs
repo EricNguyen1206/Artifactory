@@ -172,12 +172,33 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         Ok(commands)
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn owns_run(&self, profile: Uuid, run: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE run=? AND json_extract(graph,'$.profile')=?)",
+        )
+        .bind(run)
+        .bind(profile.to_string())
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn events(&self, run: Uuid, after: u64) -> Result<Vec<(u64, RunEvent)>> {
+        self.event_page(run, after, -1).await
+    }
+
+    pub(crate) async fn event_page(
+        &self,
+        run: Uuid,
+        after: u64,
+        limit: i64,
+    ) -> Result<Vec<(u64, RunEvent)>> {
         let rows = sqlx::query_as::<_, (i64, Json<RunEvent>)>(
-            "SELECT sequence,event FROM events WHERE run=? AND sequence>? ORDER BY sequence",
+            "SELECT sequence,event FROM events WHERE run=? AND sequence>? ORDER BY sequence LIMIT ?",
         )
         .bind(run)
         .bind(i64::try_from(after)?)
+        .bind(limit)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()

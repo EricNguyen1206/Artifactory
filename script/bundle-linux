@@ -96,6 +96,7 @@ if [[ "$(uname -m)" != "aarch64" ]]; then
 fi
 cargo --config .cargo/bundle-config.toml rustc --release --target "${target_triple}" --package wu --bin wu -- -C linker="$CC" -C link-arg=-fuse-ld=lld ${icf_args[@]+"${icf_args[@]}"}
 cargo --config .cargo/bundle-config.toml build --release --target "${target_triple}" --package cli
+cargo --config .cargo/bundle-config.toml build --release --target "${target_triple}" --package workflow_runtime --bin wu-workflow
 # Build remote_server in separate invocation to prevent feature unification from other crates
 # from influencing dynamic libraries required by it.
 if [[ "$remote_server_triple" == "$musl_triple" ]]; then
@@ -133,6 +134,7 @@ wu_dir="${temp_dir}/wu$suffix.app"
 # Binary
 mkdir -p "${wu_dir}/bin" "${wu_dir}/libexec"
 cp "${target_dir}/${target_triple}/release/wu" "${wu_dir}/libexec/wu-editor"
+cp "${target_dir}/${target_triple}/release/wu-workflow" "${wu_dir}/libexec/wu-workflow"
 cp "${target_dir}/${target_triple}/release/cli" "${wu_dir}/bin/wu"
 
 # Libs
