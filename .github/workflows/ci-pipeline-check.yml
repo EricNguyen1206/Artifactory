@@ -100,8 +100,9 @@ jobs:
           key: linux-x86_64-recovery
           cache-on-failure: true
       - name: Verify isolated package regressions
-        shell: python
+        shell: bash
         run: |
+          python3 - <<'PY' | tee "$RUNNER_TEMP/recovery.log"
           import runpy
           import sys
           verify = runpy.run_path("script/verify")
@@ -123,6 +124,25 @@ jobs:
               if outcome != "PASS":
                   print(f"::error::{package} {outcome}")
                   sys.exit(verify["summarize"]([outcome])[1])
+          PY
+          while read -r case_name; do
+            grep -Fx "test $case_name ... ok" "$RUNNER_TEMP/recovery.log" || {
+              echo "::error::Missing successful regression $case_name"
+              exit 1
+            }
+          done <<'CASES'
+          panel::builder::threads::workflow_journeys::youtube
+          tests::console::test_escape_code_processing
+          tests::persistence::test_invert_axis_on_panel_position_change
+          tests::new_process_modal::test_save_debug_scenario_to_file
+          extension_store_test::test_extension_store_with_test_extension
+          wgpu_atlas::tests::before_frame_skips_uploads_for_removed_texture
+          wgpu_atlas::tests::remove_deallocates_tile_space_for_reuse
+          tests::simplified_chinese_strings_are_complete_and_consistent
+          tests::test_no_dangling_icons
+          comfy_recovery_client_id_history_after_lost_post
+          comfy_recovery_parallel_render_and_preview
+          CASES
       - name: Verify generated property assertions execute
         run: |
           fixture=crates/gpui_macros/tests/property_test.rs
@@ -186,7 +206,54 @@ jobs:
           rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
-          key: linux-x86_64-original-scope
+          key: linux-x86_64-artifactory
           cache-on-failure: true
-      - name: Recheck the original development scope
-        run: ./script/verify targeted --base dd39ad879979d9c137e161bc693b89f9d3760412
+      - name: Plan the original development scope
+        id: plan
+        env:
+          BEFORE: dd39ad879979d9c137e161bc693b89f9d3760412
+        run: ./script/verify ci-plan
+      - id: diff
+        if: steps.plan.outputs.diff == 'true'
+        run: ./script/verify ci-phase diff
+      - id: scanner
+        if: steps.plan.outputs.scanner == 'true'
+        run: ./script/verify ci-phase scanner
+      - id: catalog
+        if: steps.plan.outputs.catalog == 'true'
+        run: ./script/verify ci-phase catalog
+      - id: workflow
+        if: steps.plan.outputs.workflow == 'true'
+        run: ./script/verify ci-phase workflow
+      - id: harness
+        if: steps.plan.outputs.harness == 'true'
+        run: ./script/verify ci-phase harness
+      - id: fmt
+        if: steps.plan.outputs.fmt == 'true'
+        timeout-minutes: 3
+        run: ./script/verify ci-phase fmt
+      - id: check
+        if: steps.plan.outputs.check == 'true'
+        timeout-minutes: 15
+        run: ./script/verify ci-phase check
+      - id: clippy
+        if: steps.plan.outputs.clippy == 'true'
+        timeout-minutes: 30
+        run: ./script/verify ci-phase clippy
+      - id: affected
+        if: steps.plan.outputs.affected == 'true'
+        run: ./script/verify ci-phase affected
+      - id: components
+        if: steps.plan.outputs.components == 'true'
+        run: ./script/verify ci-phase components
+      - id: db_client
+        if: steps.plan.outputs.db_client == 'true'
+        run: ./script/verify ci-phase db_client
+      - id: ai_workflow
+        if: steps.plan.outputs.ai_workflow == 'true'
+        run: ./script/verify ci-phase ai_workflow
+      - name: Report scope, timings and counts
+        if: always()
+        env:
+          CI_STEPS: ${{ toJSON(steps) }}
+        run: ./script/verify ci-summary
