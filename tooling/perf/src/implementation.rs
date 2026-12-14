@@ -407,6 +407,27 @@ pub struct PerfReport {
     deltas: HashMap<Importance, PerfDelta>,
 }
 
+#[test]
+fn report_distinguishes_large_and_small_deltas() {
+    let mut report = PerfReport {
+        deltas: HashMap::default(),
+    };
+    assert_eq!(report.to_string(), "(no matching tests)");
+    report.deltas.insert(
+        Importance::Critical,
+        PerfDelta {
+            max: 0.1,
+            mean: 0.02,
+            min: -0.2,
+        },
+    );
+    assert!(
+        report
+            .to_string()
+            .contains("| critical | ↑ 10.0% | ±↑ 2.0% | ↓ 20.0% |")
+    );
+}
+
 impl std::fmt::Display for PerfReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.deltas.is_empty() {

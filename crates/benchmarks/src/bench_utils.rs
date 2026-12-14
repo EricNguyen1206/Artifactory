@@ -5,6 +5,20 @@ pub const RUST_FUNCTION_LINES: usize = 12;
 pub const RUST_FUNCTION_BODY_LINES: usize = 11;
 pub const RUST_MODULE_FOOTER_LINES: usize = 5;
 
+#[test]
+fn generated_files_preserve_line_and_function_counts() {
+    use rand::SeedableRng;
+
+    let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+    for (lines, functions) in [(0, 0), (14, 0), (15, 0), (26, 0), (27, 1), (40, 2)] {
+        let file = random_rust_file(&mut rng, lines);
+        assert_eq!(file.len(), lines);
+        let methods = file.iter().filter(|line| line.starts_with("    pub fn "));
+        assert_eq!(methods.count(), functions);
+        assert!(rust_file_line_count(functions + 1) > lines);
+    }
+}
+
 pub fn rust_file_line_count(function_count: usize) -> usize {
     RUST_MODULE_HEADER_LINES + function_count * RUST_FUNCTION_LINES + RUST_MODULE_FOOTER_LINES
 }

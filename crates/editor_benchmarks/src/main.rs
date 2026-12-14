@@ -18,8 +18,7 @@ struct Args {
     single: bool,
 }
 
-fn parse_args() -> Args {
-    let mut args_iter = std::env::args().skip(1);
+fn parse_args(mut args_iter: impl Iterator<Item = String>) -> Args {
     let mut parsed = Args {
         file: String::new(),
         query: String::new(),
@@ -68,8 +67,25 @@ fn parse_args() -> Args {
     parsed
 }
 
+#[test]
+fn replacement_text_is_not_parsed_as_a_flag() {
+    let args = [
+        "--regex",
+        "file.rs",
+        "-r",
+        "--single",
+        "needle",
+        "--whole-word",
+    ];
+    let parsed = parse_args(args.into_iter().map(String::from));
+    assert_eq!(parsed.replace.as_deref(), Some("--single"));
+    assert_eq!(parsed.file, "file.rs");
+    assert_eq!(parsed.query, "needle");
+    assert!(parsed.regex && parsed.whole_word && !parsed.single);
+}
+
 fn main() {
-    let args = parse_args();
+    let args = parse_args(std::env::args().skip(1));
 
     let file_contents = std::fs::read_to_string(&args.file).expect("failed to read input file");
     let file_len = file_contents.len();

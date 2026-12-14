@@ -43,6 +43,16 @@ struct Args {
     ssh: Option<String>,
 }
 
+#[test]
+fn search_flags_apply_to_multiple_worktrees() -> Result<(), clap::Error> {
+    let args = Args::try_parse_from(["bench", "-q", "a.*b", "--regex", "one", "two"])?;
+    assert_eq!(args.query.as_deref(), Some("a.*b"));
+    assert_eq!(args.worktrees, ["one", "two"]);
+    assert!(args.regex && !args.case_sensitive && !args.include_ignored);
+    assert!(Args::try_parse_from(["bench", "-q"]).is_err());
+    Ok(())
+}
+
 struct BenchmarkRemoteClient;
 impl RemoteClientDelegate for BenchmarkRemoteClient {
     fn ask_password(
