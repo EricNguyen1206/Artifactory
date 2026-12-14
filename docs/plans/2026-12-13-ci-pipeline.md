@@ -33,6 +33,81 @@ Modify script/verify for selection, execution and reports, docs/scan_ui.py for p
 
 Use the PR UI contract job for Python fixtures. First add a named CI test step running `python3 -m unittest -v docs.test_scope docs.test_report docs.test_workflow` with the existing scanner dependencies, keeping catalog coverage. Replace this temporary wiring with T3. Run the named modules for each RED and GREEN revision on an authorized CI branch. Where live dev routing cannot be exercised on a PR, use an isolated CI fixture with the same job definitions and no publishing rights. Never broaden production triggers for a test. Record run URLs, SHAs and counts beside each task. Each commit below includes only that task's files and is separate from push authorization.
 
+## Dev recovery for run 49138934542 (2026-12-14)
+
+Resume here before the remaining pipeline rollout. [Job 151159090176, step 7](https://github.com/EricNguyen1206/Artifactory/actions/runs/49138934542/job/151159090176#step:7:1) failed on `0d7a5a24463e14dcf5b8ca8e33b62584b4e965b7` against `dd39ad879979d9c137e161bc693b89f9d3760412`. Root Cargo files widened targeted verification to the workspace. Of 183 isolated package test commands, 107 passed, four failed compilation, eight reported 13 failing tests and 64 returned SKIP. Clippy failed separately. All 89 Python harness tests passed, including the intentional 0.5 s timeout fixture. The dedicated regression, release build and archive steps never ran.
+
+Use the Global Constraints above. No local builds or heavy tests. Run shell examples below on Actions with the pinned compiler. For local inspection prefix commands with `rtk`. Use a fresh implementer and a different reviewer per group. Before seeing the proposed patch, have the reviewer record a reproduction and expected outcome from the original log. The integrator owns workflow files, Cargo.lock and combined evidence. Keep each group in a separate commit. For each row record the failing and passing SHA, job link, counts, ignored cases and verdict. A zero-match filter is inconclusive.
+
+### R1 — Establish a repeatable Linux check
+
+- [ ] Capture package names, first diagnostic, counts and failing command from the original job. Compare the failed SHA to the previous base on an Ubuntu 24.04 runner. Keep the same checkout depth, dependency setup and Cargo flags for reproduction. Record runner and cache state. Do not assume every failure was introduced by this push.
+- [ ] Use a disposable, read-only Actions job on the authorized CI branch for the focused commands below. The existing `.github/workflows/ci-pipeline-check.yml` covers only a subset. Add regression assertions in `docs/test_workflow.py` for the Linux setup and WASI isolation before changing `.github/workflows/build-linux.yml`. Run `python3 -m unittest -v docs.test_workflow` before and after. Keep production triggers and manual skip policy unchanged.
+
+### R2 — Repair runner dependencies and linker scope
+
+- [ ] Reproduce the three missing-tool errors. Install `ffmpeg` in the shared Linux setup used by both checks. Verify `ffmpeg -version`, `ffprobe -version`, lavfi and libx264 availability. Run `cargo test --locked -p ai_workflow workflow_journeys::youtube` and `cargo test --locked -p workflow_runtime --test media comfy_recovery`. Require both lost-response recovery and parallel render tests to execute. Repeat each whole package separately, including later integration binaries.
+- [ ] Reproduce both atlas failures. Add `mesa-vulkan-drivers` and verify a software Vulkan adapter can be requested with `cargo test --locked -p gpui_wgpu --lib wgpu_atlas::tests`. Require both allocation and removed-texture checks to pass. Preserve the real adapter path.
+- [ ] Reproduce `wasm-component-ld` rejecting `-f` in the nested extension build. Replace global mold flags with `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS` retaining the repository's mangling and Tokio flags. Apply the same scope in `.github/workflows/ci-pipeline-check.yml` when reproducing the extension build. Inspect `.cargo/config.toml` and `crates/extension/src/extension_builder.rs`. Verify the native link uses mold and `wasm32-wasip2` receives no mold flag. Run `cargo test --locked -p extension_host --lib test_extension_store_with_test_extension` with an uncached extension.
+
+### R3 — Make each Cargo package independently testable
+
+For each row, reproduce with `cargo test --locked -p "$package"` in a separate invocation. Apply the smallest dev-dependency change and rerun the identical command. Check `cargo tree -e features -p "$package"` for accidental production dependencies. Update the lockfile only when required and review any delta.
+
+- [ ] `crates/clock/Cargo.toml` — provide workspace `parking_lot` for the test clock.
+- [ ] `components/pages/component_preview/Cargo.toml` — enable `db/test-support` for `open_test_db`.
+- [ ] `crates/fuzzy/Cargo.toml` — enable `path/test-support` for relative path fixtures.
+- [ ] `crates/language_extension/Cargo.toml` — enable `util/test-support` for marked text ranges.
+- [ ] `crates/gpui_macros/Cargo.toml` — keep inspector and add test support on the GPUI dev dependency. Run `cargo test --locked -p gpui_macros --doc property_test` and require two successful doctests. Add `crates/gpui_macros/tests/property_test.rs` for the generated test wrappers. Run `cargo test --locked -p gpui_macros --test property_test` with a deliberately false property in a disposable CI fixture, then with the valid property. Require an observed failure followed by a nonzero pass count. Investigate remaining strategy diagnostics in `crates/gpui_macros/src/gpui_macros.rs` before changing examples.
+
+### R4 — Correct the three debugger fixtures
+
+- [ ] Run the three named filters individually with `cargo test --locked -p debugger_ui --lib "$filter"`. Inspect `assets/settings/default.json` and `components/pages/debugger_ui/src/tests/`. Preserve user defaults.
+- [ ] In `persistence.rs` explicitly arrange the starting dock in `test_invert_axis_on_panel_position_change`. Verify a real horizontal-to-vertical axis change and restored layout.
+- [ ] In `new_process_modal.rs` align both reads in `test_save_debug_scenario_to_file` with the canonical Wu path from the save implementation. Assert a new file under `.wu`, update it, and separately test legacy `.zed` lookup.
+- [ ] In `console.rs` compare narrow and wide layouts for `test_escape_code_processing`. Wrapping is a hypothesis. If confirmed, fix the test viewport and assert ANSI ranges across wrapped and unwrapped lines. Otherwise isolate the parser or display mapping before editing production code. Keep the original text and style assertions.
+- [ ] Rerun all three filters, then the complete `debugger_ui` package.
+
+### R5 — Restore asset and locale checks
+
+- [ ] Reproduce `cargo test --locked -p icons --lib test_no_dangling_icons`. Compare all SVG stems with `IconName` in `crates/icons/src/icons.rs`. Verify the existing `assets/icons/wu_mark.svg` consumer in `components/pages/agent_chat/src/chat_style.rs` and register `WuMark` if confirmed. Require both directions of `cargo test --locked -p icons --lib` to pass.
+- [ ] Run `cargo test --locked -p i18n --lib simplified_chinese_strings_are_complete_and_consistent`. Add a component-only key regression for `source_keys` in `crates/i18n/src/i18n.rs`. Scan both crates and components with existing exclusions. Recompute the difference before changing translations. Verify the install/update folder commands and local extension error in `assets/locales/zh-CN/strings/extensions_ui.json`. Preserve placeholders and reject a synthetic stale key. Run the entire i18n suite.
+
+### R6 — Address Clippy and validate credential lookup behavior
+
+- [ ] Reproduce `./script/clippy -p agent_harness`. In `crates/agent_harness/src/usage.rs`, compute the macOS service name from the borrowed config directory before consuming the option for the fallback path. Remove the redundant clone. Preserve Keychain precedence and default versus custom paths.
+- [ ] Run `cargo test --locked -p agent_harness` with disposable credentials, Linux package Clippy and a macOS compile of the conditional path. Rerun `./script/clippy` for the workspace. Triage each additional diagnostic to a clean exit without suppressing warnings.
+
+### R7 — Resolve incomplete coverage before declaring success
+
+- [ ] Reconstruct the 64 SKIP results by package and target. Confirm 63 reported no tests and `settings_macros` reported only an ignored example. In `crates/settings_macros/src/settings_macros.rs` exercise the derive with a runnable example supplying the expected local MergeFrom trait. Verify `cargo test --locked -p settings_macros --doc` records a real pass.
+- [ ] For each remaining package inspect Cargo targets, platform gating and features. Restore missing test features or add meaningful assertions for required targets. Prefer portable tests of real platform-independent behavior. A linked native run alone cannot clear a Linux SKIP. Check the crate-level gates on `gpui_windows` and `gpui_macos` first. If no portable contract exists, leave the package blocking until a separate reviewed platform policy exists. That policy must use the same explicit package/target mapping in CLI scope and ci-plan, require same-SHA native evidence, and test wrong-platform, stale, absent and successful evidence through ci-phase and ci-summary. Keep every unresolved package PARTIAL. Any proposal to classify a target as inapplicable requires independent evidence and policy review first. Never infer N/A from a zero count or silently exclude a package.
+- [ ] Add cases in `docs/test_report.py` and `docs/test_scope.py` for empty, ignored-only, filtered-only, truncated, missing, failed and passing results. Verify `script/verify` CLI and phased reporting agree on required results. Run `python3 -m unittest -v docs.test_report docs.test_scope docs.test_workflow`. A mixed failure plus empty suite must return 1, a required empty suite alone 2, complete passing evidence 0.
+
+### R8 — Independent acceptance and delivery
+
+- [ ] A fresh reviewer compares the full change with the original failure inventory, including all 12 packages, Clippy and all 64 coverage decisions. Require a failing negative case per fix group. Reject weakened assertions, hidden test skips, feature unification, swallowed failures and unrelated UI changes. Return important findings to the author and re-review the fix.
+- [ ] Use separate read-only Linux validation jobs outside the 40-minute regression job. The original run lasted 92m16s. Keep the approved 90-minute validation budget, measure each stage and use the existing T2–T3 timeout and reporting rules. Timeouts block delivery. Reuse identical checks only for the same SHA, command, environment and base.
+- [ ] On Actions set `BASE` to the verified merge base with the integration target before push. Run `./script/verify targeted --base dd39ad879979d9c137e161bc693b89f9d3760412` for the original scope, then targeted against the actual integration fork and `./script/verify full --base "$BASE"` for workspace impact. Record exact selected packages, omissions, exit codes and summaries. Require each gate to PASS. Run the dedicated `cargo test -p db_client -p ai_workflow` and `cargo build --release -p wu` as in the current job.
+- [ ] After explicit push authorization verify the actual dev SHA, successful job, uploaded Linux archive and extracted CLI startup. The current archive copies only `wu-editor`. Verify the companion `wu-workflow` from `script/bundle-linux` and plugin availability separately before claiming a usable Builder. Keep the Apple Silicon DMG under the existing platform delivery tasks. Neither a manually skipped test nor a green focused job closes the incident.
+
+Planning review on 2026-12-14 — three independent source and log investigations, followed by a separate review against the same job. R3 now verifies generated property tests, R7 addresses platform-specific coverage and R8 separates the workspace budget. No implementation or CI rerun is recorded by this review.
+
+### Recovery implementation record · 2026-12-14
+
+The baseline is the failed job linked above. GitHub still reported dev at `0d7a5a24` during implementation. All entries below are local source changes on `ci/wu-pipeline`. No passing SHA, rerun URL, post-fix counts or artifact exists yet. Leave the acceptance boxes open until the corresponding checks run.
+
+| Scope | Commits | Evidence and checks still needed |
+| --- | --- | --- |
+| R1–R2 | `ea02205e`, `75e46355`, `a93e5567` | Shared Ubuntu prerequisites and native linker scope address YouTube, two ComfyUI cases, two atlas tests and the nested WASI build. Reproduce on the base and failed revisions, then verify all six cases. |
+| R3 | `0ca51484` | Isolated test dependencies for clock, component_preview, fuzzy and language_extension plus gpui_macros. Verify compilation, both examples and the negative and restored property cases. |
+| R4–R6 | `47a2d6b9`, `d2e07c71`, `c5e7218e` | Three debugger fixtures, icon registration, Chinese catalog coverage and the credential path borrow. Require all five named runtime passes, Clippy and macOS evidence. |
+| R7 verification | `bc0e1ecf`, `1cf13075`, `f4c1a53d` | Replaced the ignored settings example and covered missing, incomplete, mixed and contradictory summaries. All 270 baseline Rust result lines used the measured, filtered and timing suffixes. Confirm CLI and phased exit codes on Actions. |
+| R7 remaining 63 packages | `67e48f0b` (6), `8c4b2f7e` (16), `522fa90d` (18), `daa4091a` (4), `a93825ba` (10), `5a36baad` (9) | Added or exposed portable regression cases. Retain native suites. A portable check cannot verify a native GPU, shell or browser. All 64 original SKIPs still need nonzero package results on Linux. |
+| R8 | `f60a6aa9`, `ff3afcab` | Read-only branch jobs require 11 named runtime passes, two doctests, isolated package checks, the negative property and macOS credentials. A separate phased job uses the original base with stage limits and a summary. A 90-minute timeout can interrupt reporting. The exact CLI gates, integration base, dedicated tests, release build and artifact smoke checks remain outstanding. |
+
+Independent static review identified prohibited blocking process calls, a child filter that could run zero tests, incomplete Cargo suffixes and aggregate checks that could miss named regressions. Follow-up commits `d67219b2`, `9845564` and `1361686` use the workspace asynchronous process API and check the child pass count. The verifier and workflow corrections are listed above. No exclusions or pass thresholds were relaxed. Remote execution requires the separate authorization in Global Constraints.
+
 ### Task 0 — Recover from the six-hour timeout
 
 **Files:** crates/auto_update/Cargo.toml, crates/auto_update/src/auto_update.rs and only the files in the pinned formatter diff from job 150692726365.
