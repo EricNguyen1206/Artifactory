@@ -234,7 +234,7 @@ mod worker_scope {
         assert!(check(&grant).is_err());
         assert!(authorize(grant.scope, &grant, &approval, &path).is_err());
         grant.scope = scope;
-        let mut changed = selected.clone();
+        let mut changed = selected;
         changed.host = "elsewhere".into();
         save_connections(&path, &[changed])?;
         assert!(check(&grant).is_err());

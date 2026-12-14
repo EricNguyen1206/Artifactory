@@ -4073,7 +4073,8 @@ mod builder_canvas {
     #[cfg(unix)]
     async fn run_fake_agent(chain_bun: bool, cx: &mut gpui::TestAppContext) -> Result<()> {
         use gpui_tokio::Tokio;
-        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use tokio::process::Command;
         cx.executor().allow_parking();
         let files = ::fs::FakeFs::new(cx.executor());
         let store = cx.update(|cx| {
@@ -4112,17 +4113,17 @@ mod builder_canvas {
                 "--allow-empty",
             ],
         ] {
-            ensure!(
-                Command::new("git")
-                    .current_dir(&project)
-                    .env_clear()
-                    .env("PATH", "/usr/bin:/bin")
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .args(args)
-                    .status()?
-                    .success(),
-                "Prepare fixture"
-            );
+            let mut command = Command::new("git");
+            command
+                .current_dir(&project)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args);
+            let status = cx
+                .update(|cx| Tokio::spawn(cx, async move { command.status().await }))
+                .await??;
+            ensure!(status.success(), "Prepare fixture");
         }
         let script = root.path().join("fake-cli");
         fs::write(
