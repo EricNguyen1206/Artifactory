@@ -283,14 +283,18 @@ jobs:
           pattern: scope-*
           path: ${{ runner.temp }}/scope
       - name: Verify identical plans and all expected results
+        if: always()
         shell: bash
         env:
-          SCOPE_RESULT: ${{ needs.original_scope.result }}
+          CI_STEPS: '{"runners":{"outcome":"${{ needs.original_scope.result }}"}}'
         run: |
           workspace="$RUNNER_TEMP/scope/scope-workspace"
           components="$RUNNER_TEMP/scope/scope-components"
-          cmp "$workspace/wu-plan.json" "$components/wu-plan.json"
+          if ! cmp "$workspace/wu-plan.json" "$components/wu-plan.json" ||
+             [[ ! -s "$workspace/wu-results.jsonl" || ! -s "$components/wu-results.jsonl" ]]; then
+            echo "**PARTIAL** · Missing runner results or inconsistent verification plans for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
           cp "$workspace/wu-plan.json" "$RUNNER_TEMP/wu-plan.json"
           cat "$workspace/wu-results.jsonl" "$components/wu-results.jsonl" > "$RUNNER_TEMP/wu-results.jsonl"
           ./script/verify ci-summary
-          test "$SCOPE_RESULT" = success
