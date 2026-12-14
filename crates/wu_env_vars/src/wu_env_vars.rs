@@ -7,7 +7,7 @@ pub static ZED_STATELESS: LazyLock<bool> = bool_env_var!("ZED_STATELESS");
 
 #[test]
 fn stateless_requires_a_nonempty_value() -> std::io::Result<()> {
-    use std::process::Command;
+    use smol::process::Command;
 
     const EXPECTED: &str = "WU_TEST_EXPECT_STATELESS";
     if let Ok(expected) = std::env::var(EXPECTED) {
@@ -25,15 +25,12 @@ fn stateless_requires_a_nonempty_value() -> std::io::Result<()> {
         if let Some(value) = value {
             child.env("ZED_STATELESS", value);
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "only the synchronous test thread blocks"
-        )]
-        let output = child.output()?;
+        let output = smol::block_on(child.output())?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
     Ok(())

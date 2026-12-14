@@ -17331,6 +17331,7 @@ name = "wu_env_vars"
 version = "0.1.0"
 dependencies = [
  "env_var",
+ "smol",
 ]
 
 [[package]]

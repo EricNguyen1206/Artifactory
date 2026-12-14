@@ -16,3 +16,6 @@ default = []
 
 [dependencies]
 env_var.workspace = true
+
+[dev-dependencies]
+smol.workspace = true
