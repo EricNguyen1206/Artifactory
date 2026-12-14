@@ -9,5 +9,8 @@ fs.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 
+[dev-dependencies]
+smol.workspace = true
+
 [lints]
 workspace = true

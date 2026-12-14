@@ -4504,6 +4504,7 @@ dependencies = [
  "fs",
  "gpui",
  "gpui_platform",
+ "smol",
 ]
 
 [[package]]
@@ -17149,6 +17150,7 @@ dependencies = [
  "fs",
  "gpui_platform",
  "settings",
+ "smol",
  "worktree",
 ]
 
