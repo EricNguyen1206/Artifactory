@@ -326,6 +326,44 @@ impl Coordinator {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    pub async fn start_test_server(&self) -> Result<tokio::task::JoinHandle<Result<()>>> {
+        ensure!(
+            self.remote.is_none() && self.helper.is_none(),
+            "expected a local test coordinator"
+        );
+        let root = self.root.clone();
+        let mut server = tokio::spawn(async move { serve(&root).await });
+        // SQLite recovery can outlast the normal client retry window on busy CI runners.
+        let ready = async {
+            loop {
+                match self.call(Request::Ping).await {
+                    Ok(Reply::Ready) => return Ok(()),
+                    Ok(_) => anyhow::bail!("Unexpected coordinator ping response"),
+                    Err(error)
+                        if error.downcast_ref::<CoordinatorError>()
+                            == Some(&CoordinatorError::Unavailable) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        let result = tokio::select! {
+            stopped = &mut server => {
+                stopped??;
+                anyhow::bail!("Test coordinator stopped before becoming ready");
+            }
+            result = timeout(Duration::from_secs(15), ready) => result.context("Test coordinator startup timed out").flatten(),
+        };
+        if let Err(error) = result {
+            server.abort();
+            return Err(error);
+        }
+        Ok(server)
+    }
+
     pub async fn launch(root: &Path, profile: Uuid, helper: &Path) -> Result<Self> {
         let mut client = Self::new(root, profile)?;
         let output = timeout(

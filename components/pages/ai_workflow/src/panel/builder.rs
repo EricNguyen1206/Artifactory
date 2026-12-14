@@ -3576,7 +3576,7 @@ mod builder_canvas {
         let mut launch = state.launch()?;
         let path = root.path().join("runtime");
         let client = client::Coordinator::new(&path, launch.revision.profile)?;
-        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let server = client.start_test_server().await?;
         let first = file_node("input")?;
         let mut second = file_node("second")?;
         std::fs::write(root.path().join("input"), "immutable")?;
@@ -4490,7 +4490,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         launch.revision = graph;
         let path = root.path().join("runtime");
         let client = client::Coordinator::new(&path, launch.revision.profile)?;
-        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let server = client.start_test_server().await?;
         let approved = ApprovedRun::new(launch, root.path().to_owned(), None)?;
         let mut activity = Activity::default();
         let mut packets = Vec::new();
@@ -4555,7 +4555,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         std::fs::write(root.path().join("AGENTS.md"), "  hello   \n  world  ")?;
         let path = root.path().join("runtime");
         let client = crate::client::Coordinator::new(&path, launch.revision.profile)?;
-        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let server = client.start_test_server().await?;
         let approved = crate::client::ApprovedRun::new(launch, root.path().to_owned(), None)?;
         let report = approved
             .execute(
@@ -4669,7 +4669,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         std::fs::write(root.path().join("notes.md"), "notes")?;
         let path = root.path().join("runtime");
         let client = client::Coordinator::new(&path, launch.revision.profile)?;
-        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let server = client.start_test_server().await?;
         let approved = ApprovedRun::new(launch, root.path().to_owned(), None)?;
         let report = approved
             .execute(client.clone(), CancellationToken::new(), |_| {})
@@ -4748,7 +4748,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         let approved = ApprovedRun::new(state.launch()?, root.path().to_owned(), None)?;
         let path = root.path().join("runtime");
         let client = client::Coordinator::new(&path, scope.profile)?;
-        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let server = client.start_test_server().await?;
         let run = approved.submit(&client).await?;
         assert_eq!(client.pending(run).await?.len(), 3);
         client.cancel(run).await?;
@@ -4813,8 +4813,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
             })
             .context("approve the brief before scripting")?;
         let client = client::Coordinator::new(&root.path().join("runtime"), scope.profile)?;
-        let path = root.path().join("runtime");
-        let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
+        let server = client.start_test_server().await?;
         let provider = ProviderRef {
             profile: scope.profile,
             harness: agent_harness::HarnessId::ClaudeCode,
