@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sudo apt-get update -qq
+sudo apt-get install -y -qq \
+  rsync gcc g++ make cmake clang lld mold llvm pkg-config \
+  libasound2-dev libfontconfig-dev libgit2-dev libglib2.0-dev \
+  libssl-dev libva-dev libvulkan1 mesa-vulkan-drivers libwayland-dev \
+  libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev \
+  libsqlite3-dev libstdc++-14-dev ffmpeg
