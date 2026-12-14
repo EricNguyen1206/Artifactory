@@ -60,6 +60,12 @@ channel=$(<RELEASE_CHANNEL)
 export ZED_RELEASE_CHANNEL="${channel}"
 popd
 
+dmg_only=${WU_DMG_ONLY:-0}
+if [[ "$dmg_only" = 1 && ( "$channel" != dev || "$target_dir" != release || "$local_install" = true ) ]]; then
+    echo "WU_DMG_ONLY requires a dev channel release build without local installation" >&2
+    exit 1
+fi
+
 export ZED_BUNDLE=true
 export CARGO_BUNDLE_SKIP_BUILD=true
 
@@ -95,15 +101,16 @@ rustup target add $target_triple
 
 echo "Compiling wu binaries"
 if [[ "$target_dir" = "release" ]]; then
-    cargo --config .cargo/bundle-config.toml rustc ${build_flag} --package wu --bin wu --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
+    cargo --config .cargo/bundle-config.toml rustc ${build_flag} --timings --package wu --bin wu --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
     cargo --config .cargo/bundle-config.toml build ${build_flag} --package cli --target $target_triple
 else
     cargo --config .cargo/bundle-config.toml build ${build_flag} ${zed_features} --package wu --package cli --target $target_triple
 fi
 cargo --config .cargo/bundle-config.toml build ${build_flag} --package workflow_runtime --bin wu-workflow --target "$target_triple"
-# Build remote_server in separate invocation to prevent feature unification from other crates
-# from influencing dynamic libraries required by it.
-cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple
+if [[ "$dmg_only" != 1 ]]; then
+    # Build separately to avoid unifying the server's features with the app.
+    cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple
+fi
 
 echo "Creating application bundle"
 pushd crates/wu
@@ -330,7 +337,7 @@ cp target/${target_triple}/${target_dir}/wu "${app_path}/Contents/MacOS/wu"
 cp target/${target_triple}/${target_dir}/wu-workflow "${app_path}/Contents/MacOS/wu-workflow"
 cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
 
-if [[ "$target_dir" = "release" && -n "${CI:-}${BUNDLE_DSYM:-}" ]]; then
+if [[ "$dmg_only" != 1 && "$target_dir" = "release" && -n "${CI:-}${BUNDLE_DSYM:-}" ]]; then
     dsym_path="target/${target_triple}/${target_dir}/Wu.dSYM"
     rm -rf "$dsym_path" "${dsym_path}.zip"
     # Use rustc's dSYM when split-debuginfo produced one, otherwise build it.
@@ -345,11 +352,17 @@ fi
 
 if [[ "$target_dir" = "release" && "$local_install" != true ]]; then
     strip -x "${app_path}/Contents/MacOS/wu" "${app_path}/Contents/MacOS/cli"
-    strip -x "target/${target_triple}/${target_dir}/remote_server"
+    if [[ "$dmg_only" != 1 ]]; then
+        strip -x "target/${target_triple}/${target_dir}/remote_server"
+    fi
 fi
 
 sign_binary "${app_path}/Contents/MacOS/wu-workflow"
 sign_app_binaries
+
+if [[ "$dmg_only" = 1 ]]; then
+    exit 0
+fi
 
 sign_binary "target/$target_triple/release/remote_server"
 gzip -f --stdout --best target/$target_triple/release/remote_server > target/wu-remote-server-macos-$arch_suffix.gz

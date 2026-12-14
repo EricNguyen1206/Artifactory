@@ -76,6 +76,9 @@ class WorkflowTests(unittest.TestCase):
                          "shasum -a 256 -c", "wu-dev-macos-aarch64", "retention-days: 14",
                          "if-no-files-found: error"):
             self.assertIn(required, mac)
+        self.assertIn('WU_DMG_ONLY: "1"', mac)
+        self.assertNotIn("WU_DMG_ONLY", WORKFLOW.with_name("release.yml").read_text())
+        self.assertTrue(runpy.run_path(str(ROOT / "script/verify"))["harness_path"]("script/bundle-mac"))
         self.assertNotIn("secrets.", mac)
         self.assertNotIn("contents: write", mac)
         self.assertLess(mac.index("hdiutil verify"), mac.index("actions/upload-artifact"))
