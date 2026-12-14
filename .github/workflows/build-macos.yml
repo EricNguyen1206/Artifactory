@@ -49,7 +49,7 @@ jobs:
           for binary in wu cli wu-workflow; do
             path="$app/Contents/MacOS/$binary"
             test -x "$path"
-            lipo -verify_arch arm64 "$path"
+            lipo "$path" -verify_arch arm64
           done
           codesign --verify --deep --strict --verbose=2 "$app"
           python3 - "$app/Contents/MacOS/wu" <<'PY'

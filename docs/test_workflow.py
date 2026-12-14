@@ -72,7 +72,7 @@ class WorkflowTests(unittest.TestCase):
                          "script/bundle-mac aarch64-apple-darwin", "Wu-aarch64.dmg",
                          "hdiutil verify", "hdiutil attach -readonly", "hdiutil detach",
                          "Wu Dev.app", "me.farshed.Wu-Dev", "wu-workflow",
-                         "codesign --verify --deep --strict", "lipo -verify_arch arm64",
+                         "codesign --verify --deep --strict", 'lipo "$path" -verify_arch arm64',
                          "shasum -a 256 -c", "wu-dev-macos-aarch64", "retention-days: 14",
                          "if-no-files-found: error"):
             self.assertIn(required, mac)
