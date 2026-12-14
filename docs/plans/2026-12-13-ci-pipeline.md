@@ -166,6 +166,11 @@ Local evidence for T1 and T2 uses a restricted PATH with Python, temporary Git r
 
 ### Task 4 — Build and smoke-test both downloads
 
+**Apple Silicon progress, 2026-12-15.** The dev entry gates parallel Linux and macOS jobs on validation. The CI branch also exercises the same read-only `.github/workflows/build-macos.yml` before promotion. The first cold build timed out compiling the separately distributed server. `WU_DMG_ONLY=1` now limits dev packaging to the app and disk image. Stable releases still build the server and symbols.
+
+- [x] [Apple Silicon job 151925964864](https://github.com/EricNguyen1206/Artifactory/actions/runs/49354955659/job/151925964864) on `a4c17b78` verified the mounted DMG, bundle ID, arm64 editor, CLI and workflow helper, strict signature, editor help and SHA-256. The ad-hoc signed DMG has no Apple notarization. The host GUI and interactive migration remain unverified.
+- [ ] Verify the complete branch run and resulting dev downloads. The first successful DMG job shared a run with Linux test failures during coordinator startup. Test fixtures now wait for a Ping/Ready exchange before submitting work.
+
 **Files:** .github/workflows/build-linux.yml, .github/workflows/linux-artifact.yml, script/ci-linux-deps, script/ci-smoke, script/bundle-mac, script/verify, docs/test_workflow.py.
 
 **Interfaces:** linux-artifact.yml accepts required workflow_call boolean `run_unit_tests` and returns `artifact_url` and `status`. The macOS job exposes the same outputs. `script/ci-smoke linux ARCHIVE` and `script/ci-smoke macos DMG` exit 0/1/2.
