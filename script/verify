@@ -292,6 +292,7 @@ def run_check(command: list[str], dry_run: bool, *, timeout_seconds: float | Non
     python_tests = command[:3] == ["python3", "-m", "unittest"]
     passed = failed = ignored = 0
     observed = incomplete = timed_out = False
+    cargo_suite_open = False
     code = None
     started = time.monotonic()
 
@@ -329,13 +330,20 @@ def run_check(command: list[str], dry_run: bool, *, timeout_seconds: float | Non
                             record["diagnostic_package"] = match[1]
                     if cargo_tests:
                         if re.match(r"running \d+ tests?\b", clean):
-                            incomplete = True
-                        match = re.match(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", clean)
+                            # A later suite cannot supply a missing result for this one.
+                            incomplete |= cargo_suite_open
+                            cargo_suite_open = True
+                        match = re.match(
+                            r"test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored\b",
+                            clean,
+                        )
                         if match:
-                            observed, incomplete = True, False
+                            observed, cargo_suite_open = True, False
                             passed += int(match[1])
                             failed += int(match[2])
                             ignored += int(match[3])
+                        elif clean.startswith("test result:"):
+                            incomplete = True
                     if python_tests:
                         if match := re.match(r"Ran (\d+) tests? in ", clean):
                             passed = int(match[1])
@@ -361,7 +369,7 @@ def run_check(command: list[str], dry_run: bool, *, timeout_seconds: float | Non
     if code or failed:
         return finish("BLOCKED" if command == SCANNER and code == 2 else "FAIL")
     if cargo_tests or python_tests:
-        if incomplete:
+        if incomplete or cargo_suite_open:
             return finish("BLOCKED", "Incomplete test output")
         print(f"{passed} passed, {ignored} ignored")
         if passed <= 0:
@@ -453,6 +461,17 @@ def phase_rows(plan_path: Path, path: Path):
                 stopped = True
                 break
             status = record["status"]
+            if status == "PASS" and (command[:2] == ["cargo", "test"]
+                                     or command[:3] == ["python3", "-m", "unittest"]):
+                counts = [record.get(key) for key in ("passed", "failed", "ignored")]
+                if any(type(count) is not int or count < 0 for count in counts):
+                    yield phase, "PARTIAL", "—", markdown(f"{command_package(command)} · Invalid test counts")
+                    stopped = True
+                    continue
+                elif record["failed"]:
+                    status = "FAIL"
+                elif not record["passed"]:
+                    status = "PARTIAL"
             if status == "PASS" and (record["package"] != command_package(command)
                                      or record["exit_code"] != 0):
                 yield phase, "PARTIAL", "—", "Result does not match command"

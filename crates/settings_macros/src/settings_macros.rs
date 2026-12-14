@@ -12,11 +12,37 @@ use syn::{
 ///
 /// # Example
 ///
-/// ```ignore
-/// #[derive(Clone, MergeFrom)]
+/// ```standalone_crate
+/// mod merge_from {
+///     pub trait MergeFrom {
+///         fn merge_from(&mut self, other: &Self);
+///     }
+///
+///     impl MergeFrom for Option<u32> {
+///         fn merge_from(&mut self, other: &Self) {
+///             if other.is_some() {
+///                 *self = *other;
+///             }
+///         }
+///     }
+/// }
+///
+/// use merge_from::MergeFrom;
+///
+/// #[derive(settings_macros::MergeFrom)]
 /// struct MySettings {
-///     field1: Option<String>,
-///     field2: SomeOtherSettings,
+///     width: Option<u32>,
+///     height: Option<u32>,
+/// }
+///
+/// fn main() {
+///     let mut settings = MySettings { width: Some(80), height: Some(24) };
+///     settings.merge_from(&MySettings { width: Some(100), height: None });
+///     assert_eq!(settings.width, Some(100));
+///     assert_eq!(settings.height, Some(24));
+///     settings.merge_from(&MySettings { width: None, height: Some(40) });
+///     assert_eq!(settings.width, Some(100));
+///     assert_eq!(settings.height, Some(40));
 /// }
 /// ```
 #[proc_macro_derive(MergeFrom)]

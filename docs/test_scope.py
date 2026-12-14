@@ -144,6 +144,36 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(affected({path}, graph), ({"a", "b", "c", "new"}, set()))
 
+    def test_doctest_only_and_unit_targets_required_in_both_modes(self):
+        graph = {"packages": [
+            {"name": name, "manifest_path": f"crates/{name}/Cargo.toml",
+             "targets": [{"test": unit, "doctest": doc}]}
+            for name, unit, doc in (("a", True, False), ("settings_macros", False, True),
+                                    ("disabled", False, False))
+        ]}
+        self.write("Cargo.toml")
+        self.write("cargo", f"#!/bin/sh\necho '{json.dumps(graph)}'\n")
+        Path("cargo").chmod(0o755)
+        self.git("add", ".")
+        self.git("commit", "-qm", "stub")
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        with patch.dict(os.environ, PATH=f"{Path.cwd()}:{os.environ['PATH']}"):
+            for package in graph["packages"]:
+                self.write(f"crates/{package['name']}/src/lib.rs")
+            for workspace in (False, True):
+                if workspace:
+                    self.write("Cargo.lock")
+                with self.subTest(workspace=workspace):
+                    cli = self.cli("targeted")
+                    self.assertEqual(cli.returncode, 0, cli.stderr)
+                    plan = self.verify["ci_plan"](base)
+                    expected = [["cargo", "test", "--locked", "-p", name]
+                                for name in ("a", "settings_macros")]
+                    self.assertEqual(self.verify["phase_commands"](plan, "affected"), expected)
+                    for command in expected:
+                        self.assertIn("$ " + " ".join(command), cli.stdout)
+                    self.assertIn("N/A disabled has no test targets", cli.stdout)
+
     def test_untracked_workspace_member(self):
         self.write("Cargo.toml", '[workspace]\nmembers = ["crates/*"]')
         self.git("add", "Cargo.toml")

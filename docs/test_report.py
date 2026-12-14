@@ -22,7 +22,7 @@ class ReportTests(unittest.TestCase):
         for directory in ("script", "crates/a"):
             (self.root / directory).mkdir(parents=True)
         (self.root / "Cargo.toml").touch()
-        self.executable("script/clippy", "touch side-effect")
+        self.executable("script/clippy", "touch .git/side-effect")
         self.executable("cargo", """
 case "$1" in
 metadata) if test -n "$GRAPH"; then echo "$GRAPH"; exit 0; fi; echo '{"packages":[{"name":"a","manifest_path":"crates/a/Cargo.toml"}]}' ;;
@@ -197,6 +197,11 @@ esac
             self.assertIn("2 passed, 0 failed, 1 ignored", summary.read_text())
             results = Path(runner, "wu-results.jsonl")
             rows = [json.loads(line) for line in results.read_text().splitlines()]
+            for counts, code in (({"passed": None}, 2), ({"passed": 0}, 2), ({"failed": 1}, 1)):
+                with self.subTest(counts=counts):
+                    modified = [*rows[:-1], dict(rows[-1], **counts)]
+                    results.write_text("".join(json.dumps(row) + "\n" for row in modified))
+                    self.verify(code, "ci-summary", **env)
             rows[-1]["package"] = "unrelated"
             results.write_text("".join(json.dumps(row) + "\n" for row in rows))
             self.verify(2, "ci-summary", **env)
@@ -238,6 +243,41 @@ esac
         for output in ("", "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured"):
             self.assertIn("PARTIAL", self.verify(2, OUTPUT=output))
 
+    def test_required_package_evidence_in_cli_and_phases(self):
+        passed = "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored"
+        empty = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored"
+        failed = "running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored"
+        with tempfile.TemporaryDirectory() as runner:
+            env = dict(RUNNER_TEMP=runner, GITHUB_STEP_SUMMARY=str(Path(runner, "summary")),
+                       BEFORE=subprocess.check_output(
+                           ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
+                       ).strip())
+            self.verify(0, "ci-plan", **env)
+            plan = json.loads(Path(runner, "wu-plan.json").read_text())
+            for phase in plan["phases"]:
+                if phase != "affected":
+                    self.verify(0, "ci-phase", phase, OUTPUT=passed, **env)
+            results = Path(runner, "wu-results.jsonl")
+            other_phases = results.read_text()
+            self.verify(2, "ci-summary", **env)
+            for output, code in (
+                ("", 2),
+                (empty, 2),
+                ("running 1 test\ntest result: ok. 0 passed; 0 failed; 1 ignored", 2),
+                (empty + "; 0 measured; 1 filtered out", 2),
+                (passed + "\nrunning 2 tests", 2),
+                ("running 2 tests\n" + passed, 2),
+                (passed + "\ntest result: ok. 1 passed;", 2),
+                (failed + "\n" + empty, 1),
+                (failed + "\nrunning 2 tests", 1),
+                (empty + "\n" + passed, 0),
+            ):
+                with self.subTest(output=output):
+                    self.verify(code, "targeted", OUTPUT=output)
+                    results.write_text(other_phases)
+                    self.verify(code, "ci-phase", "affected", OUTPUT=output, **env)
+                    self.verify(code, "ci-summary", **env)
+
     def test_mixed_suites(self):
         output = "\n".join(
             f"test result: \033[32mok\033[0m. {count} passed; 0 failed; 1 ignored; 0 measured"
@@ -276,7 +316,7 @@ esac
 
     def test_dry_run(self):
         self.assertIn("Planned only", self.verify(0, "--dry-run", CHECK="1"))
-        self.assertFalse((self.root / "side-effect").exists())
+        self.assertFalse((self.root / ".git/side-effect").exists())
 
     def test_quick(self):
         report = self.verify(0, "quick")
