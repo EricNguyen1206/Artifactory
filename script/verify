@@ -291,7 +291,7 @@ def run_check(command: list[str], dry_run: bool, *, timeout_seconds: float | Non
     cargo_tests = command[:2] == ["cargo", "test"]
     python_tests = command[:3] == ["python3", "-m", "unittest"]
     passed = failed = ignored = 0
-    observed = incomplete = timed_out = False
+    observed = incomplete = timed_out = suite_failed = False
     expected_tests = None
     code = None
     started = time.monotonic()
@@ -333,12 +333,17 @@ def run_check(command: list[str], dry_run: bool, *, timeout_seconds: float | Non
                             # A later suite cannot supply a missing result for this one.
                             incomplete |= expected_tests is not None
                             expected_tests = int(match[1])
+                        suite_failed |= clean.startswith("test result: FAILED.")
                         match = re.match(
                             r"test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored\b"
                             r"(?:; (\d+) measured\b)?",
                             clean,
                         )
                         if match:
+                            # Preserve known failures even if the rest of the summary was cut off.
+                            if not re.fullmatch(r"(?:; \d+ filtered out)?(?:; finished in \d+(?:\.\d+)?s)?",
+                                                clean[match.end():].rstrip()):
+                                incomplete = True
                             counts = [int(count) for count in match.groups("0")]
                             if expected_tests is not None and sum(counts) != expected_tests:
                                 incomplete = True
@@ -370,6 +375,8 @@ def run_check(command: list[str], dry_run: bool, *, timeout_seconds: float | Non
     # Some Git versions also set the difference bit for clean new files.
     if command[:4] == ["git", "diff", "--no-index", "--check"] and code == 1:
         code = 0
+    if suite_failed and not failed:
+        return finish("FAIL", "Cargo reported FAILED without a positive failure count")
     if code or failed:
         return finish("BLOCKED" if command == SCANNER and code == 2 else "FAIL")
     if cargo_tests or python_tests:
