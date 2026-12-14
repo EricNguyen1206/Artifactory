@@ -183,6 +183,10 @@ jobs:
 
   original_scope:
     needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [workspace, components]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -206,7 +210,7 @@ jobs:
           rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
-          key: linux-x86_64-artifactory
+          key: linux-x86_64-scope-${{ matrix.group }}
           cache-on-failure: true
       - name: Plan the original development scope
         id: plan
@@ -214,46 +218,79 @@ jobs:
           BEFORE: dd39ad879979d9c137e161bc693b89f9d3760412
         run: ./script/verify ci-plan
       - id: diff
-        if: steps.plan.outputs.diff == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.diff == 'true'
         run: ./script/verify ci-phase diff
       - id: scanner
-        if: steps.plan.outputs.scanner == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.scanner == 'true'
         run: ./script/verify ci-phase scanner
       - id: catalog
-        if: steps.plan.outputs.catalog == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.catalog == 'true'
         run: ./script/verify ci-phase catalog
       - id: workflow
-        if: steps.plan.outputs.workflow == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.workflow == 'true'
         run: ./script/verify ci-phase workflow
       - id: harness
-        if: steps.plan.outputs.harness == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.harness == 'true'
         run: ./script/verify ci-phase harness
       - id: fmt
-        if: steps.plan.outputs.fmt == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.fmt == 'true'
         timeout-minutes: 3
         run: ./script/verify ci-phase fmt
       - id: check
-        if: steps.plan.outputs.check == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.check == 'true'
         timeout-minutes: 15
         run: ./script/verify ci-phase check
       - id: clippy
-        if: steps.plan.outputs.clippy == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.clippy == 'true'
         timeout-minutes: 30
         run: ./script/verify ci-phase clippy
       - id: affected
-        if: steps.plan.outputs.affected == 'true'
+        if: matrix.group == 'workspace' && steps.plan.outputs.affected == 'true'
         run: ./script/verify ci-phase affected
       - id: components
-        if: steps.plan.outputs.components == 'true'
+        if: matrix.group == 'components' && steps.plan.outputs.components == 'true'
         run: ./script/verify ci-phase components
       - id: db_client
-        if: steps.plan.outputs.db_client == 'true'
+        if: matrix.group == 'components' && steps.plan.outputs.db_client == 'true'
         run: ./script/verify ci-phase db_client
       - id: ai_workflow
-        if: steps.plan.outputs.ai_workflow == 'true'
+        if: matrix.group == 'components' && steps.plan.outputs.ai_workflow == 'true'
         run: ./script/verify ci-phase ai_workflow
-      - name: Report scope, timings and counts
+      - name: Save scope and results
         if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope-${{ matrix.group }}
+          path: |
+            ${{ runner.temp }}/wu-plan.json
+            ${{ runner.temp }}/wu-results.jsonl
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  scope_summary:
+    needs: original_scope
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: scope-*
+          path: ${{ runner.temp }}/scope
+      - name: Verify identical plans and all expected results
+        shell: bash
         env:
-          CI_STEPS: ${{ toJSON(steps) }}
-        run: ./script/verify ci-summary
+          SCOPE_RESULT: ${{ needs.original_scope.result }}
+        run: |
+          workspace="$RUNNER_TEMP/scope/scope-workspace"
+          components="$RUNNER_TEMP/scope/scope-components"
+          cmp "$workspace/wu-plan.json" "$components/wu-plan.json"
+          cp "$workspace/wu-plan.json" "$RUNNER_TEMP/wu-plan.json"
+          cat "$workspace/wu-results.jsonl" "$components/wu-results.jsonl" > "$RUNNER_TEMP/wu-results.jsonl"
+          ./script/verify ci-summary
+          test "$SCOPE_RESULT" = success
