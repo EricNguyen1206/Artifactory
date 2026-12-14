@@ -1246,7 +1246,7 @@ impl BuilderState {
     fn choices(&self) -> Vec<(String, Result<Node>)> {
         let mut choices = vec![("File · AGENTS.md".into(), file_node("AGENTS.md"))];
         if let Some(library) = &self.library {
-            choices.extend(library.latest().into_iter().map(|(id, version, draft)| {
+            choices.extend(library.latest().map(|(id, version, draft)| {
                 (
                     format!("My Nodes · {}", draft.name),
                     library.instantiate(id, version),
