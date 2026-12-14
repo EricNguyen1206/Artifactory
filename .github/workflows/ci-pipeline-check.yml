@@ -73,3 +73,120 @@ jobs:
           echo "### Regression checks · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           echo "Job status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Scope: UI, harness, formatting and auto_update only." >> "$GITHUB_STEP_SUMMARY"
+
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C symbol-mangling-version=v0 --cfg tokio_unstable -C link-arg=-fuse-ld=mold"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: ./script/ci-linux-deps
+      - name: Check the toolchain and media codecs
+        run: |
+          rustup show active-toolchain
+          ffmpeg -version
+          ffprobe -version
+          ffmpeg -v error -f lavfi -i color=size=64x64:rate=1 -frames:v 1 -c:v libx264 -f null -
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x86_64-recovery
+          cache-on-failure: true
+      - name: Verify isolated package regressions
+        shell: python
+        run: |
+          import runpy
+          import sys
+          verify = runpy.run_path("script/verify")
+          packages = (
+              "clock", "component_preview", "fuzzy", "language_extension",
+              "gpui_macros", "settings_macros", "gpui_wgpu", "icons", "i18n",
+              "debugger_ui", "extension_host", "ai_workflow", "workflow_runtime",
+              "agent_harness",
+          )
+          for package in packages:
+              print(f"::group::{package}", flush=True)
+              try:
+                  outcome = verify["run_check"](
+                      ["cargo", "test", "--locked", "-p", package], False,
+                      timeout_seconds=1200,
+                  )
+              finally:
+                  print("::endgroup::", flush=True)
+              if outcome != "PASS":
+                  print(f"::error::{package} {outcome}")
+                  sys.exit(verify["summarize"]([outcome])[1])
+      - name: Verify generated property assertions execute
+        run: |
+          fixture=crates/gpui_macros/tests/property_test.rs
+          cp "$fixture" "$RUNNER_TEMP/property_test.rs"
+          trap 'cp "$RUNNER_TEMP/property_test.rs" "$fixture"' EXIT
+          sed -i "s/assert!((1\.\.10)/assert!(!(1..10)/" "$fixture"
+          if cargo test --locked -p gpui_macros --test property_test > "$RUNNER_TEMP/property.log" 2>&1; then
+            echo "::error::Invalid property unexpectedly passed"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/property.log"
+          grep -F "custom_strategy_limits_generated_values ... FAILED" "$RUNNER_TEMP/property.log"
+      - name: Check restored property tests and examples
+        run: |
+          set -o pipefail
+          cargo test --locked -p gpui_macros --test property_test | tee "$RUNNER_TEMP/valid.log"
+          grep -F "test result: ok. 2 passed" "$RUNNER_TEMP/valid.log"
+          cargo test --locked -p gpui_macros --doc property_test | tee "$RUNNER_TEMP/examples.log"
+          grep -F "test result: ok. 2 passed" "$RUNNER_TEMP/examples.log"
+      - name: Check agent harness lints
+        timeout-minutes: 30
+        run: ./script/clippy -p agent_harness
+
+  macos_credentials:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the linker configured for Apple Silicon
+        run: brew list lld >/dev/null 2>&1 || brew install lld
+      - name: Check macOS credential service selection
+        shell: bash
+        run: |
+          cargo test --locked -p agent_harness --lib relocated_config_dirs_get_their_own_keychain_service | tee "$RUNNER_TEMP/service.log"
+          grep -F "test result: ok. 1 passed" "$RUNNER_TEMP/service.log"
+
+  original_scope:
+    needs: [verify, recovery]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C symbol-mangling-version=v0 --cfg tokio_unstable -C link-arg=-fuse-ld=mold"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install scanner and Linux dependencies
+        run: |
+          python3 -m pip install tree-sitter==0.27.0 tree-sitter-rust==0.24.2 tree-sitter-typescript==0.23.2
+          ./script/ci-linux-deps
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x86_64-original-scope
+          cache-on-failure: true
+      - name: Recheck the original development scope
+        run: ./script/verify targeted --base dd39ad879979d9c137e161bc693b89f9d3760412
