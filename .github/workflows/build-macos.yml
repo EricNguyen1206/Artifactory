@@ -1,0 +1,84 @@
+name: Build Wu Dev for Apple Silicon
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      DMG: target/aarch64-apple-darwin/release/Wu-aarch64.dmg
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check channel and Apple Silicon toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(cat crates/wu/RELEASE_CHANNEL)" = dev
+          df -h "$GITHUB_WORKSPACE"
+          brew list lld >/dev/null 2>&1 || brew install lld
+          rustup show active-toolchain
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-aarch64-dev-bundle
+          cache-on-failure: true
+      - name: Bundle Wu Dev and the workflow runtime
+        run: script/bundle-mac aarch64-apple-darwin
+      - name: Verify the read-only disk image and executable startup
+        shell: bash
+        run: |
+          hdiutil verify "$DMG"
+          mount_point=$(mktemp -d "$RUNNER_TEMP/wu.XXXXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "$DMG"
+          trap 'hdiutil detach "$mount_point"' EXIT
+          app="$mount_point/Wu Dev.app"
+          identifier=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
+          test "$identifier" = me.farshed.Wu-Dev
+          for binary in wu cli wu-workflow; do
+            path="$app/Contents/MacOS/$binary"
+            test -x "$path"
+            lipo -verify_arch arm64 "$path"
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"
+          python3 - "$app/Contents/MacOS/wu" <<'PY'
+          import subprocess
+          import sys
+          result = subprocess.run([sys.argv[1], "--help"], check=True, timeout=30,
+                                  stdout=subprocess.PIPE, text=True)
+          if "Usage: wu" not in result.stdout:
+              sys.exit("Unexpected Wu help output")
+          print(result.stdout)
+          PY
+          hdiutil detach "$mount_point"
+          trap - EXIT
+          cd "$(dirname "$DMG")"
+          shasum -a 256 Wu-aarch64.dmg > Wu-aarch64.dmg.sha256
+          shasum -a 256 -c Wu-aarch64.dmg.sha256
+      - name: Upload verified disk image and checksum
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: wu-dev-macos-aarch64
+          path: |
+            ${{ env.DMG }}
+            ${{ env.DMG }}.sha256
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+      - name: Link the development download
+        env:
+          URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          echo "[Wu Dev for Apple Silicon]($URL) · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Ad-hoc signed. This development build has no Apple notarization." >> "$GITHUB_STEP_SUMMARY"
+          cat "$DMG.sha256" >> "$GITHUB_STEP_SUMMARY"

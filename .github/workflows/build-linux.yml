@@ -1,4 +1,4 @@
-name: Build Linux (Artifactory)
+name: Build Linux and macOS (Artifactory)
 
 on:
   push:
@@ -32,13 +32,17 @@ env:
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C symbol-mangling-version=v0 --cfg tokio_unstable -C link-arg=-fuse-ld=mold"
 
 jobs:
-  build_linux_x86_64:
+  validate_dev:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install system build dependencies
         run: ./script/ci-linux-deps
@@ -52,7 +56,7 @@ jobs:
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
         with:
-          key: linux-x86_64-artifactory
+          key: linux-x86_64-validation
           cache-on-failure: true
 
       - name: Install scanner dependencies
@@ -76,6 +80,39 @@ jobs:
           else
             ./script/verify full
           fi
+
+  build_macos:
+    needs: validate_dev
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-macos.yml
+
+  build_linux_x86_64:
+    needs: validate_dev
+    if: >-
+      !cancelled() && (needs.validate_dev.result == 'success' ||
+      (needs.validate_dev.result == 'skipped' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install system build dependencies
+        run: ./script/ci-linux-deps
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x86_64-artifactory
+          cache-on-failure: true
 
       - name: Run unit tests (db_client & ai_workflow)
         if: ${{ inputs.skip_tests != true }}

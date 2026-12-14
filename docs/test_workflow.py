@@ -92,7 +92,7 @@ class WorkflowTests(unittest.TestCase):
         step = next(step for step in workflow.split("      - name: ")
                     if "./script/verify targeted" in step)
         self.assertIn("BEFORE: ${{ github.event.before }}", step)
-        selection = textwrap.dedent(step.split("run: |\n", 1)[1])
+        selection = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n\n", 1)[0])
 
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

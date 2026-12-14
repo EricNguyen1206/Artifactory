@@ -166,6 +166,10 @@ jobs:
         timeout-minutes: 30
         run: ./script/clippy -p agent_harness
 
+  macos_bundle:
+    needs: verify
+    uses: ./.github/workflows/build-macos.yml
+
   macos_credentials:
     runs-on: macos-15
     timeout-minutes: 20
