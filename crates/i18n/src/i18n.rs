@@ -688,20 +688,20 @@ mod tests {
         result
     }
 
-    fn source_keys() -> BTreeMap<String, BTreeSet<PathBuf>> {
+    fn source_keys(root: &Path) -> BTreeMap<String, BTreeSet<PathBuf>> {
         let string = r#""((?s:[^"\\]|\\.)*)""#;
         let plain = Regex::new(&format!(r"\b(?:t|n)!\(\s*{string}")).unwrap();
         let contextual = Regex::new(&format!(r"\btc!\(\s*{string}\s*,\s*{string}")).unwrap();
-        let crates = repository_root().join("crates");
+        let i18n_directory = root.join("crates/i18n");
         let mut keys = BTreeMap::<String, BTreeSet<PathBuf>>::new();
-        for entry in walkdir::WalkDir::new(&crates)
-            .into_iter()
-            .filter_entry(|entry| {
-                let name = entry.file_name();
-                name != "target" && entry.path() != crates.join("i18n")
-            })
-            .filter_map(Result::ok)
-        {
+        let sources = ["crates", "components"].into_iter().flat_map(|directory| {
+            walkdir::WalkDir::new(root.join(directory))
+                .into_iter()
+                .filter_entry(|entry| {
+                    entry.file_name() != "target" && entry.path() != i18n_directory
+                })
+        });
+        for entry in sources.filter_map(Result::ok) {
             let path = entry.path();
             if path.extension().is_none_or(|extension| extension != "rs") {
                 continue;
@@ -709,7 +709,7 @@ mod tests {
             let Ok(source) = std::fs::read_to_string(path) else {
                 continue;
             };
-            let relative_path = path.strip_prefix(&crates).unwrap_or(path).to_path_buf();
+            let relative_path = path.strip_prefix(root).unwrap_or(path).to_path_buf();
             for captures in plain.captures_iter(&source) {
                 keys.entry(unescape_rust_string(&captures[1]))
                     .or_default()
@@ -739,8 +739,41 @@ mod tests {
     }
 
     #[test]
+    fn source_keys_include_components_and_reject_stale_translations() -> std::io::Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path();
+        for (directory, source) in [
+            ("crates/example/src", r#"t!("Crate only")"#),
+            ("components/pages/example/src", r#"t!("Component only")"#),
+            ("components/target", r#"t!("Stale")"#),
+            ("crates/i18n/src", r#"t!("Stale")"#),
+        ] {
+            let directory = root.join(directory);
+            std::fs::create_dir_all(&directory)?;
+            std::fs::write(directory.join("example.rs"), source)?;
+        }
+        let directory = root.join("assets/locales/zh-CN/strings");
+        std::fs::create_dir_all(&directory)?;
+        let path = directory.join("example.json");
+        std::fs::write(
+            &path,
+            r#"{"Crate only":"仅限库","Component only":"仅限组件","Stale":"过时"}"#,
+        )?;
+        assert_eq!(
+            translation_problems(root),
+            [format!("{}: \"Stale\" is not used anywhere", path.display())]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn simplified_chinese_strings_are_complete_and_consistent() {
-        let directory = repository_root().join("assets/locales/zh-CN/strings");
+        let problems = translation_problems(&repository_root());
+        assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    }
+
+    fn translation_problems(root: &Path) -> Vec<String> {
+        let directory = root.join("assets/locales/zh-CN/strings");
         let mut translations = BTreeMap::<String, (String, PathBuf)>::new();
         let mut problems = Vec::new();
 
@@ -768,7 +801,7 @@ mod tests {
             }
         }
 
-        let used = source_keys();
+        let used = source_keys(root);
         for (key, files) in &used {
             if !translations.contains_key(key) {
                 let files = files
@@ -787,7 +820,7 @@ mod tests {
             }
         }
 
-        assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+        problems
     }
 
     const ACTIONS_MISSING_FROM_MACOS_RELEASE: &[&str] = &[
