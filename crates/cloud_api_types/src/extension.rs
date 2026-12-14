@@ -83,7 +83,11 @@ pub struct GetExtensionsResponse {
 fn deprecated_capabilities_keep_their_wire_names() {
     for (name, capability, deprecated) in [
         ("agent-servers", ExtensionProvides::AgentServers, true),
-        ("language-servers", ExtensionProvides::LanguageServers, false),
+        (
+            "language-servers",
+            ExtensionProvides::LanguageServers,
+            false,
+        ),
     ] {
         assert_eq!(name.parse::<ExtensionProvides>(), Ok(capability));
         assert_eq!(capability.to_string(), name);

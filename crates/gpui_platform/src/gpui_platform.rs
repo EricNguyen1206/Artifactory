@@ -104,7 +104,9 @@ fn headless_platform_exposes_one_primary_display() {
     let [display] = displays.as_slice() else {
         panic!("expected one headless display, got {}", displays.len());
     };
-    let primary = platform.primary_display().expect("headless primary display");
+    let primary = platform
+        .primary_display()
+        .expect("headless primary display");
     assert!(primary.id() == display.id());
     assert!(primary.uuid().expect("headless display UUID").is_nil());
     assert_eq!(

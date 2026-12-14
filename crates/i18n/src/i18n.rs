@@ -761,7 +761,10 @@ mod tests {
         )?;
         assert_eq!(
             translation_problems(root),
-            [format!("{}: \"Stale\" is not used anywhere", path.display())]
+            [format!(
+                "{}: \"Stale\" is not used anywhere",
+                path.display()
+            )]
         );
         Ok(())
     }

@@ -262,6 +262,9 @@ impl RenderOnce for WindowControl {
 
 #[test]
 fn maximize_and_restore_use_distinct_window_controls() {
-    assert_eq!(WindowControlType::Maximize.icon(), IconName::GenericMaximize);
+    assert_eq!(
+        WindowControlType::Maximize.icon(),
+        IconName::GenericMaximize
+    );
     assert_eq!(WindowControlType::Restore.icon(), IconName::GenericRestore);
 }

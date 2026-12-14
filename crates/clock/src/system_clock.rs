@@ -51,3 +51,17 @@ impl SystemClock for FakeSystemClock {
         self.state.lock().now
     }
 }
+
+#[test]
+fn fake_clock_advances_from_the_last_explicit_time() {
+    use std::time::Duration;
+
+    let clock = FakeSystemClock::new();
+    let start = clock.utc_now();
+    clock.advance(Duration::from_secs(10));
+    assert_eq!(clock.utc_now(), start + Duration::from_secs(10));
+
+    clock.set_now(start);
+    clock.advance(Duration::from_millis(250));
+    assert_eq!(clock.utc_now(), start + Duration::from_millis(250));
+}
