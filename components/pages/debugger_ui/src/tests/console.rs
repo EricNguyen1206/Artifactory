@@ -5,7 +5,7 @@ use crate::{
 };
 use dap::requests::StackTrace;
 use editor::{DisplayPoint, display_map::DisplayRow};
-use gpui::{BackgroundExecutor, TestAppContext, VisualTestContext};
+use gpui::{BackgroundExecutor, TestAppContext, VisualTestContext, px};
 use project::{FakeFs, Project};
 use serde_json::json;
 use tests::{init_test, init_test_workspace};
@@ -326,11 +326,27 @@ async fn test_escape_code_processing(executor: BackgroundExecutor, cx: &mut Test
                     .as_str()
             );
 
-            let text_highlights = editor.update(cx, |editor, cx| {
-                let mut text_highlights = editor.all_text_highlights(window, cx).into_iter().flat_map(|(_, ranges)| ranges).collect::<Vec<_>>();
-                text_highlights.sort_by_key(|hl| hl.start);
-                text_highlights
-            });
+            let mut highlights_at_width = |width| {
+                editor.update(cx, |editor, cx| {
+                    editor.display_map.update(cx, |map, cx| {
+                        map.set_wrap_width(Some(px(width)), cx);
+                    });
+                    let mut text_highlights = editor
+                        .all_text_highlights(window, cx)
+                        .into_iter()
+                        .flat_map(|(_, ranges)| ranges)
+                        .collect::<Vec<_>>();
+                    text_highlights.sort_by_key(|range| range.start);
+                    let background_highlights = editor
+                        .all_text_background_highlights(window, cx)
+                        .into_iter()
+                        .map(|(range, _)| range)
+                        .collect::<Vec<_>>();
+                    let snapshot = editor.display_snapshot(cx);
+                    (text_highlights, background_highlights, snapshot)
+                })
+            };
+            let (text_highlights, background_highlights, wide) = highlights_at_width(1000.);
             pretty_assertions::assert_eq!(
                 text_highlights,
                 [
@@ -344,15 +360,25 @@ async fn test_escape_code_processing(executor: BackgroundExecutor, cx: &mut Test
                 ]
             );
 
-            let background_highlights = editor.update(cx, |editor, cx| {
-                editor.all_text_background_highlights(window, cx).into_iter().map(|(range, _)| range).collect::<Vec<_>>()
-            });
             pretty_assertions::assert_eq!(
                 background_highlights,
-                [
-                    DisplayPoint::new(DisplayRow(8), 0)..DisplayPoint::new(DisplayRow(9), 0),
-                ]
-            )
+                [DisplayPoint::new(DisplayRow(8), 0)..DisplayPoint::new(DisplayRow(9), 0)]
+            );
+
+            let (wrapped_text, wrapped_background, narrow) = highlights_at_width(120.);
+            assert!(narrow.max_point().row() > wide.max_point().row());
+            for (wrapped, unwrapped) in [
+                (wrapped_text, text_highlights),
+                (wrapped_background, background_highlights),
+            ] {
+                assert_eq!(wrapped.len(), unwrapped.len());
+                for (actual, expected) in wrapped.into_iter().zip(unwrapped) {
+                    pretty_assertions::assert_eq!(
+                        actual.start.to_point(&narrow)..actual.end.to_point(&narrow),
+                        expected.start.to_point(&wide)..expected.end.to_point(&wide)
+                    );
+                }
+            }
         })
         .unwrap();
 }

@@ -214,8 +214,9 @@ async fn test_save_debug_scenario_to_file(executor: BackgroundExecutor, cx: &mut
         })
         .unwrap();
 
+    assert!(!fs.is_file(path!("/project/.zed/debug.json").as_ref()).await);
     let debug_json_content = fs
-        .load(path!("/project/.zed/debug.json").as_ref())
+        .load(path!("/project/.wu/debug.json").as_ref())
         .await
         .expect("debug.json should exist")
         .lines()
@@ -278,7 +279,7 @@ async fn test_save_debug_scenario_to_file(executor: BackgroundExecutor, cx: &mut
         ]"#};
 
     let debug_json_content = fs
-        .load(path!("/project/.zed/debug.json").as_ref())
+        .load(path!("/project/.wu/debug.json").as_ref())
         .await
         .expect("debug.json should exist")
         .lines()

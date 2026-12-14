@@ -7,9 +7,10 @@ use crate::{
     tests::{init_test, init_test_workspace, start_debug_session},
 };
 use dap::{StoppedEvent, StoppedEventReason, messages::Events};
-use gpui::{BackgroundExecutor, TestAppContext, VisualTestContext};
+use gpui::{Axis, BackgroundExecutor, TestAppContext, VisualTestContext};
 use project::{FakeFs, Project};
 use serde_json::json;
+use settings::SettingsStore;
 use util::path;
 use workspace::{Panel, dock::DockPosition};
 
@@ -19,6 +20,11 @@ async fn test_invert_axis_on_panel_position_change(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.debugger.get_or_insert_default().dock = Some(DockPosition::Bottom.into());
+        });
+    });
 
     let fs = FakeFs::new(executor.clone());
     fs.insert_tree(
@@ -66,37 +72,42 @@ async fn test_invert_axis_on_panel_position_change(
         })
         .unwrap();
 
-    assert_eq!(
-        dock_position,
-        DockPosition::Bottom,
-        "Default dock position should be bottom for debug panel"
-    );
+    assert_eq!(dock_position, DockPosition::Bottom);
 
-    let pre_serialized_layout = debug_panel
-        .read_with(cx, |panel, cx| {
-            panel
-                .active_session()
-                .unwrap()
-                .read(cx)
-                .running_state()
-                .read(cx)
-                .serialized_layout(cx)
-        })
-        .panes;
+    let layout = |panel: &DebugPanel, cx: &gpui::App| {
+        panel
+            .active_session()
+            .expect("active debug session")
+            .read(cx)
+            .running_state()
+            .read(cx)
+            .serialized_layout(cx)
+            .panes
+    };
+    let pre_serialized_layout = debug_panel.read_with(cx, layout);
+    assert!(matches!(
+        pre_serialized_layout,
+        SerializedPaneLayout::Group {
+            axis: Axis::Horizontal,
+            ..
+        }
+    ));
 
-    let post_serialized_layout = debug_panel
-        .update_in(cx, |panel, window, cx| {
-            panel.set_position(DockPosition::Right, window, cx);
-
-            panel
-                .active_session()
-                .unwrap()
-                .read(cx)
-                .running_state()
-                .read(cx)
-                .serialized_layout(cx)
-        })
-        .panes;
+    debug_panel.update_in(cx, |panel, window, cx| {
+        panel.set_position(DockPosition::Right, window, cx);
+    });
+    cx.run_until_parked();
+    let post_serialized_layout = debug_panel.update_in(cx, |panel, window, cx| {
+        assert_eq!(panel.position(window, cx), DockPosition::Right);
+        layout(panel, cx)
+    });
+    assert!(matches!(
+        post_serialized_layout,
+        SerializedPaneLayout::Group {
+            axis: Axis::Vertical,
+            ..
+        }
+    ));
 
     let pre_panes = pre_serialized_layout.in_order();
     let post_panes = post_serialized_layout.in_order();
@@ -129,4 +140,17 @@ async fn test_invert_axis_on_panel_position_change(
             }
         }
     }
+
+    debug_panel.update_in(cx, |panel, window, cx| {
+        panel.set_position(DockPosition::Bottom, window, cx);
+    });
+    cx.run_until_parked();
+    let restored_layout = debug_panel.update_in(cx, |panel, window, cx| {
+        assert_eq!(panel.position(window, cx), DockPosition::Bottom);
+        layout(panel, cx)
+    });
+    assert_eq!(
+        serde_json::to_value(restored_layout).expect("serialize restored layout"),
+        serde_json::to_value(pre_serialized_layout).expect("serialize initial layout")
+    );
 }
