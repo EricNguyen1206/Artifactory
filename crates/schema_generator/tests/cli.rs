@@ -1,4 +1,4 @@
-use std::process::Command;
+use smol::process::Command;
 
 #[test]
 fn schema_names_select_the_corresponding_json_document() -> anyhow::Result<()> {
@@ -7,13 +7,11 @@ fn schema_names_select_the_corresponding_json_document() -> anyhow::Result<()> {
         ("icon_theme", "IconThemeFamilyContent"),
         ("project", "ProjectSettingsContent"),
     ] {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "only the synchronous test thread blocks"
-        )]
-        let output = Command::new(env!("CARGO_BIN_EXE_schema_generator"))
-            .arg(name)
-            .output()?;
+        let output = smol::block_on(
+            Command::new(env!("CARGO_BIN_EXE_schema_generator"))
+                .arg(name)
+                .output(),
+        )?;
         assert!(
             output.status.success(),
             "{}",
