@@ -81,6 +81,12 @@ jobs:
         if: ${{ inputs.skip_tests != true }}
         run: cargo test -p db_client -p ai_workflow
 
+      - name: Reclaim test build space before compiling the release
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          rm -rf -- "$GITHUB_WORKSPACE/target/debug"
+          df -h "$GITHUB_WORKSPACE"
+
       - name: Build wu release binary
         run: cargo build --release -p wu
 

@@ -52,6 +52,14 @@ class WorkflowTests(unittest.TestCase):
                     self.assertIn("--cfg tokio_unstable", line)
                     self.assertIn("-C link-arg=-fuse-ld=mold", line)
 
+    def test_linux_reclaims_test_outputs_before_release(self):
+        workflow = WORKFLOW.read_text()
+        tests = workflow.index("run: cargo test -p db_client -p ai_workflow")
+        cleanup = workflow.index('rm -rf -- "$GITHUB_WORKSPACE/target/debug"')
+        build = workflow.index("run: cargo build --release -p wu")
+        self.assertLess(tests, cleanup)
+        self.assertLess(cleanup, build)
+
     def test_matrix(self):
         workflow = WORKFLOW.read_text()
         self.assertIn('branches:\n      - dev\n    paths-ignore:\n      - ".agents/**"\n'
