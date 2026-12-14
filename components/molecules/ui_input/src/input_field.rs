@@ -53,6 +53,10 @@ impl Focusable for InputField {
     }
 }
 
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
 impl InputField {
     pub fn new(window: &mut Window, cx: &mut App, placeholder_text: &str) -> Self {
         let editor_factory = crate::ERASED_EDITOR_FACTORY
@@ -120,7 +124,7 @@ impl InputField {
     }
 
     pub fn is_empty(&self, cx: &App) -> bool {
-        self.editor().text(cx).trim().is_empty()
+        is_blank(&self.editor().text(cx))
     }
 
     pub fn editor(&self) -> &Arc<dyn ErasedEditor> {
@@ -278,4 +282,11 @@ impl Component for InputField {
             ])])
             .into_any_element()
     }
+}
+
+#[test]
+fn whitespace_only_fields_are_empty_but_zero_is_a_value() {
+    assert!(is_blank(""));
+    assert!(is_blank(" \t\u{2003}"));
+    assert!(!is_blank(" 0 "));
 }

@@ -733,3 +733,9 @@ fn completion_replace_range(snapshot: &BufferSnapshot, anchor: &Anchor) -> Optio
         None
     }
 }
+
+#[test]
+fn style_completion_keeps_digits_and_underscores_inside_identifiers() {
+    assert!("px_2".chars().all(|c| !is_not_identifier_char(c)));
+    assert!(".() ".chars().all(is_not_identifier_char));
+}

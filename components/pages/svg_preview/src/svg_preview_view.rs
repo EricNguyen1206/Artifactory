@@ -371,3 +371,10 @@ impl Item for SvgPreviewView {
 
     fn to_item_events(_event: &Self::Event, _f: &mut dyn FnMut(workspace::item::ItemEvent)) {}
 }
+
+#[test]
+fn svg_preview_checks_only_the_final_extension_case_insensitively() {
+    assert!(SvgPreviewView::is_svg_path(Path::new("icon.dark.SvG")));
+    assert!(!SvgPreviewView::is_svg_path(Path::new("icon.svg.png")));
+    assert!(!SvgPreviewView::is_svg_path(Path::new("svg")));
+}

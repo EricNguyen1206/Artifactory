@@ -443,3 +443,11 @@ pub(crate) fn render_basics_page(cx: &mut App) -> impl IntoElement {
 
     page.child(render_worktree_auto_trust_switch(&mut tab_index, cx))
 }
+
+#[test]
+fn switching_appearance_preserves_theme_family() {
+    let pair = Some(("Catppuccin Latte", "Catppuccin Mocha"));
+    assert_eq!(get_theme_family_themes("Catppuccin Latte"), pair);
+    assert_eq!(get_theme_family_themes("Catppuccin Mocha"), pair);
+    assert_eq!(get_theme_family_themes("Custom Dark"), None);
+}

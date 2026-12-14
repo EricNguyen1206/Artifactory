@@ -95,6 +95,10 @@ struct LineEndingSelectorDelegate {
 }
 
 impl LineEndingSelectorDelegate {
+    fn choices() -> Vec<LineEnding> {
+        vec![LineEnding::Unix, LineEnding::Windows]
+    }
+
     fn new(
         line_ending_selector: WeakEntity<LineEndingSelector>,
         buffer: Entity<Buffer>,
@@ -106,7 +110,7 @@ impl LineEndingSelectorDelegate {
             buffer,
             project,
             line_ending,
-            matches: vec![LineEnding::Unix, LineEnding::Windows],
+            matches: Self::choices(),
             selected_index: 0,
         }
     }
@@ -193,4 +197,14 @@ impl PickerDelegate for LineEndingSelectorDelegate {
 
         Some(list_item)
     }
+}
+
+#[test]
+fn line_ending_choices_pair_display_labels_with_buffer_values() {
+    let choices = LineEndingSelectorDelegate::choices();
+    let labels_and_values: Vec<_> = choices
+        .iter()
+        .map(|ending| (ending.label(), ending.as_str()))
+        .collect();
+    assert_eq!(labels_and_values, [("LF", "\n"), ("CRLF", "\r\n")]);
 }

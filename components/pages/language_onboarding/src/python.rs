@@ -99,3 +99,17 @@ impl ToolbarItemView for BasedPyrightBanner {
         ToolbarItemLocation::Hidden
     }
 }
+
+#[test]
+fn basedpyright_banner_requires_server_and_respects_dismissal() {
+    let mut banner = BasedPyrightBanner {
+        dismissed: false,
+        have_basedpyright: false,
+        _subscriptions: [Subscription::new(|| {})],
+    };
+    assert!(!banner.onboarding_banner_enabled());
+    banner.have_basedpyright = true;
+    assert!(banner.onboarding_banner_enabled());
+    banner.dismissed = true;
+    assert!(!banner.onboarding_banner_enabled());
+}

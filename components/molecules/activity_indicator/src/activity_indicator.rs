@@ -646,14 +646,7 @@ impl ActivityIndicator {
                 )
                 .to_string(),
             };
-            let single_line_message = message
-                .lines()
-                .filter_map(|line| {
-                    let line = line.trim();
-                    if line.is_empty() { None } else { Some(line) }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
+            let single_line_message = single_line_message(&message);
             let mut altered_message = single_line_message != message;
             let truncated_message = truncate_and_trailoff(
                 &single_line_message,
@@ -765,6 +758,15 @@ impl ActivityIndicator {
 }
 
 impl EventEmitter<Event> for ActivityIndicator {}
+
+fn single_line_message(message: &str) -> String {
+    message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 const MAX_MESSAGE_LEN: usize = 50;
 
@@ -901,4 +903,11 @@ impl StatusItemView for ActivityIndicator {
         // Activity indicator auto-hides when there's no work to display.
         None
     }
+}
+
+#[test]
+fn health_message_folds_nonempty_lines_without_collapsing_internal_spaces() {
+    let message = "  first\r\n \n second  part ";
+    assert_eq!(single_line_message(message), "first second  part");
+    assert_eq!(single_line_message(" \n\t"), "");
 }

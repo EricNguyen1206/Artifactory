@@ -42,7 +42,7 @@ fn zed_prompt_renderer(
             _level: level,
             message: cx.new(|cx| Markdown::new(SharedString::new(message), None, None, cx)),
             actions: actions.iter().map(|a| a.label().to_string()).collect(),
-            cancel_action_id: actions.iter().position(PromptButton::is_cancel),
+            cancel_action_id: cancel_action_id(actions),
             focus: cx.focus_handle(),
             active_action_id: 0,
             detail: detail
@@ -52,6 +52,10 @@ fn zed_prompt_renderer(
     });
 
     handle.with_view(renderer, window, cx)
+}
+
+fn cancel_action_id(actions: &[PromptButton]) -> Option<usize> {
+    actions.iter().position(PromptButton::is_cancel)
 }
 
 pub struct ZedPromptRenderer {
@@ -213,4 +217,11 @@ impl Focusable for ZedPromptRenderer {
     fn focus_handle(&self, _: &crate::App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+#[test]
+fn cancellation_uses_button_role_even_for_localized_labels() {
+    let actions = [PromptButton::new("Cancel"), PromptButton::cancel("Annuler")];
+    assert_eq!(cancel_action_id(&actions), Some(1));
+    assert_eq!(cancel_action_id(&[PromptButton::new("Cancel")]), None);
 }

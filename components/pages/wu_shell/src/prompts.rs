@@ -116,3 +116,18 @@ pub fn confirm_quit(window: &mut Window, cx: &mut App) -> oneshot::Receiver<usiz
         cx,
     )
 }
+
+#[test]
+fn launch_errors_group_directories_and_skip_empty_groups() {
+    let mut errors = HashMap::default();
+    errors.insert(io::ErrorKind::PermissionDenied, vec![]);
+    errors.insert(
+        io::ErrorKind::NotFound,
+        vec![Path::new("config"), Path::new("data")],
+    );
+    let kind = io::ErrorKind::NotFound;
+    assert_eq!(
+        launch_error_details(errors),
+        format!("{kind} when creating directories [\"config\", \"data\"]")
+    );
+}

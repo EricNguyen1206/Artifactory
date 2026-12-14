@@ -319,3 +319,14 @@ impl PickerDelegate for EncodingSelectorDelegate {
         )
     }
 }
+
+#[test]
+fn encoding_choices_are_sorted_and_unique_across_aliases() {
+    let names: Vec<_> = available_encodings().iter().map(|enc| enc.name()).collect();
+    assert!(names.is_sorted_by(|left, right| left < right));
+    assert!(names.contains(&"UTF-8"));
+    assert!(names.contains(&"windows-1252"));
+    assert!(!names.contains(&"ISO-8859-1"));
+    assert!(!names.contains(&encoding_rs::REPLACEMENT.name()));
+    assert!(!names.contains(&encoding_rs::X_USER_DEFINED.name()));
+}

@@ -64,6 +64,12 @@ struct EditorPreview {
     pending_update: Task<()>,
 }
 
+fn max_visible_rows(viewport_height: Pixels) -> u32 {
+    const MIN_LINE_HEIGHT_PX: Pixels = px(6.0);
+    const SCROLL_MARGIN: u32 = 2;
+    (viewport_height / MIN_LINE_HEIGHT_PX).ceil() as u32 + SCROLL_MARGIN
+}
+
 impl EditorPreview {
     fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let preview_editor = cx.new(|cx: &mut Context<Editor>| {
@@ -204,10 +210,7 @@ impl EditorPreview {
         self.message = None; // show the preview editor
         self.current_path = buffer.read(cx).file().map(|file| file.path().clone());
 
-        const MIN_LINE_HEIGHT_PX: Pixels = px(6.0);
-        const MARGIN: u32 = 2; // scrolling can offset things;
-        let max_visible_rows =
-            (window.viewport_size().height / MIN_LINE_HEIGHT_PX).ceil() as u32 + MARGIN;
+        let max_visible_rows = max_visible_rows(window.viewport_size().height);
 
         self.preview_editor.update(cx, |editor, cx| {
             let focus_row = highlight
@@ -368,4 +371,10 @@ impl EditorPreview {
                     .occlude(),
             )
     }
+}
+
+#[test]
+fn preview_reserves_scroll_margin_and_rounds_up_partial_rows() {
+    assert_eq!(max_visible_rows(px(60.0)), 12);
+    assert_eq!(max_visible_rows(px(60.5)), 13);
 }

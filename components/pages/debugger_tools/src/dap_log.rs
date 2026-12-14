@@ -99,6 +99,13 @@ struct RpcMessages {
     last_init_message_kind: Option<MessageKind>,
 }
 
+fn is_initialization_command(command: &str) -> bool {
+    matches!(
+        command,
+        "attach" | "launch" | "initialize" | "configurationDone"
+    )
+}
+
 impl RpcMessages {
     const MESSAGE_QUEUE_LIMIT: usize = 255;
 
@@ -257,12 +264,7 @@ impl LogStore {
             return;
         };
 
-        let is_init_seq = command.as_ref().is_some_and(|command| {
-            matches!(
-                command.as_ref(),
-                "attach" | "launch" | "initialize" | "configurationDone"
-            )
-        });
+        let is_init_seq = command.as_deref().is_some_and(is_initialization_command);
 
         let kind = match io_kind {
             IoKind::StdOut | IoKind::StdErr => MessageKind::Receive,
@@ -1157,4 +1159,13 @@ impl LogStore {
                 .into()
         })
     }
+}
+
+#[test]
+fn initialization_log_includes_both_session_start_modes_but_excludes_runtime_requests() {
+    for command in ["attach", "launch", "initialize", "configurationDone"] {
+        assert!(is_initialization_command(command));
+    }
+    assert!(!is_initialization_command("continue"));
+    assert!(!is_initialization_command("disconnect"));
 }

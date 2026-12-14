@@ -125,3 +125,17 @@ impl ToolbarItemView for Breadcrumbs {
         self.pane_focused = pane_focused;
     }
 }
+
+#[gpui::test]
+fn breadcrumbs_stay_hidden_without_an_active_item(cx: &mut gpui::TestAppContext) {
+    cx.add_empty_window().update(|window, cx| {
+        let breadcrumbs = cx.new(|_| Breadcrumbs::new());
+        breadcrumbs.update(cx, |breadcrumbs, cx| {
+            breadcrumbs.pane_focus_update(true, window, cx);
+            assert_eq!(
+                breadcrumbs.set_active_pane_item(None, window, cx),
+                ToolbarItemLocation::Hidden
+            );
+        });
+    });
+}

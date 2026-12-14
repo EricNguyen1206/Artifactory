@@ -1191,3 +1191,12 @@ impl PickerDelegate for ToolchainSelectorDelegate {
         )
     }
 }
+
+#[test]
+fn toolchain_paths_are_relative_only_inside_the_worktree() {
+    let relative = |path: &'static str| {
+        ToolchainSelectorDelegate::relativize_path(path.into(), Path::new("app"), PathStyle::Unix)
+    };
+    assert_eq!(relative("app/bin").as_str(), "./bin");
+    assert_eq!(relative("apple/bin").as_str(), "apple/bin");
+}

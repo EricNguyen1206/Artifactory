@@ -251,3 +251,18 @@ impl Component for StatusToast {
             .into_any_element()
     }
 }
+
+#[gpui::test]
+fn persistent_toasts_keep_their_action_without_auto_dismissal(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let transient = StatusToast::new("Saved", cx, |toast, _| toast);
+        assert!(ToastView::auto_dismiss(transient.read(cx)));
+        assert!(ToastView::action(transient.read(cx)).is_none());
+
+        let persistent = StatusToast::new("Failed", cx, |toast, _| {
+            toast.auto_dismiss(false).action("Retry", |_, _| {})
+        });
+        assert!(!ToastView::auto_dismiss(persistent.read(cx)));
+        assert!(ToastView::action(persistent.read(cx)).is_some());
+    });
+}

@@ -33,3 +33,15 @@ impl RenderOnce for PanelTab {
         div()
     }
 }
+
+#[test]
+fn panel_tab_actions_can_be_built_by_keybindings() -> gpui::Result<()> {
+    use gpui::Action;
+
+    let next = NextPanelTab::build(Default::default())?;
+    let previous = PreviousPanelTab::build(Default::default())?;
+    assert_eq!(next.name(), "panel::NextPanelTab");
+    assert_eq!(previous.name(), "panel::PreviousPanelTab");
+    assert!(!next.partial_eq(previous.as_ref()));
+    Ok(())
+}

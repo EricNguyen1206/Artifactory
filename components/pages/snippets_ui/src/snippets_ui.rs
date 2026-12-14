@@ -367,3 +367,12 @@ impl PickerDelegate for ScopeSelectorDelegate {
         )
     }
 }
+
+#[test]
+fn only_global_scope_uses_the_snippets_filename() {
+    for (scope, stem) in [("global", "snippets"), ("rust", "rust")] {
+        let file = ScopeFileName::from(ScopeName(scope.into()));
+        assert_eq!(file.with_extension(), format!("{stem}.json"));
+        assert_eq!(ScopeName::from(ScopeFileName(stem.into())).0, scope);
+    }
+}
