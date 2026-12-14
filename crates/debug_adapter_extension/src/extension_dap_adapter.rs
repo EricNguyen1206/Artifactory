@@ -35,15 +35,19 @@ impl ExtensionDapAdapter {
                 "Failed to read debug adapter schema for {debug_adapter_name} (from path: `{schema_path:?}`)"
             )
         })?;
-        let schema = serde_json::Value::from_str(&schema).with_context(|| {
-            format!("Debug adapter schema for {debug_adapter_name} is not a valid JSON")
-        })?;
+        let schema = parse_schema(&debug_adapter_name, &schema)?;
         Ok(Self {
             extension,
             debug_adapter_name,
             schema,
         })
     }
+}
+
+fn parse_schema(debug_adapter_name: &str, schema: &str) -> Result<serde_json::Value> {
+    serde_json::Value::from_str(schema).with_context(|| {
+        format!("Debug adapter schema for {debug_adapter_name} is not a valid JSON")
+    })
 }
 
 /// An adapter that allows an [`dap::adapters::DapDelegate`] to be used as a [`WorktreeDelegate`].
@@ -118,4 +122,14 @@ impl DebugAdapter for ExtensionDapAdapter {
             .dap_request_kind(self.debug_adapter_name.clone(), config.clone())
             .await
     }
+}
+
+#[test]
+fn invalid_schema_identifies_the_adapter() -> Result<()> {
+    let schema = parse_schema("example", r#"{"type":"object"}"#)?;
+    assert_eq!(schema, serde_json::json!({"type": "object"}));
+    let error = parse_schema("example", "{").expect_err("incomplete JSON");
+    assert!(error.to_string().contains("example"));
+    assert!(error.downcast_ref::<serde_json::Error>().is_some());
+    Ok(())
 }

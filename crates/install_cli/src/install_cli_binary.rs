@@ -74,10 +74,14 @@ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
         return Ok(Some(link_path.into()));
     }
 
+    install_failure(&output.stderr)
+}
+
+fn install_failure(stderr: &[u8]) -> Result<Option<PathBuf>> {
     // osascript reports "User canceled." (error -128) when the administrator
     // prompt is dismissed. Treat that as a cancellation rather than a failure
     // so we don't show an error the user already chose to avoid.
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(stderr);
     if stderr.contains("User canceled") || stderr.contains("-128") {
         return Ok(None);
     }
@@ -125,4 +129,14 @@ pub fn install_cli_binary<Ui: CliInstallUi + 'static>(
         Ok(())
     })
     .detach_and_prompt_err(&Ui::error_title(), window, cx, |_, _, _| None);
+}
+
+#[test]
+fn cancelled_install_is_distinct_from_a_permission_failure() -> Result<()> {
+    assert_eq!(install_failure(b"User canceled.")?, None);
+    assert_eq!(install_failure(b"execution error: (-128)")?, None);
+    let error = install_failure(b"Permission denied\n").expect_err("failed install");
+    let message = "error running osascript: Permission denied";
+    assert_eq!(error.to_string(), message);
+    Ok(())
 }

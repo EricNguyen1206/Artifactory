@@ -78,3 +78,15 @@ pub struct ExtensionMetadata {
 pub struct GetExtensionsResponse {
     pub data: Vec<ExtensionMetadata>,
 }
+
+#[test]
+fn deprecated_capabilities_keep_their_wire_names() {
+    for (name, capability, deprecated) in [
+        ("agent-servers", ExtensionProvides::AgentServers, true),
+        ("language-servers", ExtensionProvides::LanguageServers, false),
+    ] {
+        assert_eq!(name.parse::<ExtensionProvides>(), Ok(capability));
+        assert_eq!(capability.to_string(), name);
+        assert_eq!(capability.is_deprecated(), deprecated);
+    }
+}

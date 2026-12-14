@@ -35,3 +35,20 @@ actions!(
         EndSlot,
     ]
 );
+
+#[test]
+fn keymap_names_resolve_to_distinct_menu_actions() {
+    use std::any::TypeId;
+
+    init();
+    for (name, expected) in [
+        ("menu::Confirm", TypeId::of::<Confirm>()),
+        ("menu::SecondaryConfirm", TypeId::of::<SecondaryConfirm>()),
+        ("menu::Cancel", TypeId::of::<Cancel>()),
+    ] {
+        let registered = gpui::generate_list_of_all_registered_actions()
+            .find(|action| action.name == name)
+            .map(|action| action.type_id);
+        assert_eq!(registered, Some(expected));
+    }
+}

@@ -98,3 +98,18 @@ impl Tokio {
         GlobalTokio::global(cx).handle.clone()
     }
 }
+
+#[test]
+fn owned_runtime_can_shut_down_from_another_runtime() -> std::io::Result<()> {
+    let outer = tokio::runtime::Builder::new_current_thread().build()?;
+    let inner = tokio::runtime::Builder::new_current_thread().build()?;
+    let pending = inner.spawn(std::future::pending::<()>());
+    let global = GlobalTokio {
+        handle: inner.handle().clone(),
+        owned_runtime: Some(inner),
+    };
+    assert!(!pending.is_finished());
+    outer.block_on(async move { drop(global) });
+    assert!(pending.is_finished());
+    Ok(())
+}

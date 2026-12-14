@@ -209,3 +209,13 @@ impl<'de> Deserialize<'de> for SharedString {
         Ok(SharedString::new(&s))
     }
 }
+
+#[test]
+fn borrowed_lookup_matches_static_and_owned_strings() {
+    let text = "A long shared string with Unicode 🦀";
+    let mut strings = std::collections::HashSet::new();
+    assert!(strings.insert(SharedString::new_static(text)));
+    assert!(strings.contains(text));
+    assert!(!strings.insert(SharedString::from(text.to_owned())));
+    assert!(strings.remove(text));
+}

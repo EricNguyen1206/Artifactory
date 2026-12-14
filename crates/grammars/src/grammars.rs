@@ -99,3 +99,13 @@ pub fn load_queries(name: &str) -> LanguageQueries {
         Some(QueryFileContents::new(query_file, contents))
     }))
 }
+
+#[test]
+fn disabling_grammars_preserves_file_matching() {
+    let full = load_config_for_feature("rust", true);
+    let stripped = load_config_for_feature("rust", false);
+    assert_eq!(full.grammar.as_deref(), Some("rust"));
+    assert!(stripped.grammar.is_none());
+    assert_eq!(stripped.name, full.name);
+    assert_eq!(stripped.matcher.path_suffixes, ["rs"]);
+}

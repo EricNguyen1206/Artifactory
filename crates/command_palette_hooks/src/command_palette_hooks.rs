@@ -151,3 +151,16 @@ impl GlobalCommandPaletteInterceptor {
         Some(handler(query, workspace, cx))
     }
 }
+
+#[test]
+fn explicit_visibility_overrides_namespace_until_hidden_again() {
+    let mut filter = CommandPaletteFilter::default();
+    let action_types = [TypeId::of::<gpui::NoAction>()];
+    filter.hide_namespace("wu");
+    assert!(filter.is_hidden(&gpui::NoAction));
+    filter.show_action_types(&action_types);
+    assert!(!filter.is_hidden(&gpui::NoAction));
+    filter.hide_action_types(&action_types);
+    filter.show_namespace("wu");
+    assert!(filter.is_hidden(&gpui::NoAction));
+}

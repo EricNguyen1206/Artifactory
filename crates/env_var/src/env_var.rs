@@ -38,3 +38,26 @@ macro_rules! bool_env_var {
         ::std::sync::LazyLock::new(|| $crate::EnvVar::new(($name).into()).value.is_some())
     };
 }
+
+#[test]
+fn fallback_preserves_the_selected_variable_name_and_value() {
+    let primary = EnvVar {
+        name: "PRIMARY".into(),
+        value: Some("0".into()),
+    };
+    let fallback = EnvVar {
+        name: "FALLBACK".into(),
+        value: Some("1".into()),
+    };
+    let selected = primary.clone().or(fallback.clone());
+    assert_eq!(selected.name.as_str(), "PRIMARY");
+    assert_eq!(selected.value.as_deref(), Some("0"));
+
+    let missing = EnvVar {
+        value: None,
+        ..primary
+    };
+    let selected = missing.or(fallback);
+    assert_eq!(selected.name.as_str(), "FALLBACK");
+    assert_eq!(selected.value.as_deref(), Some("1"));
+}

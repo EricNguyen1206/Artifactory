@@ -293,3 +293,28 @@ fn bundle_type() -> Option<String> {
         .map(|bundle_type| bundle_type.to_string())
         .or_else(|| env::var("ZED_BUNDLE_TYPE").ok())
 }
+
+#[test]
+fn diagnostics_include_optional_build_and_gpu_details_when_available() {
+    let mut specs = SystemSpecs {
+        app_version: "1.2.3".into(),
+        release_channel: "Dev",
+        os_name: "Linux".into(),
+        os_version: "6.1".into(),
+        memory: 1024,
+        architecture: "x86_64",
+        commit_sha: None,
+        bundle_type: None,
+        gpu_specs: None,
+    };
+    let report = specs.to_string();
+    assert!(report.starts_with("Wu: v1.2.3 (Dev)"));
+    assert!(report.ends_with("Architecture: x86_64"));
+
+    specs.commit_sha = Some("abcdef".into());
+    specs.bundle_type = Some("AppImage".into());
+    specs.gpu_specs = Some("Device".into());
+    let report = specs.to_string();
+    assert!(report.starts_with("Wu: v1.2.3 (Dev abcdef) (AppImage)"));
+    assert!(report.ends_with("Architecture: x86_64\nGPU: Device"));
+}

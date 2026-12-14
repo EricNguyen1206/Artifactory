@@ -27,3 +27,13 @@ pub fn tls_config() -> ClientConfig {
         })
         .clone()
 }
+
+#[test]
+fn client_protocol_preferences_are_isolated() {
+    let mut first = tls_config();
+    first.alpn_protocols = vec![b"h2".to_vec()];
+    let second = tls_config();
+    assert!(second.alpn_protocols.is_empty());
+    let provider = first.crypto_provider();
+    assert!(std::sync::Arc::ptr_eq(provider, second.crypto_provider()));
+}

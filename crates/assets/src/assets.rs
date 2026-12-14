@@ -71,3 +71,13 @@ impl Assets {
             .unwrap()
     }
 }
+
+#[test]
+fn listed_test_font_is_loadable() -> Result<()> {
+    let path = "fonts/jetbrains-mono/JetBrainsMono-Regular.ttf";
+    let fonts = Assets.list("fonts/jetbrains-mono/")?;
+    assert!(fonts.iter().any(|font| font.as_str() == path));
+    assert!(Assets.load(path)?.is_some_and(|data| !data.is_empty()));
+    assert!(Assets.load("fonts/missing.ttf").is_err());
+    Ok(())
+}

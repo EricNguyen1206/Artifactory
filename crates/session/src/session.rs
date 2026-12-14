@@ -23,12 +23,7 @@ impl Session {
             .read_kvp(SESSION_WINDOW_STACK_KEY)
             .ok()
             .flatten()
-            .and_then(|json| serde_json::from_str::<Vec<u64>>(&json).ok())
-            .map(|vec: Vec<u64>| {
-                vec.into_iter()
-                    .map(WindowId::from)
-                    .collect::<Vec<WindowId>>()
-            });
+            .and_then(|json| parse_window_stack(&json));
 
         Self {
             session_id,
@@ -142,6 +137,11 @@ impl AppSession {
     }
 }
 
+fn parse_window_stack(json: &str) -> Option<Vec<WindowId>> {
+    let ids = serde_json::from_str::<Vec<u64>>(json).ok()?;
+    Some(ids.into_iter().map(WindowId::from).collect())
+}
+
 fn window_stack(cx: &App) -> Option<Vec<u64>> {
     Some(
         cx.window_stack()?
@@ -157,4 +157,14 @@ async fn store_window_stack(db: KeyValueStore, windows: &[u64]) {
             .await
             .log_err();
     }
+}
+
+#[test]
+fn restored_window_stack_preserves_order_and_rejects_partial_data() {
+    assert_eq!(
+        parse_window_stack("[9,2]"),
+        Some(vec![WindowId::from(9), WindowId::from(2)])
+    );
+    assert_eq!(parse_window_stack("[]"), Some(Vec::new()));
+    assert_eq!(parse_window_stack("[9,null]"), None);
 }

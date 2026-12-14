@@ -24,6 +24,11 @@ struct ThemeRegistryProxy {
     executor: BackgroundExecutor,
 }
 
+fn theme_names(contents: &[u8]) -> Result<Vec<String>> {
+    let family = theme_settings::deserialize_user_theme(contents)?;
+    Ok(family.themes.into_iter().map(|theme| theme.name).collect())
+}
+
 impl ExtensionThemeProxy for ThemeRegistryProxy {
     fn set_extensions_loaded(&self) {
         self.theme_registry.set_extensions_loaded();
@@ -35,8 +40,7 @@ impl ExtensionThemeProxy for ThemeRegistryProxy {
                 .load_bytes(&theme_path)
                 .await
                 .with_context(|| format!("loading theme bytes from {theme_path:?}"))?;
-            let themes = theme_settings::deserialize_user_theme(&contents)?;
-            Ok(themes.themes.into_iter().map(|theme| theme.name).collect())
+            theme_names(&contents)
         })
     }
 
@@ -101,4 +105,19 @@ impl ExtensionThemeProxy for ThemeRegistryProxy {
     fn reload_current_icon_theme(&self, cx: &mut App) {
         theme_settings::reload_icon_theme(cx)
     }
+}
+
+#[test]
+fn theme_names_follow_family_order() -> Result<()> {
+    let family = br#"{
+        "name": "Day cycle",
+        "author": "Example",
+        "themes": [
+            {"name": "Night", "appearance": "dark", "style": {}},
+            {"name": "Day", "appearance": "light", "style": {}}
+        ]
+    }"#;
+    assert_eq!(theme_names(family)?, ["Night", "Day"]);
+    assert!(theme_names(br#"{"themes": []}"#).is_err());
+    Ok(())
 }

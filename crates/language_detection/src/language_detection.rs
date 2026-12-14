@@ -135,3 +135,13 @@ fn extract_sample(buffer: &BufferSnapshot) -> Vec<u8> {
         .flat_map(|chunk| chunk.iter().copied())
         .collect()
 }
+
+#[test]
+fn project_files_use_their_host_language_registry_key() {
+    use betlang::Language;
+
+    for language in [Language::Gemfile, Language::Gemspec, Language::Ruby] {
+        assert_eq!(language_registry_key(language), Some("Ruby"));
+    }
+    assert_eq!(language_registry_key(Language::Gradle), Some("Groovy"));
+}

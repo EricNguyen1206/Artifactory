@@ -694,3 +694,17 @@ pub fn global_gitignore_path() -> Option<PathBuf> {
         .get_or_init(::ignore::gitignore::gitconfig_excludes_path)
         .clone()
 }
+
+#[test]
+fn legacy_settings_are_a_fallback_for_missing_current_settings() {
+    let current = local_settings_file_relative_path();
+    let legacy = legacy_local_settings_file_relative_path();
+    assert_ne!(current, legacy);
+    let resolve = |existing: &[&RelPath]| {
+        resolve_local_config_path(current, legacy, |path| existing.contains(&path))
+    };
+    assert_eq!(resolve(&[current, legacy]), current);
+    assert_eq!(resolve(&[current]), current);
+    assert_eq!(resolve(&[]), current);
+    assert_eq!(resolve(&[legacy]), legacy);
+}
