@@ -197,7 +197,12 @@ esac
             self.assertIn("2 passed, 0 failed, 1 ignored", summary.read_text())
             results = Path(runner, "wu-results.jsonl")
             rows = [json.loads(line) for line in results.read_text().splitlines()]
-            for counts, code in (({"passed": None}, 2), ({"passed": 0}, 2), ({"failed": 1}, 1)):
+            for counts, code in (
+                ({"passed": None}, 2),
+                ({"passed": 0}, 2),
+                ({"failed": 1}, 1),
+                ({"passed": None, "failed": 1}, 1),
+            ):
                 with self.subTest(counts=counts):
                     modified = [*rows[:-1], dict(rows[-1], **counts)]
                     results.write_text("".join(json.dumps(row) + "\n" for row in modified))
@@ -265,6 +270,9 @@ esac
                 (empty, 2),
                 ("running 1 test\ntest result: ok. 0 passed; 0 failed; 1 ignored", 2),
                 (empty + "; 0 measured; 1 filtered out", 2),
+                ("running 2 tests\ntest result: ok. 1 passed; 0 failed; 0 ignored", 2),
+                (passed + "; 0 measured; 3 filtered out", 0),
+                ("running 3 tests\ntest result: ok. 1 passed; 0 failed; 1 ignored; 1 measured", 0),
                 (passed + "\nrunning 2 tests", 2),
                 ("running 2 tests\n" + passed, 2),
                 (passed + "\ntest result: ok. 1 passed;", 2),
