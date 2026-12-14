@@ -115,3 +115,13 @@ pub fn init(start_reporter: impl FnOnce(PerformanceReporter)) {
 
 #[cfg(all(not(ztracing), not(all(target_family = "wasm", feature = "web"))))]
 pub fn init() {}
+
+#[cfg(all(test, not(ztracing), not(all(target_family = "wasm", feature = "web"))))]
+#[test]
+fn disabled_tracing_does_not_evaluate_fields() {
+    let evaluations = std::cell::Cell::new(0);
+    let span = info_span!("update", value = evaluations.replace(1));
+    span.enter();
+    event!(Level::INFO, value = evaluations.replace(2));
+    assert_eq!(evaluations.get(), 0);
+}

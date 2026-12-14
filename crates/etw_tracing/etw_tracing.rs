@@ -1,9 +1,12 @@
 #![cfg(target_os = "windows")]
 
+mod protocol;
+
 use anyhow::{Context as _, Result, bail};
 use gpui::{App, AppContext as _, Global, actions};
+use protocol::{Command, StatusMessage, recv_json, send_json};
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use util::{ResultExt as _, defer};
 use windows::Win32::Foundation::{VARIANT_BOOL, VARIANT_FALSE};
@@ -559,36 +562,4 @@ fn launch_etw_recording(heap_pid: Option<u32>) -> Result<EtwSession> {
             state: EtwSessionState::Recording,
         },
     })
-}
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "type")]
-enum StatusMessage {
-    Started,
-    Stopped { output_path: PathBuf },
-    Cancelled,
-    Error { message: String },
-}
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "type")]
-enum Command {
-    Save { output_path: PathBuf },
-    Cancel,
-}
-
-fn send_json<T: serde::Serialize>(writer: &mut impl Write, value: &T) -> Result<()> {
-    let json = serde_json::to_string(value).context("Serialize message")?;
-    writeln!(writer, "{json}").context("Write to socket")?;
-    writer.flush().context("Flush socket")?;
-    Ok(())
-}
-
-fn recv_json<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> Result<T> {
-    let mut line = String::new();
-    reader.read_line(&mut line).context("Read from socket")?;
-    if line.is_empty() {
-        bail!("Socket closed before a message was received");
-    }
-    serde_json::from_str(line.trim()).context("Parse message")
 }

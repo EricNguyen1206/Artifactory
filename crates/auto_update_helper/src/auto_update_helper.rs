@@ -19,11 +19,9 @@ fn main() {}
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
-    use std::{
-        ffi::{OsStr, OsString},
-        path::Path,
-    };
+    use std::path::Path;
 
+    use super::arguments::parse_args;
     use super::dialog::create_dialog_window;
     use super::updater::perform_update;
     use anyhow::{Context as _, Result};
@@ -40,12 +38,6 @@ mod windows_impl {
 
     pub(crate) const WM_JOB_UPDATED: u32 = WM_USER + 1;
     pub(crate) const WM_TERMINATE: u32 = WM_USER + 2;
-
-    #[derive(Debug, PartialEq, Eq)]
-    struct Args {
-        launch: bool,
-        launch_arguments: Vec<OsString>,
-    }
 
     pub(crate) fn run() -> Result<()> {
         let helper_dir = std::env::current_exe()?
@@ -93,7 +85,33 @@ mod windows_impl {
         Ok(())
     }
 
-    fn parse_args(input: impl IntoIterator<Item = OsString>) -> Args {
+    pub(crate) fn show_error(mut content: String) {
+        if content.len() > 600 {
+            content.truncate(content.floor_char_boundary(600));
+            content.push_str("...\n");
+        }
+        let _ = unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(content),
+                &HSTRING::from(i18n::t!("Error: Wu update failed.").as_str()),
+                MB_ICONERROR | MB_SYSTEMMODAL,
+            )
+        };
+    }
+}
+
+#[cfg(any(test, target_os = "windows"))]
+mod arguments {
+    use std::ffi::{OsStr, OsString};
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct Args {
+        pub(super) launch: bool,
+        pub(super) launch_arguments: Vec<OsString>,
+    }
+
+    pub(super) fn parse_args(input: impl IntoIterator<Item = OsString>) -> Args {
         let mut args = Args {
             launch: true,
             launch_arguments: Vec::new(),
@@ -115,26 +133,11 @@ mod windows_impl {
         args
     }
 
-    pub(crate) fn show_error(mut content: String) {
-        if content.len() > 600 {
-            content.truncate(content.floor_char_boundary(600));
-            content.push_str("...\n");
-        }
-        let _ = unsafe {
-            MessageBoxW(
-                None,
-                &HSTRING::from(content),
-                &HSTRING::from(i18n::t!("Error: Wu update failed.").as_str()),
-                MB_ICONERROR | MB_SYSTEMMODAL,
-            )
-        };
-    }
-
     #[cfg(test)]
     mod tests {
         use std::ffi::OsString;
 
-        use crate::windows_impl::parse_args;
+        use super::parse_args;
 
         #[test]
         fn test_parse_args() {

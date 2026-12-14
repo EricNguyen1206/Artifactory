@@ -2,10 +2,11 @@
     clippy::disallowed_methods,
     reason = "build helper used only from build scripts"
 )]
-#![cfg(target_os = "windows")]
 
+#[cfg(target_os = "windows")]
 use std::process::Command;
 
+#[cfg(target_os = "windows")]
 fn git_sha() -> Option<String> {
     if let Ok(sha) = std::env::var("ZED_COMMIT_SHA") {
         return Some(sha);
@@ -19,6 +20,7 @@ fn git_sha() -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+#[cfg(target_os = "windows")]
 fn product_version() -> String {
     let commit_sha = git_sha();
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
@@ -38,9 +40,27 @@ fn product_version() -> String {
     format!("{pkg_version}+{metadata}")
 }
 
+#[cfg(target_os = "windows")]
 const ICON_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../wu/resources/windows");
+#[cfg(target_os = "windows")]
 const MANIFEST_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/resources/manifest.xml");
 
+#[cfg(any(test, target_os = "windows"))]
+fn file_version(pkg_version: &str) -> String {
+    let mut version_parts = pkg_version
+        .split('.')
+        .map(|part| part.parse::<u16>().unwrap_or(0))
+        .chain(std::iter::repeat(0));
+    format!(
+        "{},{},{},{}",
+        version_parts.next().unwrap_or(0),
+        version_parts.next().unwrap_or(0),
+        version_parts.next().unwrap_or(0),
+        version_parts.next().unwrap_or(0),
+    )
+}
+
+#[cfg(target_os = "windows")]
 pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
     let channel = option_env!("RELEASE_CHANNEL").unwrap_or("dev");
     let (icon_filename, product_name) = match channel {
@@ -59,17 +79,7 @@ pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
 
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let product_version = product_version();
-    let mut version_parts = pkg_version
-        .split('.')
-        .map(|part| part.parse::<u16>().unwrap_or(0))
-        .chain(std::iter::repeat(0));
-    let file_version = format!(
-        "{},{},{},{}",
-        version_parts.next().unwrap_or(0),
-        version_parts.next().unwrap_or(0),
-        version_parts.next().unwrap_or(0),
-        version_parts.next().unwrap_or(0),
-    );
+    let file_version = file_version(&pkg_version);
 
     // rc.exe reads the .rc file in the ANSI code page by default, which mangles non-ASCII paths.
     let rc_content = format!(
@@ -122,4 +132,10 @@ END
         .unwrap();
 
     Ok(())
+}
+
+#[test]
+fn file_version_always_emits_four_unsigned_words() {
+    assert_eq!(file_version("1.2.3"), "1,2,3,0");
+    assert_eq!(file_version("65535.65536.invalid.4.5"), "65535,0,0,4");
 }

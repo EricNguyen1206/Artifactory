@@ -3717,18 +3717,6 @@ extern "C" fn dragging_session_ended(
     send_file_drop_event(window_state, FileDropEvent::Ended);
 }
 
-fn synthetic_drag_button_is_pressed(button: Option<MouseButton>, pressed: NSUInteger) -> bool {
-    let bit = match button {
-        Some(MouseButton::Left) => 0,
-        Some(MouseButton::Right) => 1,
-        Some(MouseButton::Middle) => 2,
-        Some(MouseButton::Navigate(gpui::NavigationDirection::Back)) => 3,
-        Some(MouseButton::Navigate(gpui::NavigationDirection::Forward)) => 4,
-        None => return false,
-    };
-    pressed & (1 << bit) != 0
-}
-
 async fn synthetic_drag(
     window_state: Weak<Mutex<MacWindowState>>,
     drag_id: usize,
@@ -3746,7 +3734,7 @@ async fn synthetic_drag(
         }
         // Native menu tracking can consume mouse-up, which would leave stale drags replaying.
         let pressed: NSUInteger = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
-        if !synthetic_drag_button_is_pressed(event.pressed_button, pressed) {
+        if !crate::drag_buttons::is_pressed(event.pressed_button, pressed as usize) {
             lock.synthetic_drag_counter += 1;
             break;
         }

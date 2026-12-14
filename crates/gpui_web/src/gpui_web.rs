@@ -7,6 +7,7 @@
 
 mod dispatcher;
 mod display;
+mod dom_keys;
 mod events;
 mod http_client;
 mod ime_mirror;

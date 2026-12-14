@@ -96,6 +96,23 @@ pub fn current_headless_renderer() -> Option<Box<dyn gpui::PlatformHeadlessRende
     }
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+#[test]
+fn headless_platform_exposes_one_primary_display() {
+    let platform = current_platform(true);
+    let displays = platform.displays();
+    let [display] = displays.as_slice() else {
+        panic!("expected one headless display, got {}", displays.len());
+    };
+    let primary = platform.primary_display().expect("headless primary display");
+    assert!(primary.id() == display.id());
+    assert!(primary.uuid().expect("headless display UUID").is_nil());
+    assert_eq!(
+        primary.bounds().size,
+        gpui::size(gpui::px(1920.), gpui::px(1080.))
+    );
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
