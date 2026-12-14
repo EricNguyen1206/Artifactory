@@ -28,3 +28,18 @@ impl Settings for ZlogSettings {
         }
     }
 }
+
+#[test]
+fn scoped_levels_are_preserved_and_can_be_cleared() {
+    let mut scopes = HashMap::default();
+    scopes.insert("client".to_string(), "warn".to_string());
+    scopes.insert("client::rpc".to_string(), "trace".to_string());
+    let mut content = settings::SettingsContent {
+        log: Some(scopes.clone()),
+        ..Default::default()
+    };
+    assert_eq!(ZlogSettings::from_settings(&content).scopes, scopes);
+
+    content.log = Some(HashMap::default());
+    assert!(ZlogSettings::from_settings(&content).scopes.is_empty());
+}

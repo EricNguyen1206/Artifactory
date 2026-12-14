@@ -746,3 +746,19 @@ pub mod git_panel {
         ]
     );
 }
+
+#[test]
+fn buffer_search_shortcuts_match_keybinding_defaults() -> Result<(), serde::de::value::Error> {
+    use buffer_search::Deploy;
+    use serde::de::value::MapDeserializer;
+
+    let parse = |entries: &[(&str, bool)]| {
+        Deploy::deserialize(MapDeserializer::<_, serde::de::value::Error>::new(
+            entries.iter().copied(),
+        ))
+    };
+    assert!(parse(&[])? == Deploy::find());
+    assert!(parse(&[("replace_enabled", true)])? == Deploy::replace());
+    assert!(parse(&[("replace", true)]).is_err());
+    Ok(())
+}

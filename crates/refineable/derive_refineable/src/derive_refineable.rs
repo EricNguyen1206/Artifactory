@@ -546,3 +546,27 @@ fn get_wrapper_type(field: &Field, ty: &Type) -> syn::Type {
         parse_quote!(Option<#ty>)
     }
 }
+
+#[test]
+fn wrapper_preserves_generics_without_doubling_option_or_refinement() {
+    let fields: FieldsNamed = parse_quote!({
+        items: Vec<T>,
+        selected: Option<T>,
+        #[refineable]
+        nested: Style<T>,
+        #[refineable]
+        partial: StyleRefinement<T>,
+    });
+    let wrappers: Vec<Type> = fields
+        .named
+        .iter()
+        .map(|field| get_wrapper_type(field, &field.ty))
+        .collect();
+    let expected: Vec<Type> = vec![
+        parse_quote!(Option<Vec<T>>),
+        parse_quote!(Option<T>),
+        parse_quote!(StyleRefinement<T>),
+        parse_quote!(StyleRefinement<T>),
+    ];
+    assert_eq!(wrappers, expected);
+}
