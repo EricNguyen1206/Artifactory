@@ -122,6 +122,6 @@ fn disabled_tracing_does_not_evaluate_fields() {
     let evaluations = std::cell::Cell::new(0);
     let span = info_span!("update", value = evaluations.replace(1));
     span.enter();
-    event!(Level::INFO, value = evaluations.replace(2));
+    let _event = event!(Level::INFO, value = evaluations.replace(2));
     assert_eq!(evaluations.get(), 0);
 }
