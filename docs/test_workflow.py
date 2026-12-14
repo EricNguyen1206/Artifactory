@@ -60,6 +60,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(tests, cleanup)
         self.assertLess(cleanup, build)
 
+    def test_macos_dev_build(self):
+        entry = WORKFLOW.read_text()
+        mac = WORKFLOW.with_name("build-macos.yml").read_text()
+        self.assertIn("build_macos:\n    needs: validate_dev", entry)
+        self.assertIn("validate_dev:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'", entry)
+        self.assertIn("needs.validate_dev.result == 'success'", entry)
+        self.assertIn("uses: ./.github/workflows/build-macos.yml", entry)
+        self.assertIn("uses: ./.github/workflows/build-macos.yml", LINUX_WORKFLOWS[1].read_text())
+        for required in ("workflow_call:", "contents: read", "macos-15", "brew install lld",
+                         "script/bundle-mac aarch64-apple-darwin", "Wu-aarch64.dmg",
+                         "hdiutil verify", "hdiutil attach -readonly", "hdiutil detach",
+                         "Wu Dev.app", "me.farshed.Wu-Dev", "wu-workflow",
+                         "codesign --verify --deep --strict", "lipo -verify_arch arm64",
+                         "shasum -a 256 -c", "wu-dev-macos-aarch64", "retention-days: 14",
+                         "if-no-files-found: error"):
+            self.assertIn(required, mac)
+        self.assertNotIn("secrets.", mac)
+        self.assertNotIn("contents: write", mac)
+        self.assertLess(mac.index("hdiutil verify"), mac.index("actions/upload-artifact"))
+        self.assertLess(mac.index("trap "), mac.index("codesign --verify"))
+
     def test_matrix(self):
         workflow = WORKFLOW.read_text()
         self.assertIn('branches:\n      - dev\n    paths-ignore:\n      - ".agents/**"\n'
