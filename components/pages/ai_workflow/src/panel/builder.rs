@@ -3390,10 +3390,7 @@ mod builder_canvas {
             .update(|_, cx| {
                 let client = client.clone();
                 Tokio::spawn_result(cx, async move {
-                    let server =
-                        tokio::spawn(
-                            async move { workflow_runtime::coordinator::serve(&path).await },
-                        );
+                    let server = client.start_test_server().await?;
                     let run = client.submit(launch_copy).await?;
                     Ok((server, run))
                 })
