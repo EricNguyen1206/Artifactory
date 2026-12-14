@@ -206,3 +206,11 @@ fn strip_newlines_from_detail(detail: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+
+#[test]
+fn multiline_completion_preserves_argument_separators_and_return_type() {
+    assert_eq!(
+        strip_newlines_from_detail("fn(Int,\n  String) ->\n  Result"),
+        "fn(Int, String) -> Result"
+    );
+}

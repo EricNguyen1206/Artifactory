@@ -83,11 +83,7 @@ impl zed::Extension for HtmlExtension {
         };
         self.cached_binary_path = Some(server_path.clone());
 
-        Ok(zed::Command {
-            command: zed::node_binary_path()?,
-            args: vec![server_path, "--stdio".to_string()],
-            env: Default::default(),
-        })
+        Ok(node_server_command(zed::node_binary_path()?, server_path))
     }
 
     fn language_server_workspace_configuration(
@@ -110,3 +106,19 @@ impl zed::Extension for HtmlExtension {
 }
 
 zed::register_extension!(HtmlExtension);
+
+fn node_server_command(node: String, script: String) -> zed::Command {
+    zed::Command {
+        command: node,
+        args: vec![script, "--stdio".to_string()],
+        env: Default::default(),
+    }
+}
+
+#[test]
+fn node_receives_the_script_path_as_one_argument_before_stdio() {
+    let script = "/project with spaces/html server.js";
+    let command = node_server_command("node".into(), script.into());
+    assert_eq!(command.command, "node");
+    assert_eq!(command.args, [script, "--stdio"]);
+}

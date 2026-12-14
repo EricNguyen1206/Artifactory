@@ -35,19 +35,7 @@ impl GlslExtension {
         )?;
 
         let (platform, arch) = zed::current_platform();
-        let asset_name = format!(
-            "{arch}-{os}.zip",
-            arch = match arch {
-                zed::Architecture::Aarch64 => "aarch64",
-                zed::Architecture::X86 => "x86",
-                zed::Architecture::X8664 => "x86_64",
-            },
-            os = match platform {
-                zed::Os::Mac => "macos",
-                zed::Os::Linux => "linux-musl",
-                zed::Os::Windows => "windows",
-            }
-        );
+        let asset_name = analyzer_archive(platform, arch);
 
         let asset = release
             .assets
@@ -129,3 +117,35 @@ impl zed::Extension for GlslExtension {
 }
 
 zed::register_extension!(GlslExtension);
+
+fn analyzer_archive(platform: zed::Os, arch: zed::Architecture) -> String {
+    format!(
+        "{arch}-{os}.zip",
+        arch = match arch {
+            zed::Architecture::Aarch64 => "aarch64",
+            zed::Architecture::X86 => "x86",
+            zed::Architecture::X8664 => "x86_64",
+        },
+        os = match platform {
+            zed::Os::Mac => "macos",
+            zed::Os::Linux => "linux-musl",
+            zed::Os::Windows => "windows",
+        }
+    )
+}
+
+#[test]
+fn analyzer_uses_release_archive_names() {
+    assert_eq!(
+        analyzer_archive(zed::Os::Linux, zed::Architecture::X8664),
+        "x86_64-linux-musl.zip"
+    );
+    assert_eq!(
+        analyzer_archive(zed::Os::Mac, zed::Architecture::Aarch64),
+        "aarch64-macos.zip"
+    );
+    assert_eq!(
+        analyzer_archive(zed::Os::Windows, zed::Architecture::X86),
+        "x86-windows.zip"
+    );
+}
