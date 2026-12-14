@@ -29,7 +29,7 @@ env:
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
   CARGO_PROFILE_RELEASE_DEBUG: "0"
-  RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C symbol-mangling-version=v0 --cfg tokio_unstable -C link-arg=-fuse-ld=mold"
 
 jobs:
   build_linux_x86_64:
@@ -41,14 +41,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install system build dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            gcc g++ make cmake clang lld mold llvm pkg-config \
-            libasound2-dev libfontconfig-dev libgit2-dev libglib2.0-dev \
-            libssl-dev libva-dev libvulkan1 libwayland-dev \
-            libx11-xcb-dev libxkbcommon-x11-dev libzstd-dev \
-            libsqlite3-dev libstdc++-14-dev
+        run: ./script/ci-linux-deps
 
       - name: Install pinned Rust toolchain
         run: |
