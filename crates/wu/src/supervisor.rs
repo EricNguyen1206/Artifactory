@@ -32,6 +32,7 @@ mod pilot {
     use uuid::Uuid;
 
     use super::{Route, restart};
+    use crate::authority::WindowAuthority;
     use crate::channel::{
         Ack, AckFor, Envelope, Feature, HANDSHAKE_TIMEOUT, Hello, Message, Scope, read_frame,
         write_frame,
@@ -39,7 +40,7 @@ mod pilot {
 
     struct PilotService {
         _lock: File,
-        scope: Scope,
+        window: WindowAuthority,
     }
 
     impl PilotService {
@@ -50,13 +51,13 @@ mod pilot {
             let workspace = (Uuid::new_v4().as_u128() & ((1 << 53) - 1)) as u64;
             Ok(Self {
                 _lock: lock,
-                scope: (workspace, 1, 1),
+                window: WindowAuthority::new(workspace, 1),
             })
         }
 
-        fn accept(&self, mut bytes: &[u8]) -> Result<()> {
+        fn accept(&mut self, mut bytes: &[u8]) -> Result<Scope> {
             let response = read_frame(&mut bytes)?;
-            response.validate_for_worker(self.scope, true, true)?;
+            response.validate_for_worker(self.window.scope(), true, true)?;
             ensure!(
                 bytes.is_empty()
                     && response.message
@@ -65,15 +66,16 @@ mod pilot {
                         }),
                 "Expected one About handshake acknowledgement"
             );
-            Ok(())
+            self.window.acknowledge(response.scope())?;
+            Ok(self.window.scope())
         }
 
-        fn handshake(&self, shell: &mut Child, output: UnixStream) -> Result<()> {
+        fn handshake(&mut self, shell: &mut Child, output: UnixStream) -> Result<()> {
             let mut input = shell.stdin.take().context("Missing shell input")?;
             write_frame(
                 &mut input,
                 &Envelope::new(
-                    self.scope,
+                    self.window.scope(),
                     Message::Hello(Hello {
                         feature: Feature::About,
                     }),
@@ -87,7 +89,10 @@ mod pilot {
             let mut bytes = Vec::new();
             output.take(1025).read_to_end(&mut bytes)?;
             ensure!(bytes.len() <= 1024, "Excess About response");
-            self.accept(&bytes)
+            // The one-shot shell has exited. Consume its transcript without exposing a live lease.
+            let lease = self.accept(&bytes)?;
+            self.window.disconnect(lease);
+            Ok(())
         }
     }
 
@@ -105,7 +110,7 @@ mod pilot {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../ui/gpui-native")
             .canonicalize()?;
-        let service = PilotService::acquire(&directory)?;
+        let mut service = PilotService::acquire(&directory)?;
         let (output, writer) = UnixStream::pair()?;
         let mut shell = Command::new("bun")
             .current_dir(directory)
@@ -133,10 +138,11 @@ mod pilot {
         #[test]
         fn gpui_c_supervisor_lock_and_ack() -> Result<()> {
             let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
-            let service = PilotService::acquire(directory)?;
+            let mut service = PilotService::acquire(directory)?;
             assert!(PilotService::acquire(directory).is_err());
             let mut bytes = Vec::new();
-            for scope in [(0, 2, 1), service.scope] {
+            let expected = service.window.scope();
+            for scope in [(0, 2, 1), expected] {
                 bytes.clear();
                 write_frame(
                     &mut bytes,
@@ -147,10 +153,33 @@ mod pilot {
                         }),
                     ),
                 )?;
-                assert_eq!(service.accept(&bytes).is_ok(), scope == service.scope);
+                let mut trailing = bytes.clone();
+                trailing.push(0);
+                assert!(service.accept(&trailing).is_err());
+                assert_eq!(service.accept(&bytes).is_ok(), scope == expected);
             }
-            bytes.push(0);
+            let lease = service.window.scope();
+            assert_eq!(lease.1, 2);
             assert!(service.accept(&bytes).is_err());
+            thread::scope(|threads| -> Result<()> {
+                let lock = &service._lock;
+                let (progress, updates) = std::sync::mpsc::channel();
+                let (resume, paused) = std::sync::mpsc::channel();
+                let job = threads.spawn(move || -> Result<()> {
+                    progress.send(lock.metadata()?.is_dir())?;
+                    paused.recv_timeout(HANDSHAKE_TIMEOUT)?;
+                    progress.send(lock.metadata()?.is_dir())?;
+                    Ok(())
+                });
+                assert!(updates.recv_timeout(HANDSHAKE_TIMEOUT)?);
+                service.window.disconnect(lease);
+                assert_eq!(service.window.scope().1, 3);
+                assert!(PilotService::acquire(directory).is_err());
+                resume.send(())?;
+                assert!(updates.recv_timeout(HANDSHAKE_TIMEOUT)?);
+                job.join()
+                    .map_err(|_| anyhow::anyhow!("Pilot job panicked"))?
+            })?;
             drop(service);
             PilotService::acquire(directory)?;
             Ok(())
