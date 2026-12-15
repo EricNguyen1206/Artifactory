@@ -1,0 +1,23 @@
+# Wu GPUI Native — B, Rust host
+
+## Decision and scope
+
+Evaluate both designs independently against dev 15de3701. Reduce UI iteration time while preserving existing workflows, data, shortcuts and recovery. A complete replacement in one release is rejected because it removes the working recovery path. B preserves Wu's event loop but requires renderer adaptation. C enables TypeScript ownership of the shell but introduces native service and handoff risks. No winner has been selected.
+
+Wu remains the executable. crates/wu/src/main.rs and components/pages/workspace/src/workspace.rs retain sole application, window and entity ownership. Run TypeScript in a supervised child and adapt GPUI Native's mutation protocol to a Rust renderer linked to Wu's GPUI. This requires a custom integration. Do not start the upstream standalone event loop. Apply bounded, versioned batches atomically on the foreground thread, reject stale or malformed messages and coalesce only replaceable visual updates. Rust handles focus and input routing. On worker failure detach the subtree and mount the Rust view. A renderer crash can still take down Wu. Persist a startup marker before loading experimental UI and reopen in Rust-only mode after an unclean exit. If compatible embedding cannot be demonstrated, stop expansion and keep Rust active.
+
+## Contracts and recovery
+
+Use React and TypeScript as the proposed first adapter. Pin compatible adapter, core, GPUI revision and Bun toolchain after compatibility checks. AOT is optional. Keep the current Rust launch path independently runnable without JS. The addon benchmark proved standalone windows only. Never load two incompatible GPUI implementations into the same window.
+
+Each feature declares a stable ID, required capabilities, contract version and Rust implementation. Resolve on entry, default Rust. Missing capability, incompatible version, timeout or invalid UI output disables only the affected feature where safe. Replace an unsupported element with a registered Rust view if compatible, otherwise route the whole screen to Rust. Restore focus, selection, scroll and draft from the Rust owner. Invalidate obsolete callbacks by generation and workspace ID. Surface errors and recovery status.
+
+Rust owns durable state, secrets, permissions, files, database transactions, agent sessions and workflow coordination. Use typed, validated commands with scoped IDs and revisions. Persist operation IDs before side effects. Reconcile unknown outcomes with the original owner, never automatically repeat writes. If reconciliation is unavailable, block repeat submission and show pending status. Render committed edits only after Rust journals them durably. Keep unjournaled input, IME and draft-sensitive controls in Rust. Test crashes before and after acknowledgement. If pending input cannot survive UI failure, retain that entire surface in the original Wu window. No irreversible schema changes or parallel writers. Never transfer secrets through UI snapshots.
+
+## Coverage and promotion
+
+Inventory every registered command, window, extension entry and page under components/pages against dev before migration. Record owner, baseline scenario, platform, data fixture, Rust fallback and verification evidence per behavior. Unmapped or failing behavior stays Rust. Begin with the read-only About window in components/pages/wu_shell/src/about_window.rs. Require matching icon, version and optional commit, copy-to-clipboard behavior, keyboard close, reopen and focus return. Prove a mixed Rust control plus TypeScript view in the same window before promoting component-level integration.
+
+Expand through preferences and navigation, project/search and previews, Git, agent chat, workflow and database. Include updates, remote workspaces, extensions, diagnostics, debugging, language tools and accessibility. Preserve editor, terminal and other unsupported surfaces in Rust indefinitely as needed. Test unsaved edits, IME, clipboard, multiple windows, reconnect, cancellation, restored chat, profile isolation, legacy workflow editing and loop limits against docs/DOMAIN.md.
+
+Before enabling any feature by default require complete baseline parity on every supported target, zero unresolved critical defects, zero lost drafts or duplicate side effects, and demonstrated rollback after injected failures. Compare clean and incremental build times, edit-to-visible latency, first paint, process-tree memory, input P95 and frame P99 against the same Rust workload. Keep Rust default until regressions are reviewed and accepted. Do not retire the baseline in this project. No build, launch, dependency installation or migration during design review. Build requires a separate user instruction.
