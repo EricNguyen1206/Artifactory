@@ -8,7 +8,7 @@ mod open_url_modal;
 pub mod prompts;
 mod quick_action_bar;
 
-pub use about_window::open_about_window;
+pub use about_window::{AboutDetails, open_about_window, open_about_with_status};
 #[cfg(not(target_os = "windows"))]
 pub use cli::CliInstallation;
 pub use open_url_modal::OpenUrlModal;

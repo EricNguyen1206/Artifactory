@@ -8,55 +8,87 @@ use std::sync::Arc;
 use ui::{Navigable, NavigableEntry, TintColor, prelude::*};
 use util::ResultExt;
 
+pub struct AboutDetails {
+    pub message: SharedString,
+    pub commit: Option<SharedString>,
+    pub full_version: SharedString,
+}
+
+impl AboutDetails {
+    pub fn new(version: &str, cx: &App) -> Self {
+        let release_channel = ReleaseChannel::global(cx);
+        let release_channel_name = release_channel.display_name();
+        let full_version: SharedString = AppVersion::global(cx).to_string().into();
+
+        let debug = if cfg!(debug_assertions) {
+            "(debug)"
+        } else {
+            ""
+        };
+        let message: SharedString = format!("{release_channel_name} {version} {debug}").into();
+        let commit = AppCommitSha::try_global(cx)
+            .map(|sha| sha.full())
+            .filter(|commit| !commit.is_empty())
+            .map(SharedString::from);
+
+        Self {
+            message,
+            commit,
+            full_version,
+        }
+    }
+
+    pub fn clipboard_text(&self) -> String {
+        match self.commit.as_ref() {
+            Some(commit) => {
+                format!(
+                    "{}\nCommit: {}\nVersion: {}",
+                    self.message, commit, self.full_version
+                )
+            }
+            None => format!("{}\nVersion: {}", self.message, self.full_version),
+        }
+    }
+}
+
 pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
+    open_about_with_status(version, icon, None, cx);
+}
+
+pub fn open_about_with_status(
+    version: &str,
+    icon: &[u8],
+    status: Option<SharedString>,
+    cx: &mut App,
+) {
     struct AboutWindow {
         focus_handle: FocusHandle,
         ok_entry: NavigableEntry,
         copy_entry: NavigableEntry,
         app_icon: Arc<Image>,
-        message: SharedString,
-        commit: Option<SharedString>,
-        full_version: SharedString,
+        details: AboutDetails,
+        status: Option<SharedString>,
     }
 
     impl AboutWindow {
-        fn new(version: &str, icon: &[u8], cx: &mut Context<Self>) -> Self {
-            let release_channel = ReleaseChannel::global(cx);
-            let release_channel_name = release_channel.display_name();
-            let full_version: SharedString = AppVersion::global(cx).to_string().into();
-
-            let debug = if cfg!(debug_assertions) {
-                "(debug)"
-            } else {
-                ""
-            };
-            let message: SharedString = format!("{release_channel_name} {version} {debug}").into();
-            let commit = AppCommitSha::try_global(cx)
-                .map(|sha| sha.full())
-                .filter(|commit| !commit.is_empty())
-                .map(SharedString::from);
-
+        fn new(
+            version: &str,
+            icon: &[u8],
+            status: Option<SharedString>,
+            cx: &mut Context<Self>,
+        ) -> Self {
             Self {
                 focus_handle: cx.focus_handle(),
                 ok_entry: NavigableEntry::focusable(cx),
                 copy_entry: NavigableEntry::focusable(cx),
                 app_icon: Arc::new(Image::from_bytes(ImageFormat::Png, icon.to_vec())),
-                message,
-                commit,
-                full_version,
+                details: AboutDetails::new(version, cx),
+                status,
             }
         }
 
         fn copy_details(&self, window: &mut Window, cx: &mut Context<Self>) {
-            let content = match self.commit.as_ref() {
-                Some(commit) => {
-                    format!(
-                        "{}\nCommit: {}\nVersion: {}",
-                        self.message, commit, self.full_version
-                    )
-                }
-                None => format!("{}\nVersion: {}", self.message, self.full_version),
-            };
+            let content = self.details.clipboard_text();
             cx.write_to_clipboard(ClipboardItem::new_string(content));
             window.remove_window();
         }
@@ -89,8 +121,11 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                             .gap_2()
                             .items_center()
                             .child(img(self.app_icon.clone()).size_16().flex_none())
-                            .child(Headline::new(self.message.clone()))
-                            .when_some(self.commit.clone(), |this, commit| {
+                            .child(Headline::new(self.details.message.clone()))
+                            .when_some(self.status.clone(), |this, status| {
+                                this.child(Typography::new(status).size(LabelSize::Small))
+                            })
+                            .when_some(self.details.commit.clone(), |this, commit| {
                                 this.child(
                                     Typography::new(t!("Commit"))
                                         .color(Color::Muted)
@@ -104,7 +139,8 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                                     .size(LabelSize::XSmall),
                             )
                             .child(
-                                Typography::new(self.full_version.clone()).size(LabelSize::Small),
+                                Typography::new(self.details.full_version.clone())
+                                    .size(LabelSize::Small),
                             ),
                     )
                     .child(
@@ -180,7 +216,7 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
 
     let window_size = Size {
         width: px(440.),
-        height: px(300.),
+        height: px(if status.is_some() { 350. } else { 300. }),
     };
 
     cx.open_window(
@@ -198,7 +234,7 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
             ..Default::default()
         },
         |window, cx| {
-            let about_window = cx.new(|cx| AboutWindow::new(version, icon, cx));
+            let about_window = cx.new(|cx| AboutWindow::new(version, icon, status, cx));
             let focus_handle = about_window.read(cx).ok_entry.focus_handle.clone();
             window.activate_window();
             focus_handle.focus(window, cx);

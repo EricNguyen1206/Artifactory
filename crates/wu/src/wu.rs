@@ -283,7 +283,7 @@ pub fn init(cx: &mut App) {
             ReleaseChannel::Stable => include_bytes!("../resources/app-icon.png").as_slice(),
         };
 
-        wu_shell::open_about_window(env!("CARGO_PKG_VERSION"), icon, cx);
+        crate::about::open(icon, cx);
     });
 }
 

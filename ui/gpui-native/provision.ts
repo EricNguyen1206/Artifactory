@@ -19,6 +19,8 @@ try {
   const manifest = readFileSync(join(staging, "crates/gpui-core/Cargo.toml"), "utf8");
   if (!manifest.includes(`rev = "${gpuiNative.gpuiRevision}"`)) throw new Error("GPUI revision mismatch");
   run(process.execPath, "install", "--frozen-lockfile");
+  run(process.execPath, "--filter", "@gpui-native/runtime", "build");
+  run(process.execPath, "--filter", "@gpui-native/react", "build");
   run(process.execPath, "--filter", "@gpui-native/core", "build:release");
   const addon = readFileSync(join(staging, "packages/core/gpui-native.linux-x64-gnu.node"));
   const digest = createHash("sha256").update(addon).digest("hex");

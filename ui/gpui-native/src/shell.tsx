@@ -13,7 +13,11 @@ export async function startShell(): Promise<void> {
     chunks.push(chunk);
   }
   const hello = decodeFrame(Buffer.concat(chunks));
-  if (hello.message.kind !== "hello") throw new Error("Expected About handshake");
+  const mode = process.argv[2];
+  const interactive = mode === "--about" || mode === "--about-dev";
+  if (hello.message.kind !== (interactive ? "mutation" : "hello")) {
+    throw new Error("Expected About request");
+  }
 
   const addon = "../.upstream/packages/core/gpui-native.linux-x64-gnu.node";
   const bytes = readFileSync(new URL(addon, import.meta.url));
@@ -21,6 +25,16 @@ export async function startShell(): Promise<void> {
   const marker = readFileSync(new URL("../.upstream/revision", import.meta.url), "utf8");
   if (marker !== `${gpuiNative.revision}:${digest}`) throw new Error("Addon mismatch");
   require(addon);
+
+  if (hello.message.kind === "mutation") {
+    const { openAbout } = await import("./About");
+    openAbout(hello.message.payload, mode === "--about-dev");
+    await Bun.write(Bun.stdout, encodeFrame({
+      ...hello,
+      message: { kind: "ack", payload: { for_message: "mutation" } },
+    }));
+    return;
+  }
 
   const response = encodeFrame({
     ...hello,
