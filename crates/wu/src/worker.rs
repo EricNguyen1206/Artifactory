@@ -1,5 +1,7 @@
+#[cfg(unix)]
+use crate::channel::HANDSHAKE_TIMEOUT;
 use crate::{
-    channel::{AboutView, Envelope, HANDSHAKE_TIMEOUT, Message, Scope, read_frame, write_frame},
+    channel::{AboutView, Envelope, Message, Scope, read_frame, write_frame},
     registry::{Route, route},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -7,7 +9,11 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
+};
+#[cfg(unix)]
+use std::{
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -53,6 +59,7 @@ pub(crate) fn snapshot(
         on_exit(marker.try_exists()?, false) == Route::Experimental,
         "Unclean About session, use Rust"
     );
+    ensure!(cfg!(unix), "About worker requires Unix sockets");
     let mut file = File::create_new(&marker)?;
     file.write_all(b"about-v1\n")?;
     file.sync_all()?;
@@ -74,44 +81,98 @@ pub(crate) fn snapshot(
     Ok(Snapshot { view, marker })
 }
 
+#[cfg(not(unix))]
+fn supervise(_: Command, _: Scope, _: AboutView) -> Result<AboutView> {
+    anyhow::bail!("About worker requires Unix sockets")
+}
+
+#[cfg(unix)]
+struct Endpoint {
+    stream: std::os::unix::net::UnixStream,
+    deadline: Instant,
+}
+
+#[cfg(unix)]
+impl Endpoint {
+    fn pair(deadline: Instant) -> std::io::Result<(Self, Stdio)> {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        let (stream, peer) = UnixStream::pair()?;
+        stream.set_nonblocking(true)?;
+        Ok((Self { stream, deadline }, Stdio::from(OwnedFd::from(peer))))
+    }
+
+    fn transfer(
+        &mut self,
+        mut operation: impl FnMut(&mut std::os::unix::net::UnixStream) -> std::io::Result<usize>,
+    ) -> std::io::Result<usize> {
+        while Instant::now() < self.deadline {
+            match operation(&mut self.stream) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5))
+                }
+                result => return result,
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "About worker timed out",
+        ))
+    }
+}
+
+#[cfg(unix)]
+impl Read for Endpoint {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.transfer(|stream| stream.read(buffer))
+    }
+}
+
+#[cfg(unix)]
+impl Write for Endpoint {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.transfer(|stream| stream.write(buffer))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+#[cfg(unix)]
+fn wait_until(
+    child: &mut std::process::Child,
+    deadline: Instant,
+) -> Result<std::process::ExitStatus> {
+    loop {
+        ensure!(Instant::now() < deadline, "About worker timed out");
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
 fn supervise(mut command: Command, scope: Scope, view: AboutView) -> Result<AboutView> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let (input, stdin) = Endpoint::pair(deadline)?;
+    let (output, stdout) = Endpoint::pair(deadline)?;
     let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdin(stdin)
+        .stdout(stdout)
         .stderr(Stdio::null())
         .spawn()?;
-    let input = child.stdin.take();
-    let output = child.stdout.take();
+    // Command retains the child's socket ends, preventing EOF until dropped.
+    drop(command);
     let result = (|| {
-        let exchange = thread::Builder::new().spawn(move || {
-            exchange(
-                input.context("Missing worker stdin")?,
-                output.context("Missing worker stdout")?,
-                scope,
-                view,
-            )
-        })?;
-        while !exchange.is_finished() {
-            ensure!(Instant::now() < deadline, "About worker timed out");
-            thread::sleep(Duration::from_millis(5));
-        }
-        let view = exchange
-            .join()
-            .map_err(|_| anyhow::anyhow!("About pipe thread failed"))??;
-        loop {
-            ensure!(Instant::now() < deadline, "About worker failed to exit");
-            if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "About worker exited with {status}");
-                return Ok(view);
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
+        let view = exchange(input, output, scope, view)?;
+        let status = wait_until(&mut child, deadline)?;
+        ensure!(status.success(), "About worker exited with {status}");
+        Ok(view)
     })();
-    if result.is_err() {
-        let killed = child.kill();
-        child.wait().context("Reap About worker")?;
-        killed.context("Terminate About worker")?;
+    if result.is_err() && child.try_wait()?.is_none() {
+        child.kill().context("Terminate About worker")?;
+        wait_until(&mut child, Instant::now() + HANDSHAKE_TIMEOUT).context("Reap About worker")?;
     }
     result
 }
@@ -216,11 +277,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn gpui_b_worker_held_writer() -> Result<()> {
+        let (mut output, _held_writer) =
+            Endpoint::pair(Instant::now() + Duration::from_millis(20))?;
+        assert!(
+            matches!(output.read(&mut [0]), Err(error) if error.kind() == std::io::ErrorKind::TimedOut)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn gpui_b_worker_deadline() {
         let mut command = Command::new("sleep");
         command.arg("10");
         assert!(
-            matches!(supervise(command,(1,2,3),fixture()), Err(error) if error.to_string().contains("timed out"))
+            matches!(supervise(command,(1,2,3),fixture()), Err(error) if error.root_cause().to_string().contains("timed out"))
         );
     }
 }
