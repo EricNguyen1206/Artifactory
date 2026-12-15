@@ -27,6 +27,16 @@
 
 ---
 
+## Implementation checkpoint
+
+Tasks 1–2 have a static inventory and an About-only v1 channel. Runtime discovery, including unresolved handler bindings, remains pending. Tasks 3–4 are isolated probes. Normal startup still uses Rust. Do not promote on probe success alone.
+
+The Linux x64 development probe loads the pinned native addon. A private, short-lived service locks the checkout probe directory. It validates the acknowledgement after process exit and immediately retires the synthetic lease. Live authority, service extraction, shared jobs, terminals, native controls and Rust recovery remain open. Provisioning builds a native addon and must wait for build authorization.
+
+- [x] Check the TypeScript channel under Node with five valid variants and fifteen rejected frames. Review the probe source and format new Rust modules.
+- [ ] Review [About prototype](../specs/2026-12-15-gpui-native-c.html) before editing native UI.
+- [ ] After explicit build authorization only, use a trusted checkout with Bun 1.4.5. From `ui/gpui-native` run `bun run provision` once, then `bun install --frozen-lockfile --ignore-scripts`. From the repository root run `cargo run --locked -p wu --bin wu -- --gpui-native-c-probe`. Expect a successful exit with Rust retaining every window. Check disabled, stale and unavailable peer behavior separately.
+
 ## File ownership
 
 Create the following Rust modules under crates/wu/src, each with inline tests. Register them in crates/wu/src/main.rs. Expose shared interfaces as pub(crate). Define Route with Debug, PartialEq and Eq. Import Route from crate::registry wherever used. Keep test helpers under cfg(test). New TypeScript files live under ui/gpui-native. Existing domain modules remain the Rust owners. Paths in each task form its commit scope.
@@ -88,7 +98,7 @@ fn gpui_c_channel() {
 - Consumes: `validate(frame: &[u8], scope: (u64,u64,u64)) -> anyhow::Result<()>`
 - Produces: `fn restart(shell_failed: bool, service_alive: bool) -> Route`
 
-- [ ] Register the module and add this inline test with the required imports and fixtures.
+- [x] Register the module and add this inline test with the required imports and fixtures.
 
 ```rust
 #[test]
@@ -111,7 +121,7 @@ fn gpui_c_supervisor() {
 - Consumes: `restart(shell_failed: bool, service_alive: bool) -> Route`
 - Produces: `fn transfer(current: u64, checkpoint: u64, ack: Option<u64>) -> Option<u64>`
 
-- [ ] Register the module and add this inline test with the required imports and fixtures.
+- [x] Register the module and add this inline test with the required imports and fixtures.
 
 ```rust
 #[test]
@@ -128,6 +138,8 @@ fn gpui_c_authority() {
 - [ ] Review the scoped diff and commit with `git add -- crates/wu/src/authority.rs crates/wu/src/main.rs ui/gpui-native/src/shell.tsx ui/gpui-native/native/Cargo.toml ui/gpui-native/native/src/controls.rs docs/gpui-native/coverage.tsv` and `git commit -m "Implement Window authority and mixed addon" -- crates/wu/src/authority.rs crates/wu/src/main.rs ui/gpui-native/src/shell.tsx ui/gpui-native/native/Cargo.toml ui/gpui-native/native/src/controls.rs docs/gpui-native/coverage.tsv`.
 
 ### Task 5: Read-only About pilot
+
+Pending explicit prototype approval. No implementation was mounted.
 
 **Files:** Create and test `crates/wu/src/about.rs`. Wire through `crates/wu/src/main.rs`. Related paths: components/pages/wu_shell/src/about_window.rs ui/gpui-native/src/About.tsx.
 
@@ -152,13 +164,18 @@ fn gpui_c_about() {
 
 ### Task 6: Draft recovery and single submission
 
+The shared pin helper distinguishes a new reservation from a matching existing pin. Recorded proves neither completed execution nor durability after a sync failure. The legacy submission paths are unchanged. The new submission policy is test-only. No draft recovery or write route is enabled.
+
+- [x] Add interrupted submission, duplicate reservation and cancellation cases in workflow_runtime.
+- [ ] After build authorization run `cargo test --locked -p workflow_runtime --lib gpui_c_recovery` and require both coordinator tests to pass on Unix.
+
 **Files:** Create and test `crates/wu/src/recovery.rs`. Wire through `crates/wu/src/main.rs`. Related paths: crates/wu/src/main.rs crates/workflow_runtime/src/coordinator.rs.
 
 **Interfaces:**
 - Consumes: `validate(frame: &[u8], scope: (u64,u64,u64)) -> anyhow::Result<()>`
 - Produces: `fn may_submit(recorded: bool, cancelled: bool, durable: bool) -> bool`
 
-- [ ] Register the module and add this inline test with the required imports and fixtures.
+- [x] Register the module and add this inline test with the required imports and fixtures.
 
 ```rust
 #[test]
@@ -177,13 +194,17 @@ fn gpui_c_recovery() {
 
 ### Task 7: Per-feature parity and rollback
 
+No screen is registered for TypeScript dispatch. Keep one mount registry per workspace and reject replayed generation tokens before calling mount. Guard asynchronous side effects at commit time.
+
+- [x] Run `node --experimental-strip-types ui/gpui-native/src/features.test.mjs` under Node 22.23.5. Six fixture tests pass. This excludes TypeScript type checking and native UI.
+
 **Files:** Create and test `crates/wu/src/parity.rs`. Wire through `crates/wu/src/main.rs`. Related paths: docs/gpui-native/coverage.tsv ui/gpui-native/src/features.ts.
 
 **Interfaces:**
 - Consumes: `route(feature: &str, enabled: bool, compatible: bool) -> Route`
 - Produces: `fn fallback(component_available: bool, compatible: bool) -> &'static str`
 
-- [ ] Register the module and add this inline test with the required imports and fixtures.
+- [x] Register the module and add this inline test with the required imports and fixtures.
 
 ```rust
 #[test]
@@ -211,13 +232,15 @@ For each slice below use the existing Rust owner as the entry point, create the 
 
 ### Task 8: Promotion evidence
 
+The Rust audit is test-only. About has zero of 18 evidence records at the implementation checkpoint. For each reviewed result append a semicolon-delimited entry to the evidence cell in docs/gpui-native/coverage.tsv using `promotion-v1|target|requirement|reference`. Use a unique pair per target (Linux, macOS, Windows) and requirement (parity, accessibility, injected-failure-rollback, startup-without-bun, performance, review). Preserve evidence when regenerating the baseline. A reviewer must inspect the linked results, critical defects, draft loss and duplicate effects. A reference alone cannot enable the feature.
+
 **Files:** Create and test `crates/wu/src/promotion.rs`. Wire through `crates/wu/src/main.rs`. Related paths: docs/gpui-native/coverage.tsv.
 
 **Interfaces:**
 - Consumes: `route(feature: &str, enabled: bool, compatible: bool) -> Route`
 - Produces: `fn eligible(missing: usize, critical: usize, lost: usize, duplicate: usize, rollback: bool, reviewed: bool) -> bool`
 
-- [ ] Register the module and add this inline test with the required imports and fixtures.
+- [x] Register the module and add this inline test with the required imports and fixtures.
 
 ```rust
 #[test]
