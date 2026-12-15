@@ -4,6 +4,7 @@
 mod channel;
 mod registry;
 mod reliability;
+mod renderer;
 mod worker;
 mod wu;
 
@@ -190,6 +191,14 @@ fn install_panic_hook() {
 fn main() {
     #[cfg(unix)]
     util::prevent_root_execution();
+
+    if env::args_os().skip(1).eq(["--gpui-native-b-probe"]) {
+        if let Err(error) = renderer::probe() {
+            eprintln!("About probe failed. Rust retains control. {error:#}");
+            process::exit(1);
+        }
+        return;
+    }
 
     let args = Args::parse();
 
