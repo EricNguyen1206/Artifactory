@@ -40,6 +40,7 @@ mod pilot {
 
     struct PilotService {
         _lock: File,
+        workspace: Uuid,
         window: WindowAuthority,
     }
 
@@ -48,10 +49,11 @@ mod pilot {
             let lock = File::open(directory)?;
             lock.try_lock()
                 .context("Cannot lock isolated About profile")?;
-            let workspace = (Uuid::new_v4().as_u128() & ((1 << 53) - 1)) as u64;
+            let workspace = Uuid::new_v4();
             Ok(Self {
                 _lock: lock,
-                window: WindowAuthority::new(workspace, 1),
+                workspace,
+                window: WindowAuthority::new(workspace, 1)?,
             })
         }
 
@@ -66,7 +68,7 @@ mod pilot {
                         }),
                 "Expected one About handshake acknowledgement"
             );
-            self.window.acknowledge(response.scope())?;
+            self.window.acknowledge(self.workspace, response.scope())?;
             Ok(self.window.scope())
         }
 
