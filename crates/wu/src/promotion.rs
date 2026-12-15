@@ -69,6 +69,8 @@ fn missing_evidence_records(coverage: &str, feature: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
+
     use super::{
         COVERAGE_HEADER, DESKTOP_TARGETS, REQUIRED_EVIDENCE, eligible, missing_evidence_records,
     };
@@ -85,13 +87,15 @@ mod tests {
     }
 
     #[test]
-    fn gpui_b_promotion_inventory_is_pending() {
+    fn gpui_b_promotion_inventory() -> anyhow::Result<()> {
         let coverage = include_str!("../../../docs/gpui-native/coverage.tsv");
-        let expected = DESKTOP_TARGETS.len() * REQUIRED_EVIDENCE.len();
-        let missing = missing_evidence_records(coverage, "about");
-        assert_eq!(missing, Some(expected));
-        assert!(!eligible(expected, 0, 0, 0, true, true));
+        let missing = missing_evidence_records(coverage, "about")
+            .context("About requires a valid promotion coverage row")?;
+        assert_eq!(eligible(missing, 0, 0, 0, true, true), missing == 0);
+        assert!(!eligible(missing, 0, 0, 0, false, true));
+        assert!(!eligible(missing, 0, 0, 0, true, false));
         assert_eq!(missing_evidence_records(coverage, "unknown"), None);
+        Ok(())
     }
 
     #[test]
@@ -109,6 +113,13 @@ mod tests {
             )
         };
 
+        assert_eq!(
+            missing_evidence_records(
+                &coverage(&["Source inventory. Runtime pending.".into()]),
+                "about"
+            ),
+            Some(18)
+        );
         assert_eq!(
             missing_evidence_records(&coverage(&records), "about"),
             Some(0)
