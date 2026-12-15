@@ -5,6 +5,8 @@ mod channel;
 #[cfg(test)]
 mod parity;
 #[cfg(test)]
+mod promotion;
+#[cfg(test)]
 mod recovery;
 mod registry;
 mod reliability;
