@@ -306,6 +306,12 @@ struct Pin {
     hash: [u8; 32],
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reservation {
+    New,
+    Recorded,
+}
+
 #[derive(Clone)]
 pub struct Coordinator {
     pub(crate) remote: Option<crate::remote::Peer>,
@@ -422,7 +428,7 @@ impl Coordinator {
         }
     }
 
-    pub(crate) async fn pin(&self, request: &Launch, extra: &[u8]) -> Result<()> {
+    pub(crate) async fn pin(&self, request: &Launch, extra: &[u8]) -> Result<Reservation> {
         let bytes = serde_json::to_vec(&request)?;
         ensure!(bytes.len() + 32 <= MAX_FRAME, CoordinatorError::Invalid);
         let pin = Pin {
@@ -436,22 +442,25 @@ impl Coordinator {
         };
         let root = self.root.clone();
         let key = request.key;
-        tokio::task::spawn_blocking(move || -> Result<()> {
+        tokio::task::spawn_blocking(move || -> Result<Reservation> {
             let path = root.join(key.to_string());
             let mut temp = tempfile::NamedTempFile::new_in(&root)?;
             serde_json::to_writer(&mut temp, &pin)?;
             temp.as_file().sync_all()?;
             match temp.persist_noclobber(&path) {
-                Ok(_) => File::open(root)?.sync_all()?,
+                Ok(_) => {
+                    File::open(root)?.sync_all()?;
+                    Ok(Reservation::New)
+                }
                 Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
                     ensure!(
                         serde_json::from_slice::<Pin>(&fs::read(path)?)? == pin,
                         CoordinatorError::Conflict
                     );
+                    Ok(Reservation::Recorded)
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => Err(error.into()),
             }
-            Ok(())
         })
         .await?
     }
@@ -1061,5 +1070,129 @@ async fn serve_with(root: &Path, provider: ProviderSource) -> Result<()> {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use workflow_core::WorkflowGraph;
+
+    fn launch(profile: Uuid) -> Result<Launch> {
+        let mut revision = WorkflowGraph::template_agents_skill_loop().to_v2(profile)?;
+        revision.nodes.truncate(2);
+        revision.edges.truncate(1);
+        revision.workspace = Some(Uuid::new_v4());
+        revision.description = "private-draft-marker".into();
+        Ok(Launch {
+            key: Uuid::new_v4(),
+            revision,
+            owner: CoordinatorRef::Local,
+            package_digest: "a".repeat(64),
+        })
+    }
+
+    #[tokio::test]
+    async fn gpui_b_recovery_reserves_once_and_keeps_offline_owner() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("owner");
+        let profile = Uuid::new_v4();
+        let request = launch(profile)?;
+        let client = Coordinator::new(&root, profile)?;
+        let path = root.join(request.key.to_string());
+        fs::create_dir(&path)?;
+        assert!(client.pin(&request, &[]).await.is_err());
+        fs::remove_dir(&path)?;
+
+        let (first, second) = tokio::join!(client.pin(&request, &[]), client.pin(&request, &[]));
+        use Reservation::{New, Recorded};
+        assert!(matches!(
+            (first?, second?),
+            (New, Recorded) | (Recorded, New)
+        ));
+        drop(client);
+
+        let reopened = Coordinator::new(&root, profile)?;
+        assert_eq!(
+            reopened.pinned_owner(request.key).await?,
+            CoordinatorRef::Local
+        );
+        assert!(reopened.connect().await.is_err());
+        assert_eq!(reopened.pin(&request, &[]).await?, Recorded);
+        assert!(!fs::read_to_string(path)?.contains(&request.revision.description));
+        assert!(
+            Coordinator::new(&root, Uuid::new_v4())?
+                .pinned_owner(request.key)
+                .await
+                .is_err()
+        );
+        let mut changed = request.clone();
+        changed.revision.workspace = Some(Uuid::new_v4());
+        assert!(reopened.pin(&changed, &[]).await.is_err());
+        assert!(!root.join("runs.sqlite").try_exists()?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gpui_b_recovery_lost_reply_and_late_submission() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("owner");
+        let database = root.join("runs.sqlite");
+        let profile = Uuid::new_v4();
+        let request = launch(profile)?;
+        let client = Coordinator::new(&root, profile)?;
+        let store = Store::open(&database).await?;
+        assert_eq!(client.pin(&request, &[]).await?, Reservation::New);
+        let submit = || Request::Submit(Box::new(request.clone()));
+        let (mut server, receiver) = UnixStream::pair()?;
+        let reply = Response::Ok(handle(&store, profile, submit()).await?);
+        drop(receiver);
+        assert!(
+            send(&mut server, &serde_json::to_vec(&reply)?)
+                .await
+                .is_err()
+        );
+        drop(store);
+        drop(client);
+
+        let reopened = Coordinator::new(&root, profile)?;
+        assert_eq!(reopened.pin(&request, &[]).await?, Reservation::Recorded);
+        let store = Store::open(&database).await?;
+        let run = store
+            .resolve_launch(
+                request.key,
+                &request.revision,
+                &request.package_digest,
+                false,
+            )
+            .await?
+            .context("missing run after lost reply")?;
+        assert!(
+            matches!(handle(&store, profile, submit()).await?, Reply::Run(existing) if existing == run)
+        );
+        assert_eq!(store.events(run, 0).await?, vec![(1, RunEvent::Start)]);
+
+        let cancelled = launch(profile)?;
+        assert_eq!(reopened.pin(&cancelled, &[]).await?, Reservation::New);
+        assert!(
+            store
+                .resolve_launch(
+                    cancelled.key,
+                    &cancelled.revision,
+                    &cancelled.package_digest,
+                    true
+                )
+                .await?
+                .is_none()
+        );
+        drop(store);
+        let store = Store::open(&database).await?;
+        let late = handle(&store, profile, Request::Submit(Box::new(cancelled))).await;
+        assert_eq!(
+            late.err()
+                .and_then(|error| error.downcast::<StoreError>().ok()),
+            Some(StoreError::Conflict)
+        );
+        Ok(())
     }
 }

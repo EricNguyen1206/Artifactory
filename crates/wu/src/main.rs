@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod channel;
+#[cfg(test)]
+mod recovery;
 mod registry;
 mod reliability;
 mod renderer;
