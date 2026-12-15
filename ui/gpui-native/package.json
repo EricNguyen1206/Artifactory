@@ -1,0 +1,18 @@
+{
+  "name": "wu-gpui-native",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "gpuiNative": {
+    "repository": "https://github.com/countradooku/gpui-native.git",
+    "gpuiRevision": "5fc2db20b183d305a1de5166ee1c42ad2b7794a6",
+    "revision": "e70735599b5368313f214249ed531ea7623a1fba"
+  },
+  "scripts": {
+    "provision": "bun run provision.ts"
+  },
+  "dependencies": {
+    "react": "19.2.8",
+    "react-reconciler": "0.33.0"
+  }
+}

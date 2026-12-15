@@ -4,6 +4,7 @@
 mod channel;
 mod registry;
 mod reliability;
+mod supervisor;
 mod wu;
 
 use anyhow::{Context as _, Result};
@@ -189,6 +190,14 @@ fn install_panic_hook() {
 fn main() {
     #[cfg(unix)]
     util::prevent_root_execution();
+
+    if env::args_os().skip(1).eq(["--gpui-native-c-probe"]) {
+        if let Err(error) = supervisor::probe() {
+            eprintln!("About probe failed. Rust retains control. Writes blocked. {error:#}");
+            process::exit(1);
+        }
+        return;
+    }
 
     let args = Args::parse();
 

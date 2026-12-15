@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "moduleResolution": "bundler",
+    "module": "esnext",
+    "target": "esnext",
+    "paths": {
+      "@gpui-native/core": ["./.upstream/packages/core/index.cjs"],
+      "@gpui-native/react": ["./.upstream/packages/react/src/index.ts"],
+      "@gpui-native/runtime": ["./.upstream/packages/runtime/src/index.ts"],
+      "@gpui-native/react/*": ["./.upstream/packages/react/src/*.ts"],
+      "@gpui-native/runtime/*": ["./.upstream/packages/runtime/src/*.ts"]
+    }
+  }
+}
