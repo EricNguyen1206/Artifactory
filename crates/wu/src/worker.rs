@@ -153,6 +153,10 @@ fn wait_until(
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The GPUI background task and standalone probe spawn directly with private socket stdio and supervise the child synchronously"
+)]
 fn supervise(mut command: Command, scope: Scope, view: AboutView) -> Result<AboutView> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let (input, stdin) = Endpoint::pair(deadline)?;
