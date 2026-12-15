@@ -344,8 +344,17 @@ mod tests {
     #[test]
     fn gpui_c_channel_rejects_oversized_prefix_before_reading_body() {
         let oversized = (MAX_FRAME_BYTES as u32 + 1).to_be_bytes();
-        assert!(read_frame(&mut &oversized[..]).is_err());
-        assert!(read_frame(&mut &[0; 4][..]).is_err());
+        let truncated = 1_u32.to_be_bytes();
+        for (prefix, expected_error) in [
+            (oversized, "Invalid channel frame length"),
+            ([0; 4], "Invalid channel frame length"),
+            (truncated, "About peer unavailable while reading frame body"),
+        ] {
+            let error = read_frame(&mut &prefix[..])
+                .err()
+                .map(|error| error.to_string());
+            assert_eq!(error.as_deref(), Some(expected_error));
+        }
         assert!(validate(&vec![b' '; MAX_FRAME_BYTES + 1], (1, 2, 3)).is_err());
     }
 }
