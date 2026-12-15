@@ -1,4 +1,4 @@
-"""Generate the source inventory for Wu GPUI Native B from the pinned dev tree.
+"""Generate the Wu GPUI Native source inventory from the pinned dev tree.
 
 Run from the repository root with Python 3.11+. This prints the source baseline
 to stdout so it can be compared with the coverage table after adding runtime
@@ -19,7 +19,8 @@ with subprocess.Popen(archive_command, stdout=subprocess.PIPE) as process:
     with tarfile.open(fileobj=process.stdout, mode='r|') as archive:
         files = {}
         for member in archive:
-            if member.isfile() and member.name.endswith(('.rs', '/Cargo.toml', '/extension.toml')):
+            language_config = re.fullmatch(r'extensions/[^/]+/languages/[^/]+/config\.toml', member.name)
+            if member.isfile() and (language_config or member.name.endswith(('.rs', '/Cargo.toml', '/extension.toml'))):
                 with archive.extractfile(member) as stream:
                     files[member.name] = stream.read().decode()
     if process.wait():
@@ -31,9 +32,29 @@ header = ('id', 'kind', 'owner', 'target', 'fixture', 'baseline_steps', 'expecte
 pending = 'dev 15de3701 source; runtime pending; migration blocked.'
 desktop = 'Linux/macOS/Windows where registered'
 generic_fixture = 'Disposable profile and synthetic workspace with owning context focused'
-rollback = 'Disable this ID and reopen in Rust'
-def add(identifier, kind, owner, scenario, outcome, entry, *, target=desktop, fixture=generic_fixture, capabilities='Undeclared', contract='Unassigned', evidence=pending):
+baseline_interfaces = {
+    'action': 'GPUI action inventory',
+    'action-alias': 'GPUI legacy action name resolution',
+    'action-type': 'GPUI typed action dispatch',
+    'dynamic-family': 'Rust runtime discovery',
+    'dynamic-registration': 'Rust runtime provider registration',
+    'extension': 'Rust extension manifest loader',
+    'extension-contribution': 'Rust extension contribution loader',
+    'extension-registration': 'Rust extension host proxy',
+    'extension-language': 'Rust language configuration loader',
+    'extension-wasm': 'Rust WASM extension host ABI',
+    'handler': 'GPUI context action listener',
+    'menu': 'GPUI application menu dispatch',
+    'page': 'Rust page entry',
+    'window': 'GPUI desktop window creation',
+}
+
+def add(identifier, kind, owner, scenario, outcome, entry, *, target=desktop, fixture=generic_fixture, capabilities=None, contract=None, rollback='Disable this ID and reopen in Rust', evidence=pending):
     assert identifier not in rows, identifier
+    if capabilities is None:
+        capabilities = f'Rust-only baseline: {baseline_interfaces[kind]}'
+    if contract is None:
+        contract = f'dev {base}: {baseline_interfaces[kind]}'
     rows[identifier] = (identifier, kind, owner, target, fixture, scenario, outcome, capabilities, contract, entry, rollback, evidence)
 
 pages = {
@@ -150,7 +171,7 @@ def remove_comments(text):
 counters = Counter()
 source_files = []
 for path in tracked:
-    if not path.endswith('.rs') or path.startswith('extensions/') or is_test_file(path):
+    if not path.endswith('.rs') or is_test_file(path):
         continue
     source_files.append(path)
     raw = files[path]
@@ -199,6 +220,15 @@ for path in tracked:
     for match in re.finditer(r'\bregister_action!\s*\(\s*([\w:]+)', source):
         located('action', match[1], match.start(), f'Invoke manually registered action {match[1]}.', f'Rust resolves {match[1]} through its Action implementation.')
 
+    if path.startswith('extensions/'):
+        for match in re.finditer(r'\bzed::register_extension!\s*\(\s*([\w:]+)', source):
+            extension_type = match[1]
+            located('extension-wasm', extension_type, match.start(),
+                    f'Load the {owner} WASM fixture and open a file for its supplied language.',
+                    f'The Rust host loads the WASM entry exported for {extension_type}.',
+                    fixture=f'Disposable profile with the repository {owner} extension fixture',
+                    rollback='Disable experimental routing and reopen the file through the Rust extension host')
+
     for match in re.finditer(r'(?:\.\s*(register_action(?:_renderer)?|on_action(?:_when)?|listen_for_action)\s*(?:::<([^>]+)>)?\s*\(|\b(register_action(?:_renderer)?)\s*\()', source):
         label = match[2]
         name = match[1] or match[3]
@@ -224,17 +254,27 @@ for path in tracked:
         label = scope[-1][1] if scope else 'open_window'
         if path.endswith('/about_window.rs'):
             label = 'about'
-        if owner.startswith('gpui_') or (owner == 'gpui' and path.endswith(('window.rs', 'app/async_context.rs'))):
+        if owner in {'gpui', 'editor_benchmarks'} or owner.startswith('gpui_') or path.endswith('/ai_workflow/src/performance.rs'):
             continue
+        rollback = 'Disable this ID, then close and reopen the window from its Rust action'
+        fixture = generic_fixture
+        if label == 'files_not_created_on_launch':
+            fixture = 'Disposable profile with a startup file or directory creation failure'
+            rollback = 'Start from the baseline Rust executable and trigger the same startup failure'
+        elif label in {'open_remote_worktree', 'open_remote_project'} or path.endswith('/remote_servers.rs'):
+            fixture = 'Disposable profile connected to a stub remote project'
+            rollback = 'Disable this ID and reopen the target from the Rust remote session'
         located('window', label, match.start(), f'Exercise the {label} entry with a disposable profile, then close the opened window.',
-                f'Rust constructs and owns the {label} window using the linked window creation path.')
+                f'Rust constructs and owns the {label} window using the linked window creation path.',
+                fixture=fixture, rollback=rollback)
 
     for match in re.finditer(r'\bMenuItem::(action|os_submenu)\s*\(', source):
         payload = segment(source, match.end())
         label_match = re.search(r'"([^"]+)"', payload)
         label = label_match[1] if label_match else clean(payload)[:80]
         located('menu', label, match.start(), f'Select {label} from the application menu where available.',
-                f'Rust forwards the selection to its declared action or operating system submenu.')
+                f'Rust forwards the selection to its declared action or operating system submenu.',
+                target='macOS' if match[1] == 'os_submenu' else desktop)
 
     if owner in {'extension_host', 'extension', 'language_extension', 'debug_adapter_extension', 'theme_extension', 'extensions_ui'}:
         for match in re.finditer(r'\.\s*((?:register|load)_(?:extension_language|language|language_server|debug_adapter|debug_locator|snippet|user_theme|icon_theme))\s*\(', source):
@@ -282,15 +322,40 @@ dynamic = [
      'The action registry builds known actions and rejects unrecognized names.'),
 ]
 for identifier, owner, path, needle, scenario, outcome in dynamic:
+    runtime_interface = {
+        'command-palette.focused': 'GPUI focused action enumeration',
+        'command-palette.interceptors': 'Rust palette interceptor',
+        'language-server.execute-command': 'LSP executeCommandProvider and Rust LSP dispatch',
+        'extension.installed.dev.versions': 'Rust installed extension index',
+        'extension.workflow.contributions': 'Rust workflow contribution manifest loader',
+        'extension.wasm.capabilities': 'Rust WASM extension host proxy',
+        'extension.remote.capabilities': 'Rust remote extension synchronization',
+        'workspace.tasks': 'Rust task inventory for the active workspace',
+        'user.keymap': 'GPUI action lookup for user keymap bindings',
+    }[identifier]
     add(f'dynamic.{identifier}', 'dynamic-family', owner, scenario, outcome, source_entry(path, needle),
+        capabilities=f'Rust-only baseline: {runtime_interface}', contract=f'dev {base}: {runtime_interface}',
         evidence='Source at dev 15de3701. Runtime expansion and evidence pending. All instances blocked.')
 
 for manifest in (path for path in tracked if path.startswith('extensions/') and path.endswith('/extension.toml')):
     extension = tomllib.loads(files[manifest])
     extension_id = extension['id']
     fixture = f'Disposable profile with the repository {extension_id} extension fixture'
+    manifest_contract = f"dev {base}: extension {extension['version']} manifest schema {extension['schema_version']}"
     add(f'extension.{extension_id}', 'extension', 'extension_host', f'Load the {extension_id} fixture and inspect the registered capabilities.',
-        f'The Rust host loads the contributions declared by {extension_id}.', manifest, fixture=fixture)
+        f'The Rust host loads the contributions declared by {extension_id}.', manifest, fixture=fixture,
+        contract=manifest_contract, rollback='Disable experimental routing and reopen in the Rust extension UI')
+    extension_directory = manifest.rsplit('/', 1)[0]
+    for config in (path for path in tracked if path.startswith(f'{extension_directory}/languages/') and path.endswith('/config.toml')):
+        language = tomllib.loads(files[config])
+        name = language['name']
+        grammar = language['grammar']
+        add(f'extension.{extension_id}.language.{normalized(name)}', 'extension-language', 'language_extension',
+            f'Load {extension_id} and open a fixture with a {name} suffix from the linked language configuration.',
+            f'The Rust language registry resolves {name} with the {grammar} grammar.', config, fixture=fixture,
+            capabilities=f'Rust-only baseline: language configuration and {grammar} grammar',
+            contract=f'dev {base}: LanguageConfig and extension manifest schema {extension["schema_version"]}',
+            rollback='Disable experimental routing and reopen the file in the Rust editor')
     for kind in ('language_servers', 'grammars', 'debug_adapters', 'debug_locators', 'workflow', 'capabilities'):
         contribution = extension.get(kind, {})
         if kind == 'workflow' and contribution:
@@ -300,9 +365,18 @@ for manifest in (path for path in tracked if path.startswith('extensions/') and 
         else:
             entries = contribution.keys()
         for item in entries:
+            target = desktop
+            if kind == 'capabilities' and extension_id == 'test-extension':
+                executable = item.rsplit('.', 1)[-1]
+                target = {'cmd': 'Windows', 'echo': 'Linux/macOS'}.get(executable, desktop)
+            contract = f'{manifest_contract}: {kind}'
+            if kind == 'workflow':
+                contract = f'{contract}, workflow API {contribution["api_version"]}'
             add(f'extension.{extension_id}.{kind}.{normalized(item)}', 'extension-contribution', 'extension_host',
                 f'Load {extension_id} and request the declared {kind} contribution {item}.',
-                f'The Rust extension host exposes or validates {item} according to the manifest.', manifest, fixture=fixture)
+                f'The Rust extension host exposes or validates {item} according to the manifest.', manifest, fixture=fixture,
+                target=target, capabilities=f'Rust-only baseline: {kind} manifest contribution {item}', contract=contract,
+                rollback='Disable experimental routing and re-enter through the Rust extension host')
 
 writer = csv.writer(sys.stdout, delimiter='\t', lineterminator='\n')
 writer.writerow(header)
