@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gpuiNative, packageManager } from "./package.json";
 
@@ -18,6 +18,10 @@ try {
   run("git", "checkout", "--detach", gpuiNative.revision);
   const manifest = readFileSync(join(staging, "crates/gpui-core/Cargo.toml"), "utf8");
   if (!manifest.includes(`rev = "${gpuiNative.gpuiRevision}"`)) throw new Error("GPUI revision mismatch");
+  appendFileSync(
+    join(staging, "crates/gpui-core/src/custom_elements/mod.rs"),
+    "\n" + readFileSync(new URL("./about_registry.rs", import.meta.url), "utf8"),
+  );
   run(process.execPath, "install", "--frozen-lockfile");
   run(process.execPath, "--filter", "@gpui-native/runtime", "build");
   run(process.execPath, "--filter", "@gpui-native/react", "build");

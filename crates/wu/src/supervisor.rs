@@ -108,6 +108,10 @@ mod pilot {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The standalone probe runs before GPUI and requires unchanged private stdio"
+    )]
     pub(crate) fn probe() -> Result<()> {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../ui/gpui-native")

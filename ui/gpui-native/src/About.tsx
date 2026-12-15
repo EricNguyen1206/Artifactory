@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type React from "react";
-import { Column, Image, Row, Text } from "../.upstream/packages/react/dist/components.js";
-import { Button } from "../.upstream/packages/react/dist/kit.js";
-import { createWindow, type GpuiWindowRoot } from "../.upstream/packages/react/dist/runtime.js";
-import { listenForRuntimeErrors } from "../.upstream/packages/runtime/dist/runtime-errors.js";
+import { Column, Image, Row, Text } from "@gpui-native/react/components";
+import { Button } from "@gpui-native/react/kit";
+import { createWindow, type GpuiWindowRoot } from "@gpui-native/react/runtime";
+import { loadNativeModule } from "@gpui-native/runtime/native-addon";
+import { listenForRuntimeErrors } from "@gpui-native/runtime/runtime-errors";
 import type { AboutView } from "./channel";
 
 let root: GpuiWindowRoot;
@@ -35,9 +36,11 @@ export function About(props: AboutView & { iconPath: string }): React.JSX.Elemen
   );
 }
 
-export function openAbout(view: AboutView, dev: boolean) {
-  const registry = readFileSync(new URL("../.upstream/crates/gpui-core/src/custom_elements/mod.rs", import.meta.url), "utf8");
-  if (!/^\s*crate::kit::elements::register\(&mut registry\);$/m.test(registry) || typeof Button !== "function") {
+export function openAbout(view: AboutView, dev: boolean, verifiedAddon: unknown) {
+  const addon = loadNativeModule();
+  if (addon !== verifiedAddon || !("wuHasAboutButton" in addon) ||
+      typeof addon.wuHasAboutButton !== "function" || addon.wuHasAboutButton() !== true ||
+      typeof Button !== "function") {
     throw new Error("Kit controls unavailable");
   }
   const iconPath = fileURLToPath(new URL(

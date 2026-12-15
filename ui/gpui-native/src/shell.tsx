@@ -24,11 +24,11 @@ export async function startShell(): Promise<void> {
   const digest = createHash("sha256").update(bytes).digest("hex");
   const marker = readFileSync(new URL("../.upstream/revision", import.meta.url), "utf8");
   if (marker !== `${gpuiNative.revision}:${digest}`) throw new Error("Addon mismatch");
-  require(addon);
+  const verifiedAddon: unknown = require(addon);
 
   if (hello.message.kind === "mutation") {
     const { openAbout } = await import("./About");
-    openAbout(hello.message.payload, mode === "--about-dev");
+    openAbout(hello.message.payload, mode === "--about-dev", verifiedAddon);
     await Bun.write(Bun.stdout, encodeFrame({
       ...hello,
       message: { kind: "ack", payload: { for_message: "mutation" } },

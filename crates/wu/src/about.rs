@@ -75,6 +75,10 @@ fn run(_: AboutView, _: bool) -> anyhow::Result<bool> {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "smol::unblock isolates blocking spawn and wait, preserving pre_exec and private stdio"
+)]
 fn run(view: AboutView, dev: bool) -> anyhow::Result<bool> {
     use crate::channel::{
         Ack, AckFor, Envelope, HANDSHAKE_TIMEOUT, Message, read_frame, write_frame,

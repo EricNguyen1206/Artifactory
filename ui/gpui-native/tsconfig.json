@@ -1,15 +1,17 @@
 {
   "compilerOptions": {
     "strict": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "@gpui-native/react",
     "moduleResolution": "bundler",
     "module": "esnext",
     "target": "esnext",
     "paths": {
       "@gpui-native/core": ["./.upstream/packages/core/index.cjs"],
-      "@gpui-native/react": ["./.upstream/packages/react/src/index.ts"],
-      "@gpui-native/runtime": ["./.upstream/packages/runtime/src/index.ts"],
-      "@gpui-native/react/*": ["./.upstream/packages/react/src/*.ts"],
-      "@gpui-native/runtime/*": ["./.upstream/packages/runtime/src/*.ts"]
+      "@gpui-native/react": ["./.upstream/packages/react/dist/index.js"],
+      "@gpui-native/runtime": ["./.upstream/packages/runtime/dist/index.js"],
+      "@gpui-native/react/*": ["./.upstream/packages/react/dist/*.js"],
+      "@gpui-native/runtime/*": ["./.upstream/packages/runtime/dist/*.js"]
     }
   }
 }
