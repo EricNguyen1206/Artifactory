@@ -34,7 +34,7 @@ Tasks 1–2 have a static inventory and an About-only v1 channel. Runtime discov
 The standalone development probe uses a Bun worker and the React adapter's in-memory renderer. Rust checks the response against its original snapshot, then applies a private shadow tree. A clean probe removes its marker. If target/gpui-native-b-probe/gpui-native-about.pending exists, diagnose the failed session before any manual reset. Only Unix supports the worker. The marker belongs to the isolated probe, not a user profile. Live GPUI attachment, restored focus and native rendering remain open.
 
 - [x] Check the TypeScript channel under Node with five valid variants and fifteen rejected frames. Review the probe source and format new Rust modules.
-- [ ] Review [About prototype](../specs/2026-12-15-gpui-native-b.html) before editing native UI.
+- [x] Review [About prototype](../specs/2026-12-15-gpui-native-b.html) before editing native UI.
 - [ ] After explicit build authorization only, use a trusted checkout with Bun 1.4.5. From `ui/gpui-native` run `bun run provision` once, then `bun install --frozen-lockfile --ignore-scripts`. From the repository root run `cargo run --locked -p wu --bin wu -- --gpui-native-b-probe`. Expect a successful exit with Rust retaining every window. Check disabled, stale and unavailable peer behavior separately.
 
 ## File ownership
@@ -139,7 +139,12 @@ fn gpui_b_renderer() {
 
 ### Task 5: Read-only About pilot
 
-Pending explicit prototype approval. No implementation was mounted.
+Prototype approved for About only. Opt-in implementation added. Native compatibility remains unverified. Keep expansion blocked until mixed rendering, recovery and parity are demonstrated.
+
+On Unix the React adapter renders read-only fields into memory. Wu validates and mounts them inside the original GPUI window. Rust owns layout, icon, clipboard and focus. The app remains usable while the worker runs. An unfinished session marker under target/gpui-native-b-about blocks another worker until diagnosed. Closing and immediately reopening can select Rust while background cleanup finishes. Test missing Copy registration by removing the pilot callback in a disposable checkout.
+
+- [ ] With build authorization and the prerequisites above, run `WU_GPUI_NATIVE_B_ABOUT=1 cargo run --locked -p wu --bin wu` from a trusted development checkout with an isolated profile. Open About twice. Confirm one dialog, correct icon and release details, tab order, Enter, Escape, exact copied text with and without commit metadata, and return of focus. Verify that the worker or child really ran before recording parity.
+- [ ] Repeat without the flag, with the runtime missing, with the control missing and with a killed child. Verify Rust-only startup, a clear recovery notice on failure, working Copy, no stale actions and no orphan processes. Record platform and evidence separately.
 
 **Files:** Create and test `crates/wu/src/about.rs`. Wire through `crates/wu/src/main.rs`. Related paths: components/pages/wu_shell/src/about_window.rs ui/gpui-native/src/About.tsx.
 
@@ -147,7 +152,7 @@ Pending explicit prototype approval. No implementation was mounted.
 - Consumes: `route(feature: &str, enabled: bool, compatible: bool) -> Route`
 - Produces: `fn about_route(ready: bool, mixed: bool) -> Route`
 
-- [ ] Register the module and add this inline test with the required imports and fixtures.
+- [x] Register the module and add this inline test with the required imports and fixtures.
 
 ```rust
 #[test]
@@ -160,7 +165,7 @@ fn gpui_b_about() {
 - [ ] Run `cargo test --locked -p wu --bin wu gpui_b_about`. Confirm failure for the missing interface or assertion, excluding unrelated toolchain errors.
 - [ ] Implement the declared interface in `crates/wu/src/about.rs`. Wire only the opt-in About action. Render About(props: {version:string, commit?:string, iconId:string}): React.JSX.Element and the Rust copy control in one window. Compare channel, debug suffix, icon, version, optional commit, exact clipboard text, Tab order, keyboard close, reopen and focus return with dev. Remove the control registration and confirm the full Rust About opens with a visible explanation. Stop if mixed rendering fails.
 - [ ] Run `cargo test --locked -p wu --bin wu gpui_b_about` again. Require the named test to pass and record the integration observations in docs/gpui-native/coverage.tsv.
-- [ ] Review the scoped diff and commit with `git add -- crates/wu/src/about.rs crates/wu/src/main.rs components/pages/wu_shell/src/about_window.rs ui/gpui-native/src/About.tsx docs/gpui-native/coverage.tsv` and `git commit -m "Implement Read-only About pilot" -- crates/wu/src/about.rs crates/wu/src/main.rs components/pages/wu_shell/src/about_window.rs ui/gpui-native/src/About.tsx docs/gpui-native/coverage.tsv`.
+- [x] Review the scoped diff and commit with `git add -- crates/wu/src/about.rs crates/wu/src/main.rs components/pages/wu_shell/src/about_window.rs ui/gpui-native/src/About.tsx docs/gpui-native/coverage.tsv` and `git commit -m "Implement Read-only About pilot" -- crates/wu/src/about.rs crates/wu/src/main.rs components/pages/wu_shell/src/about_window.rs ui/gpui-native/src/About.tsx docs/gpui-native/coverage.tsv`.
 
 ### Task 6: Draft recovery and single submission
 
