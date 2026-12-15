@@ -1,4 +1,5 @@
 import { readFileSync, readSync, writeSync } from "node:fs";
+import { About } from "./About";
 import { createElement } from "react";
 import { createGpuiRenderer } from "@gpui-native/react/renderer";
 import { MemoryNativeRenderer } from "@gpui-native/runtime/native";
@@ -28,14 +29,11 @@ function render(view: AboutView): AboutView {
   const memory = new MemoryNativeRenderer();
   const host = createGpuiRenderer(memory);
   try {
-    const fields = [view.iconId, view.headline, view.version];
-    if (view.commit !== undefined) fields.push(view.commit);
-    host.render(createElement("div", null,
-      ...fields.map((text, key) => createElement("div", { key }, text))));
+    host.render(createElement(About, view));
     host.flush();
     const root = memory.nodes.get(host.root.id);
     const container = root?.children.length === 1 && memory.nodes.get(root.children[0]);
-    if (!container || container.children.length !== fields.length) throw new Error("Invalid About tree");
+    if (!container || container.children.length !== (view.commit === undefined ? 3 : 4)) throw new Error("Invalid About tree");
     const [iconId, headline, version, commit] = container.children.map((id) => {
       const field = memory.nodes.get(id);
       const leaf = field?.children.length === 1 && memory.nodes.get(field.children[0]);

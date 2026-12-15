@@ -8,6 +8,32 @@ use std::sync::Arc;
 use ui::{Navigable, NavigableEntry, TintColor, prelude::*};
 use util::ResultExt;
 
+type Scope = (u64, u64, u64);
+type CopyControl = fn(String, &mut App);
+
+pub struct AboutFields {
+    pub headline: String,
+    pub version: String,
+    pub commit: Option<String>,
+}
+
+pub trait AboutSnapshot: Send {
+    fn mount(&self, current: Scope, mixed: bool) -> anyhow::Result<AboutFields>;
+    fn finish(self: Box<Self>) -> anyhow::Result<()>;
+}
+
+#[derive(Clone, Copy)]
+pub struct AboutPilot {
+    pub load: fn(Scope, AboutFields) -> anyhow::Result<Box<dyn AboutSnapshot>>,
+    pub copy: Option<CopyControl>,
+}
+
+impl gpui::Global for AboutPilot {}
+
+pub fn copy_to_clipboard(content: String, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(content));
+}
+
 pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
     struct AboutWindow {
         focus_handle: FocusHandle,
@@ -17,10 +43,17 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
         message: SharedString,
         commit: Option<SharedString>,
         full_version: SharedString,
+        mounted: Option<(AboutFields, CopyControl)>,
+        fallback: Option<SharedString>,
     }
 
     impl AboutWindow {
-        fn new(version: &str, icon: &[u8], cx: &mut Context<Self>) -> Self {
+        fn new(
+            version: &str,
+            icon: &[u8],
+            owner: Option<gpui::AnyWindowHandle>,
+            cx: &mut Context<Self>,
+        ) -> Self {
             let release_channel = ReleaseChannel::global(cx);
             let release_channel_name = release_channel.display_name();
             let full_version: SharedString = AppVersion::global(cx).to_string().into();
@@ -36,7 +69,9 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                 .filter(|commit| !commit.is_empty())
                 .map(SharedString::from);
 
-            Self {
+            let mut about = Self {
+                mounted: None,
+                fallback: None,
                 focus_handle: cx.focus_handle(),
                 ok_entry: NavigableEntry::focusable(cx),
                 copy_entry: NavigableEntry::focusable(cx),
@@ -44,7 +79,53 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                 message,
                 commit,
                 full_version,
+            };
+            if let Some(pilot) = cx.try_global::<AboutPilot>().copied() {
+                if pilot.copy.is_none() {
+                    about.fallback = Some("Copy control unavailable. Using Rust About.".into());
+                    return about;
+                }
+                let fields = AboutFields {
+                    headline: about.message.to_string(),
+                    version: about.full_version.to_string(),
+                    commit: about.commit.as_ref().map(ToString::to_string),
+                };
+                let workspace = owner.map_or(0, |handle| handle.window_id().as_u64());
+                let scope = (workspace, cx.entity_id().as_u64(), 1);
+                let task = cx.background_spawn(async move { (pilot.load)(scope, fields) });
+                cx.spawn(async move |this, cx| {
+                    let mut result = task.await.log_err();
+                    this.update(cx, |about, cx| {
+                        let copy = cx.try_global::<AboutPilot>().and_then(|pilot| pilot.copy);
+                        let current = (workspace, cx.entity_id().as_u64(), 1);
+                        let owner_live = owner.is_none_or(|handle| cx.windows().contains(&handle));
+                        let fields = result.as_ref().and_then(|snapshot| {
+                            snapshot
+                                .mount(current, owner_live && copy.is_some())
+                                .log_err()
+                        });
+                        if let (Some(fields), Some(copy)) = (fields, copy) {
+                            about.mounted = Some((fields, copy));
+                            if let Some(snapshot) = result.take() {
+                                cx.on_release(move |_, _| {
+                                    snapshot.finish().log_err();
+                                })
+                                .detach();
+                            }
+                        } else {
+                            about.fallback =
+                                Some("Experimental UI unavailable. Using Rust About.".into());
+                        }
+                        cx.notify();
+                    })
+                    .log_err();
+                    if let Some(snapshot) = result {
+                        snapshot.finish().log_err();
+                    }
+                })
+                .detach();
             }
+            about
         }
 
         fn copy_details(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -57,7 +138,11 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                 }
                 None => format!("{}\nVersion: {}", self.message, self.full_version),
             };
-            cx.write_to_clipboard(ClipboardItem::new_string(content));
+            let copy = self
+                .mounted
+                .as_ref()
+                .map_or(copy_to_clipboard as CopyControl, |(_, copy)| *copy);
+            copy(content, cx);
             window.remove_window();
         }
     }
@@ -66,6 +151,19 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let ok_is_focused = self.ok_entry.focus_handle.contains_focused(window, cx);
             let copy_is_focused = self.copy_entry.focus_handle.contains_focused(window, cx);
+
+            let (headline, commit, version) = match &self.mounted {
+                Some((fields, _)) => (
+                    SharedString::from(fields.headline.clone()),
+                    fields.commit.clone().map(SharedString::from),
+                    SharedString::from(fields.version.clone()),
+                ),
+                None => (
+                    self.message.clone(),
+                    self.commit.clone(),
+                    self.full_version.clone(),
+                ),
+            };
 
             Navigable::new(
                 v_flex()
@@ -89,8 +187,15 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                             .gap_2()
                             .items_center()
                             .child(img(self.app_icon.clone()).size_16().flex_none())
-                            .child(Headline::new(self.message.clone()))
-                            .when_some(self.commit.clone(), |this, commit| {
+                            .child(Headline::new(headline))
+                            .when_some(self.fallback.clone(), |this, message| {
+                                this.child(
+                                    Typography::new(message)
+                                        .color(Color::Warning)
+                                        .size(LabelSize::Small),
+                                )
+                            })
+                            .when_some(commit, |this, commit| {
                                 this.child(
                                     Typography::new(t!("Commit"))
                                         .color(Color::Muted)
@@ -103,9 +208,7 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                                     .color(Color::Muted)
                                     .size(LabelSize::XSmall),
                             )
-                            .child(
-                                Typography::new(self.full_version.clone()).size(LabelSize::Small),
-                            ),
+                            .child(Typography::new(version).size(LabelSize::Small)),
                     )
                     .child(
                         h_flex()
@@ -178,9 +281,14 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
         return;
     }
 
+    let owner = cx.active_window();
     let window_size = Size {
         width: px(440.),
-        height: px(300.),
+        height: px(if cx.has_global::<AboutPilot>() {
+            340.
+        } else {
+            300.
+        }),
     };
 
     cx.open_window(
@@ -198,7 +306,7 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
             ..Default::default()
         },
         |window, cx| {
-            let about_window = cx.new(|cx| AboutWindow::new(version, icon, cx));
+            let about_window = cx.new(|cx| AboutWindow::new(version, icon, owner, cx));
             let focus_handle = about_window.read(cx).ok_entry.focus_handle.clone();
             window.activate_window();
             focus_handle.focus(window, cx);

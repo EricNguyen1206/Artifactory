@@ -166,6 +166,25 @@ fn about(view: &AboutView) -> Vec<Operation<'_>> {
     batch
 }
 
+pub(crate) fn mount_about(view: &AboutView, source: Scope, current: Scope) -> Result<AboutView> {
+    let mut tree = Tree::default();
+    Queue::default()
+        .push(source, about(view))?
+        .commit(current, &mut tree)?;
+    ensure!(
+        tree.node(2)?.bold && tree.node(3)?.copy,
+        "Missing About style or control"
+    );
+    let field = |id: usize| tree.text.get(id).cloned().context("Missing About field");
+    ensure!(field(1)? == "wu", "Unknown About icon");
+    Ok(AboutView {
+        icon_id: AboutIcon::Wu,
+        headline: field(2)?,
+        version: field(3)?,
+        commit: tree.text.get(4).cloned(),
+    })
+}
+
 pub(crate) fn probe() -> Result<()> {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

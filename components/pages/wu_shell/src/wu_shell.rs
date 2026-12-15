@@ -1,4 +1,4 @@
-mod about_window;
+pub mod about_window;
 #[cfg(not(target_os = "windows"))]
 mod cli;
 #[cfg(target_os = "macos")]

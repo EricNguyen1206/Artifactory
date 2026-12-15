@@ -1,6 +1,7 @@
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod channel;
 #[cfg(test)]
 mod parity;
@@ -446,6 +447,7 @@ fn main() {
     });
 
     app.run(move |cx| {
+        about::init(cx);
         cx.set_global(app_db);
         let db_trusted_paths = match workspace::WorkspaceDb::global(cx).fetch_trusted_worktrees() {
             Ok(trusted_paths) => trusted_paths,
