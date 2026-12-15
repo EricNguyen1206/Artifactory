@@ -39,7 +39,7 @@ Create the following Rust modules under crates/wu/src, each with inline tests. R
 - Consumes: `dev 15de3701 and components/pages`
 - Produces: `fn route(feature: &str, enabled: bool, compatible: bool) -> Route`
 
-- [ ] Register the module and add this inline test with the required imports and fixtures.
+- [x] Register the module and add this inline test with the required imports and fixtures.
 
 ```rust
 #[test]
@@ -51,9 +51,9 @@ fn gpui_b_registry() {
 ```
 
 - [ ] Run `cargo test --locked -p wu --bin wu gpui_b_registry`. Confirm failure for the missing interface or assertion, excluding unrelated toolchain errors.
-- [ ] Implement the declared interface in `crates/wu/src/registry.rs`. Register the module from main.rs. Enumerate each page, command including dynamic registrations, extension entry and window using source plus observed dev sessions. Give each behavior a stable ID, owner, target, fixture, baseline steps and outcome, required capabilities, contract version, Rust entry, rollback and evidence. Cross-check every page directory and every registration against a row. Keep missing rows blocked. Define Route::{Rust, Experimental}. Require explicit per-ID opt-in and compatibility. Preserve a Rust-only startup path without JS.
+- [x] Implement the declared interface in `crates/wu/src/registry.rs`. Register the module from main.rs. Enumerate each page, command including dynamic registrations, extension entry and window using source plus observed dev sessions. Give each behavior a stable ID, owner, target, fixture, baseline steps and outcome, required capabilities, contract version, Rust entry, rollback and evidence. Cross-check every page directory and every registration against a row. Keep missing rows blocked. Define Route::{Rust, Experimental}. Require explicit per-ID opt-in and compatibility. Preserve a Rust-only startup path without JS.
 - [ ] Run `cargo test --locked -p wu --bin wu gpui_b_registry` again. Require the named test to pass and record the integration observations in docs/gpui-native/coverage.tsv.
-- [ ] Review the scoped diff and commit with `git add -- crates/wu/src/registry.rs crates/wu/src/main.rs docs/gpui-native/coverage.tsv` and `git commit -m "Implement Inventory and default routing" -- crates/wu/src/registry.rs crates/wu/src/main.rs docs/gpui-native/coverage.tsv`.
+- [x] Review the scoped diff and commit with `git add -- crates/wu/src/registry.rs crates/wu/src/main.rs docs/gpui-native/coverage.tsv` and `git commit -m "Implement Inventory and default routing" -- crates/wu/src/registry.rs crates/wu/src/main.rs docs/gpui-native/coverage.tsv`.
 
 ### Task 2: Versioned local channel
 
@@ -63,7 +63,7 @@ fn gpui_b_registry() {
 - Consumes: `route(feature: &str, enabled: bool, compatible: bool) -> Route`
 - Produces: `fn validate(frame: &[u8], scope: (u64,u64,u64)) -> anyhow::Result<()>`
 
-- [ ] Register the module and add this inline test with the required imports and fixtures.
+- [x] Register the module and add this inline test with the required imports and fixtures.
 
 ```rust
 #[test]
@@ -78,7 +78,7 @@ fn gpui_b_channel() {
 - [ ] Run `cargo test --locked -p wu --bin wu gpui_b_channel`. Confirm failure for the missing interface or assertion, excluding unrelated toolchain errors.
 - [ ] Implement the declared interface in `crates/wu/src/channel.rs`. Define Envelope as a tagged union of hello, mutation, command, ack and failure with version, workspace, generation, revision and a variant-specific payload. Define frame(workspace: u64, generation: u64, revision: u64) -> Vec<u8> as a valid v1 test fixture. Use inherited private pipes, length-prefixed JSON, a proposed 1 MiB cap before allocation and 2 s handshake timeout. Mirror the schema with decode(bytes: Uint8Array): Envelope. Deny unknown variants, credentials and raw handles. Rust validates workspace, generation, revision and permissions before dispatch. Reject invalid frames atomically and show a scoped recovery reason. Test success plus wrong version, oversized length and unavailable peer.
 - [ ] Run `cargo test --locked -p wu --bin wu gpui_b_channel` again. Require the named test to pass and record the integration observations in docs/gpui-native/coverage.tsv.
-- [ ] Review the scoped diff and commit with `git add -- crates/wu/src/channel.rs crates/wu/src/main.rs ui/gpui-native/src/channel.ts docs/gpui-native/coverage.tsv` and `git commit -m "Implement Versioned local channel" -- crates/wu/src/channel.rs crates/wu/src/main.rs ui/gpui-native/src/channel.ts docs/gpui-native/coverage.tsv`.
+- [x] Review the scoped diff and commit with `git add -- crates/wu/src/channel.rs crates/wu/src/main.rs ui/gpui-native/src/channel.ts docs/gpui-native/coverage.tsv` and `git commit -m "Implement Versioned local channel" -- crates/wu/src/channel.rs crates/wu/src/main.rs ui/gpui-native/src/channel.ts docs/gpui-native/coverage.tsv`.
 
 ### Task 3: Worker isolation and recovery
 

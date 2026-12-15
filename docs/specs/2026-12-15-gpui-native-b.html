@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wu · About · GPUI Native b</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#14171c;color:#e5e9ef}
+main{max-width:36rem;margin:10vh auto;padding:1rem}
+small,dt,p{color:#a9b5c6}
+label{display:block;margin:1rem 0}
+button{border:1px solid #454d5e;border-radius:.4rem;padding:.6rem 1rem;background:#282f3a;color:inherit;font:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #a8cbff;outline-offset:2px}
+dialog{background:#1e222a;color:inherit;border:1px solid #424955;border-radius:.8rem;text-align:center;width:min(400px,80vw);padding:20px}
+dialog::backdrop{background:#090b10ad}
+div{display:flex;gap:6px}div button{flex:1}
+.primary{background:#254775;color:#d6eaff}
+dd{margin:0 0 .6rem;overflow-wrap:anywhere}dt{font-size:.8em}pre{white-space:pre-wrap}
+</style>
+<main>
+<small>WU / GPUI Native b · Mô phỏng</small>
+<h1>Thông tin ứng dụng</h1>
+<p>Dùng Tab, Enter và Esc. Copy hiển thị nội dung mẫu bên dưới và đóng cửa sổ.</p>
+<label><input id="commit" type="checkbox" checked> Có mã commit</label>
+<label><input id="fail" type="checkbox"> Mô phỏng UI mới không phản hồi</label>
+<label>Cỡ chữ <input type="range" min="13" max="24" value="16" id="size"></label>
+<button id="openAbout" class="primary">Mở About</button>
+<pre aria-live="polite" id="result"></pre>
+<dialog aria-labelledby="title">
+<img src="../../assets/icons/wu.svg" width="64" height="64" alt="">
+<h2 id="title">Wu 1.7.0</h2>
+<p role="status" id="status"></p>
+<dl><dt>Commit</dt><dd>15de3701</dd></dl>
+<dl><dt>Version</dt><dd>1.7.0</dd></dl>
+<div><button autofocus id="ok">OK</button><button id="copy" class="primary">Copy</button></div>
+</dialog>
+</main>
+<script>
+const get=id=>document.getElementById(id), box=document.querySelector('dialog')
+get('size').oninput=e=>document.documentElement.style.fontSize=e.target.value+'px'
+get('openAbout').onclick=()=>{
+  box.querySelector('dl').hidden=!get('commit').checked
+  get('status').textContent=get('fail').checked?'UI mới không phản hồi. Đã mở bằng Rust.':''
+  get('result').textContent=''
+  box.showModal()
+}
+get('ok').onclick=()=>box.close()
+get('copy').onclick=()=>{
+  get('result').textContent='Wu 1.7.0'+(get('commit').checked?'\nCommit: 15de3701':'')+'\nVersion: 1.7.0'
+  box.close()
+}
+box.onclose=()=>get('openAbout').focus()
+</script>
+</html>
