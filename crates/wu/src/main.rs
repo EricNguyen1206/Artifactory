@@ -4,6 +4,7 @@
 mod channel;
 mod registry;
 mod reliability;
+mod worker;
 mod wu;
 
 use anyhow::{Context as _, Result};
