@@ -296,8 +296,10 @@ for path in tracked:
             action_type = next((candidate for candidate in candidates if candidate not in {'App', 'Context', 'Editor', 'Pane', 'Project', 'Self', 'Window', 'Workspace'}), None)
         if action_type is None and (type_id := re.search(r'\bTypeId::of::<([\w:]+)>', payload[:500])):
             action_type = type_id[1]
-        callback_match = re.search(r'\b(?:listener|listener_for)\(\s*([\w:]+)\b', payload[:500])
-        callback = (editor_method or callback_match or method)
+        callback_match = re.match(r'\s*(?:[\w.]+\.)?(?:listener|listener_for)\(\s*([\w:]+)\b', payload)
+        # A bare first argument in a multiargument call can be a receiver or type ID.
+        direct_callback = re.fullmatch(r'\s*([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*,?\s*', payload)
+        callback = editor_method or callback_match or direct_callback
         callback = callback[1] if callback else None
         setup = f'Open the {owner} surface that installs {name} at {entry}'
         fixture = generic_fixture
