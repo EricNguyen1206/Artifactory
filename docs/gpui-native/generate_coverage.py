@@ -30,7 +30,7 @@ tracked = sorted(files)
 rows = {}
 header = ('id', 'kind', 'owner', 'target', 'fixture', 'baseline_steps', 'expected_baseline_outcome', 'required_capabilities', 'contract_version', 'rust_entry', 'rollback', 'evidence')
 pending = 'dev 15de3701 source; runtime pending; migration blocked.'
-desktop = 'Linux/macOS/Windows where registered'
+desktop = 'Desktop applicability pending per target (Linux, macOS, Windows)'
 generic_fixture = 'Disposable profile and synthetic workspace with owning context focused'
 baseline_interfaces = {
     'action': 'GPUI action inventory',
@@ -49,12 +49,14 @@ baseline_interfaces = {
     'window': 'GPUI desktop window creation',
 }
 
-def add(identifier, kind, owner, scenario, outcome, entry, *, target=desktop, fixture=generic_fixture, capabilities=None, contract=None, rollback='Disable this ID and reopen in Rust', evidence=pending):
+def add(identifier, kind, owner, scenario, outcome, entry, *, target=desktop, fixture=generic_fixture, capabilities=None, contract=None, rollback=None, evidence=pending):
     assert identifier not in rows, identifier
     if capabilities is None:
         capabilities = f'Rust-only baseline: {baseline_interfaces[kind]}'
     if contract is None:
         contract = f'dev {base}: {baseline_interfaces[kind]}'
+    if rollback is None:
+        rollback = f'Disable experimental routing for {identifier}, restore the disposable fixture in {owner} ({entry}), and repeat the baseline steps in Rust.'
     rows[identifier] = (identifier, kind, owner, target, fixture, scenario, outcome, capabilities, contract, entry, rollback, evidence)
 
 pages = {
@@ -168,6 +170,44 @@ def remove_comments(text):
         return match.group()
     return comment_rx.sub(blank, text)
 
+platform_names = {'linux': 'Linux', 'macos': 'macOS', 'windows': 'Windows'}
+
+def cfg_platforms(expression):
+    target = re.fullmatch(r'target_os\s*=\s*"(\w+)"', expression.strip())
+    if target:
+        return set(platform_names) & {target[1]}
+    negative_target = re.fullmatch(r'not\(\s*target_os\s*=\s*"(\w+)"\s*\)', expression.strip())
+    if negative_target:
+        return set(platform_names) - {negative_target[1]}
+    targets = re.fullmatch(r'any\(((?:\s*target_os\s*=\s*"\w+"\s*,?)+)\)', expression.strip())
+    if targets:
+        return set(platform_names) & set(re.findall(r'"(\w+)"', targets[1]))
+    return None
+
+def platform_ranges(source, masked):
+    for attribute in re.finditer(r'#!?\[cfg\(', masked):
+        expression = segment(source, attribute.end())
+        platforms = cfg_platforms(expression)
+        if platforms is None:
+            continue
+        if attribute[0].startswith('#!'):
+            yield (0, len(source), platforms)
+            continue
+        start = attribute.end() + len(expression) + 2
+        cursor = start
+        while cursor < len(masked):
+            character = masked[cursor]
+            if character in '([{':
+                closing = {'(': ')', '[': ']', '{': '}'}[character]
+                cursor += len(segment(masked, cursor + 1, character, closing)) + 2
+                if character == '{':
+                    break
+                continue
+            if character in ',;':
+                break
+            cursor += 1
+        yield (start, cursor, platforms)
+
 counters = Counter()
 source_files = []
 for path in tracked:
@@ -182,6 +222,7 @@ for path in tracked:
         end = item.end() + len(segment(masked, item.end(), '{', '}')) + 1
         test_spans.append((item.start(), end))
     owner = owner_of(path)
+    applicable_ranges = list(platform_ranges(source, masked))
 
     def located(kind, label, position, scenario, outcome, **kwargs):
         if any(start <= position < end for start, end in test_spans):
@@ -190,8 +231,12 @@ for path in tracked:
         counters[key] += 1
         identifier = key if counters[key] == 1 else f'{key}.{counters[key]}'
         entry = with_position(path, source, position)
-        evidence = kwargs.pop('evidence', None)
-        add(identifier, kind, owner, scenario, outcome, entry, **kwargs, **({'evidence': evidence} if evidence else {}))
+        matching_platforms = [platforms for start, end, platforms in applicable_ranges if start <= position < end]
+        if matching_platforms and kwargs.get('target', desktop) == desktop:
+            platforms = set.intersection(*matching_platforms)
+            target_names = '/'.join(name for platform, name in platform_names.items() if platform in platforms)
+            kwargs['target'] = f'{target_names} (source cfg, runtime pending)' if target_names else 'Other target gated by source cfg (runtime pending)'
+        add(identifier, kind, owner, scenario, outcome, entry, **kwargs)
 
     for match in re.finditer(r'\bactions!\s*[({[]\s*(?:(\w+(?:::\w+)*)\s*,\s*)?\[', source):
         namespace = match[1] or owner
@@ -243,11 +288,36 @@ for path in tracked:
         snippet = clean(payload[:500])
         if label in {'Workspace', 'App', 'Window', 'Self', 'Editor', 'Pane', 'Project'} or not label:
             label = name + '.context'
-            summary = snippet[:165]
+        entry = with_position(path, source, match.start())
+        action_type = match[2]
+        closure = re.search(r'\|([^|{}()]*)\|', payload[:500])
+        if action_type is None and closure:
+            candidates = re.findall(r'(?:\b\w+\s*:\s*|(?:^|,)\s*)&\s*(?!mut\b)((?:\w+::)*[A-Z]\w*)', closure[1])
+            action_type = next((candidate for candidate in candidates if candidate not in {'App', 'Context', 'Editor', 'Pane', 'Project', 'Self', 'Window', 'Workspace'}), None)
+        if action_type is None and (type_id := re.search(r'\bTypeId::of::<([\w:]+)>', payload[:500])):
+            action_type = type_id[1]
+        callback_match = re.search(r'\b(?:listener|listener_for)\(\s*([\w:]+)\b', payload[:500])
+        callback = (editor_method or callback_match or method)
+        callback = callback[1] if callback else None
+        setup = f'Open the {owner} surface that installs {name} at {entry}'
+        fixture = generic_fixture
+        if owner == 'etw_tracing':
+            fixture = 'Disposable Windows profile with ETW available and a temporary trace output path'
+            setup = f'Launch Wu on Windows so startup at crates/wu/src/main.rs:643 installs the ETW handler at {entry}'
+            if action_type in {'SaveEtwTrace', 'CancelEtwTrace'}:
+                setup += ' and start a disposable ETW recording first'
+        if action_type:
+            dispatch = f'dispatch {action_type} in that focus context through its Rust key binding or a typed GPUI dispatch fixture'
+            outcome = f'The Rust listener for {action_type} at {entry} receives the dispatch.'
+        elif callback:
+            dispatch = f'resolve the action parameter of {callback} and dispatch it with the {owner} surface focused'
+            outcome = f'Rust dispatch invokes {callback} through {name} at {entry}.'
         else:
-            summary = label
-        located('handler', label, match.start(), f'Reach the owning Rust context and dispatch the action bound by {name}.',
-                f'When this listener is active, the Rust dispatch path reaches {summary}.')
+            dispatch = f'trace {name} at runtime to record its registered action type and focus context and dispatch the captured type'
+            outcome = f'The Rust dispatch reaches the traced {name} callback at {entry}. Type resolution pending. Registration starts with {snippet[:100]}.'
+        located('handler', label, match.start(), f'{setup}, then {dispatch}.', outcome,
+                fixture=fixture,
+                rollback=f'Disable experimental routing for this listener. Recreate the baseline fixture and {owner} focus context at {entry}, then {dispatch}.')
 
     for match in re.finditer(r'\.\s*(?:open_window|open_window_async)\s*(?:::<[^>]+>)?\s*\(', source):
         scope = list(re.finditer(r'\bfn\s+(\w+)\s*(?:<|\()', source[:match.start()]))
@@ -272,9 +342,19 @@ for path in tracked:
         payload = segment(source, match.end())
         label_match = re.search(r'"([^"]+)"', payload)
         label = label_match[1] if label_match else clean(payload)[:80]
-        located('menu', label, match.start(), f'Select {label} from the application menu where available.',
-                f'Rust forwards the selection to its declared action or operating system submenu.',
-                target='macOS' if match[1] == 'os_submenu' else desktop)
+        dock_registration = source.rfind('.set_dock_menu(', 0, match.start())
+        is_dock_menu = dock_registration >= 0 and match.start() < (
+            dock_registration + len('.set_dock_menu(') + len(segment(masked, dock_registration + len('.set_dock_menu(')))
+        )
+        if is_dock_menu and path == 'crates/wu/src/wu.rs':
+            located('menu', label, match.start(), 'Open the Wu icon context menu in the macOS Dock and select New Window.',
+                    'GPUI dispatches workspace::NewWindow from the macOS Dock.',
+                    target='macOS Dock (runtime pending)',
+                    rollback='Disable experimental routing for workspace::NewWindow and choose New Window again from the macOS Dock to reopen through Rust.')
+        else:
+            located('menu', label, match.start(), f'Select {label} from the {owner} application menu where available.',
+                    'Rust forwards the selection to its declared action or operating system submenu.',
+                    target='macOS (system submenu, runtime pending)' if match[1] == 'os_submenu' else desktop)
 
     if owner in {'extension_host', 'extension', 'language_extension', 'debug_adapter_extension', 'theme_extension', 'extensions_ui'}:
         for match in re.finditer(r'\.\s*((?:register|load)_(?:extension_language|language|language_server|debug_adapter|debug_locator|snippet|user_theme|icon_theme))\s*\(', source):
@@ -333,7 +413,10 @@ for identifier, owner, path, needle, scenario, outcome in dynamic:
         'workspace.tasks': 'Rust task inventory for the active workspace',
         'user.keymap': 'GPUI action lookup for user keymap bindings',
     }[identifier]
-    add(f'dynamic.{identifier}', 'dynamic-family', owner, scenario, outcome, source_entry(path, needle),
+    entry = source_entry(path, needle)
+    scenario = f'{scenario} At {entry}, record the resolved runtime ID, owning context and dispatch or registration result.'
+    rollback = f'Disable experimental routing for the recorded runtime ID, reload the original {owner} fixture, and repeat the Rust trace at {entry}.'
+    add(f'dynamic.{identifier}', 'dynamic-family', owner, scenario, outcome, entry, rollback=rollback,
         capabilities=f'Rust-only baseline: {runtime_interface}', contract=f'dev {base}: {runtime_interface}',
         evidence='Source at dev 15de3701. Runtime expansion and evidence pending. All instances blocked.')
 
