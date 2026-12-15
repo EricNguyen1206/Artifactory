@@ -3,6 +3,8 @@
 
 mod authority;
 mod channel;
+#[cfg(test)]
+mod recovery;
 mod registry;
 mod reliability;
 mod supervisor;
