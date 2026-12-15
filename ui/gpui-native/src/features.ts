@@ -3,7 +3,7 @@ type Dispose = () => void;
 type MountScope = {
   generation: number;
   signal: AbortSignal;
-  guard<Args extends unknown[]>(callback: (...args: Args) => void): (...args: Args) => void;
+  guard<Args extends unknown[]>(callback: (...args: Args) => undefined): (...args: Args) => void;
   // Prepare only reads or computes. Apply effects in the synchronous commit.
   guardAsync<Args extends unknown[], Result>(
     prepare: (...args: Args) => Promise<Result>,
