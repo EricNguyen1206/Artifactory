@@ -9,10 +9,13 @@
     "revision": "e70735599b5368313f214249ed531ea7623a1fba"
   },
   "scripts": {
+    "dev": "bun --no-env-file --no-install src/dev.ts",
     "provision": "bun run provision.ts"
   },
   "dependencies": {
+    "eventsource-parser": "4.1.0",
     "react": "19.2.8",
-    "react-reconciler": "0.33.0"
+    "react-reconciler": "0.33.0",
+    "zod": "4.4.3"
   }
 }

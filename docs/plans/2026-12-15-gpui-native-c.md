@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work on rewrite/gpui-native-c independently against 15de3701. No build until a separate user instruction, including tests that compile code. All commands below are future execution steps.
+- Work on rewrite/gpui-native-c independently against 15de3701. As of 2026-12-16 heavy builds are authorized on CI only. Keep local checks lightweight. Stop at the branch push without waiting for CI.
 - Read docs/README.md first. Follow docs/DOMAIN.md. No irreversible schemas, parallel writers, secret snapshots or mixed GPUI versions in one window.
 - Default to Rust. Keep the baseline executable independently runnable and never remove it. No launch, installation or migration during review. Review docs/DESIGN.md and docs/storybook.html and obtain UI approval before native UI edits.
 - Use disposable profiles and synthetic data. A failed integration gate blocks expansion. Record evidence and keep unverified features on Rust.
@@ -31,11 +31,40 @@
 
 Tasks 1–2 have a static inventory and an About-only v1 channel. Runtime discovery, including unresolved handler bindings, remains pending. Tasks 3–4 are isolated probes. Normal startup still uses Rust. Do not promote on probe success alone.
 
-The Linux x64 development probe loads the pinned native addon. A private, short-lived service locks the checkout probe directory. It validates the acknowledgement after process exit and immediately retires the synthetic lease. Live authority, service extraction, shared jobs, terminals, native controls and Rust recovery remain open. Provisioning builds a native addon and must wait for build authorization.
+The macOS arm64 and Linux x64 GNU development probe loads the pinned native addon. A private, short-lived service locks the checkout probe directory. It validates the acknowledgement after process exit and immediately retires the synthetic lease. Live authority, service extraction, shared jobs, terminals, native controls and Rust recovery remain open. Run native provisioning on CI only.
 
 - [x] Check the TypeScript channel under Node with five valid variants and fifteen rejected frames. Review the probe source and format new Rust modules.
 - [x] Review [About prototype](../specs/2026-12-15-gpui-native-c.html) before editing native UI.
-- [ ] After explicit build authorization only, use a trusted checkout with Bun 1.4.5. From `ui/gpui-native` run `bun run provision` once, then `bun install --frozen-lockfile --ignore-scripts`. From the repository root run `cargo run --locked -p wu --bin wu -- --gpui-native-c-probe`. Expect a successful exit with Rust retaining every window. Check disabled, stale and unavailable peer behavior separately.
+- [ ] On CI only, use a trusted checkout with Bun 1.4.5. From `ui/gpui-native` run `bun run provision` once, then `bun install --frozen-lockfile --ignore-scripts`. From the repository root run `CARGO_BUILD_JOBS=1 cargo run --locked -p wu --bin wu -- --gpui-native-c-probe`. Expect a successful exit with Rust retaining every window. Check disabled, stale and unavailable peer behavior separately.
+
+## 2026-12-16 CI handoff
+
+- [x] Upgrade Darwin arm64 Bun to 1.4.5 and install the frozen shell dependencies with lifecycle scripts disabled. Include the runtime dependencies eventsource-parser and zod for the extracted adapter.
+- [x] Exercise the standalone entry. Startup stops before opening a window because grampus has no Wu addon. Keep the native build off this Mac.
+- [x] Run 13 Bun tests including TSX invalidation and syntax error recovery. Node runs the 12 portable tests. The Python harness passed 96 tests and the scanner. Check the new workflow with actionlint 1.7.12.
+- [x] Run `bun --no-install --no-env-file src/smoke.ts --memory-only` in a temporary shell copy with the pinned React and runtime sources transpiled to JS. About mounted with the expected headline, version, commit, OK and Copy callbacks. Rendering again without a commit removed that field. This uses the memory renderer only.
+- [x] Configure [.github/workflows/gpui-native-c.yml](../../.github/workflows/gpui-native-c.yml) for pushes to rewrite/gpui-native-c. Build in isolation, test the extracted adapters, addon identity, Kit registration and framed acknowledgement on both targets, then run the focused Wu and coordinator tests, Wu debug build and probe on Linux.
+- [ ] Check CI results in a later session. From a trusted matching run use the gpui-native-darwin-arm64 artifact. In ui/gpui-native with no existing .upstream directory, extract addon.tar.gz there and run `bun install --frozen-lockfile --ignore-scripts`, `bun --no-install --no-env-file src/smoke.ts` and `bun run dev`. Keep existing caches intact. Verify real rendering, keyboard and recovery before expanding.
+
+## C development phases
+
+- [x] Phase 1. Review the branch against 15de3701. The [pinned core](https://raw.githubusercontent.com/countradooku/gpui-native/e70735599b5368313f214249ed531ea7623a1fba/packages/core/package.json) lists both targets. The [adapter](https://raw.githubusercontent.com/countradooku/gpui-native/e70735599b5368313f214249ed531ea7623a1fba/packages/react/package.json) accepts React 19.2.8 and pins reconciler 0.33.0. The GPUI revision matches the core manifest. At initial review local Bun was 1.4.0, below the 1.4.5 pin. No addon or dependency installation was present in grampus.
+- [x] Phase 2 source. Select the addon by target, validate its bytes and registry source against the pinned revisions, and keep the interactive pipe open to detect owner loss. Preserve Linux parent-death signaling. Refuse old or mismatched cache markers without deleting directories.
+- [ ] Phase 2 runtime. Verify both platforms with the Task 5 checklist. Kill Wu with About open and confirm no child survives. Kill the child and confirm Rust recovers once. Check cold and cached provisioning separately.
+- [x] Phase 3 source. Use one Cargo job during local provisioning. After authorized provisioning, `bun install --frozen-lockfile --ignore-scripts` and `bun run dev` in `ui/gpui-native` use a synthetic About view. Copy logs intent only. The dev entry does not start Wu, provision, or call Cargo. Use `CARGO_BUILD_JOBS=1` for local Rust commands. Leave CI and release profiles unchanged.
+- [x] Phase 4 source. Watch About.tsx in standalone mode only. Replace that component on the existing root, restore keyboard focus, and retry the previous component on synchronous mount failure. Abort the preview if restoration fails. Changes to the window host require restarting dev.
+- [ ] Phase 3–4 measurements. Verify Bun cache invalidation, syntax-error recovery, focus and unchanged window identity over repeated saves. Check for zero Cargo invocations. Measure cached startup to first paint under 2 s, edit to visible frame under 300 ms, scrolling at 60 FPS on a representative surface and idle process-tree memory under 200 MB if feasible. Follow Task 8. No timings recorded yet.
+- [ ] Phase 5. Obtain prototype approval and pass live mixed rendering and recovery before adding shared controls, titlebar, sidebar, tabs, workspace, command palette, Settings, Agent Chat or Workflow Builder.
+
+Keep one React root per window and use the registered Kit control in the verified addon. Defer a separate controls crate until a Wu-specific control needs one. The probe and About use separate, short-lived channels. Neither owns real jobs. The empty feature registry and test-only parity, recovery and promotion functions provide no live routing or write safety. Existing coordinator callers ignore the reservation distinction. Keep all writes and pending drafts in Rust. Avoid another service or routing layer until a live handoff is proven.
+
+### Verification in grampus on Darwin arm64
+
+- [x] Count 2,484 unique inventory IDs and 49 page entries. All current page directories have a row. Runtime binding coverage is still open.
+- [x] Run `node --test ui/gpui-native/src/*.test.mjs` with Node 22.23.5. All 12 passed, including simulated binary changes, split frames, EOF, duplicate input, reload failure and retry. A plain JS cache invalidation check on Bun 1.4.0 returned the edited value. Neither exercise loads the native addon.
+- [x] Run `PATH="$PWD/.venv/bin:$PATH" ./script/verify harness`. All 95 Python tests passed. Scanner counted 795 entries and zero unclassified after refreshing the AboutWindow line reference. Rustfmt passed for about.rs and supervisor.rs.
+- [x] Preview `./script/verify targeted --base 15de3701 --dry-run`. The harness selects Node tests, workflow_runtime, wu, wu_shell and direct consumer ai_workflow. A TS-only fixture skips Cargo locally. Node checks require a runtime with built-in TypeScript stripping.
+- [ ] After build approval, set `export CARGO_BUILD_JOBS=1` in the local terminal before running Rust checks. The shared Cargo default remains four. Run targeted verification and the final checks below. No build, app launch, rendering, keyboard, clipboard, recovery or performance result is claimed here.
 
 ## File ownership
 
@@ -115,7 +144,7 @@ fn gpui_c_supervisor() {
 
 ### Task 4: Window authority and mixed addon
 
-**Files:** Create and test `crates/wu/src/authority.rs`. Wire through `crates/wu/src/main.rs`. Related paths: crates/wu/src/main.rs ui/gpui-native/src/shell.tsx ui/gpui-native/native/Cargo.toml ui/gpui-native/native/src/controls.rs.
+**Files:** Create and test `crates/wu/src/authority.rs`. Wire through `crates/wu/src/main.rs`. Related paths: crates/wu/src/main.rs ui/gpui-native/src/shell.tsx ui/gpui-native/about_registry.rs.
 
 **Interfaces:**
 - Consumes: `restart(shell_failed: bool, service_alive: bool) -> Route`
@@ -133,19 +162,19 @@ fn gpui_c_authority() {
 ```
 
 - [ ] Run `cargo test --locked -p wu --bin wu gpui_c_authority`. Confirm failure for the missing interface or assertion, excluding unrelated toolchain errors.
-- [ ] Implement the declared interface in `crates/wu/src/authority.rs`. Compare and swap the current window generation in the service after validating the replacement and matching checkpoint. Reject overflow and duplicate acks. Preserve the old owner on failure. Create an isolated cdylib with explicit lib path src/controls.rs. Register a Rust copy control inside the same renderer build via register_controls() -> anyhow::Result<()>. Never pass entities over IPC. For unsupported screens attach a Rust window to the same service. Verify a second window and terminal stay active. If attachment is unavailable choose Wu at startup. Reserve whole-workspace takeover for read-only trials or explicit recovery.
+- [ ] Implement the declared interface in `crates/wu/src/authority.rs`. Compare and swap the current window generation in the service after validating the replacement and matching checkpoint. Reject overflow and duplicate acks. Preserve the old owner on failure. Verify the registered Rust Kit button inside the same renderer build. Only add a custom control if Kit cannot provide parity. Never pass entities over IPC. For unsupported screens attach a Rust window to the same service. Verify a second window and terminal stay active. If attachment is unavailable choose Wu at startup. Reserve whole-workspace takeover for read-only trials or explicit recovery.
 - [ ] Run `cargo test --locked -p wu --bin wu gpui_c_authority` again. Require the named test to pass and record the integration observations in docs/gpui-native/coverage.tsv.
-- [ ] Review the scoped diff and commit with `git add -- crates/wu/src/authority.rs crates/wu/src/main.rs ui/gpui-native/src/shell.tsx ui/gpui-native/native/Cargo.toml ui/gpui-native/native/src/controls.rs docs/gpui-native/coverage.tsv` and `git commit -m "Implement Window authority and mixed addon" -- crates/wu/src/authority.rs crates/wu/src/main.rs ui/gpui-native/src/shell.tsx ui/gpui-native/native/Cargo.toml ui/gpui-native/native/src/controls.rs docs/gpui-native/coverage.tsv`.
+- [ ] Review the scoped diff and commit with `git add -- crates/wu/src/authority.rs crates/wu/src/main.rs ui/gpui-native/src/shell.tsx ui/gpui-native/about_registry.rs docs/gpui-native/coverage.tsv` and `git commit -m "Implement Window authority and mixed addon" -- crates/wu/src/authority.rs crates/wu/src/main.rs ui/gpui-native/src/shell.tsx ui/gpui-native/about_registry.rs docs/gpui-native/coverage.tsv`.
 
 ### Task 5: Read-only About pilot
 
 Prototype approved for About only. Opt-in implementation added. Native compatibility remains unverified. Keep expansion blocked until mixed rendering, recovery and parity are demonstrated.
 
-After build authorization, provision in a fresh isolated checkout so the addon includes `ui/gpui-native/about_registry.rs`. Preserve existing upstream work directories.
+After build authorization, use the current trusted worktree. The addon must include `ui/gpui-native/about_registry.rs`. Preserve existing upstream work directories.
 
-On Linux x64 the TypeScript child owns only the About window. The pinned native Kit supplies the Rust buttons. Wu authorizes clipboard content, retains all workspace state and falls back to its original dialog on failure. Test a missing Copy control with a disposable build where only the kit-button factory registration is skipped. A failed launch disables the experimental path for that session.
+On macOS arm64 and Linux x64 GNU the TypeScript child owns only the About window. The pinned native Kit supplies the Rust buttons. Wu authorizes clipboard content, retains all workspace state and falls back to its original dialog on failure. Test a missing Copy control with a disposable build where only the kit-button factory registration is skipped. A failed launch disables the experimental path for that session.
 
-- [ ] With build authorization and the prerequisites above, run `WU_GPUI_NATIVE_C_ABOUT=1 cargo run --locked -p wu --bin wu` from a trusted development checkout with an isolated profile. Open About twice. Confirm one dialog, correct icon and release details, tab order, Enter, Escape, exact copied text with and without commit metadata, and return of focus. Verify that the worker or child really ran before recording parity.
+- [ ] With build authorization and the prerequisites above, run `CARGO_BUILD_JOBS=1 WU_GPUI_NATIVE_C_ABOUT=1 cargo run --locked -p wu --bin wu` from a trusted development checkout with an isolated profile. Open About twice. Confirm one dialog, correct icon and release details, tab order, Enter, Escape, exact copied text with and without commit metadata, and return of focus. Verify that the worker or child really ran before recording parity.
 - [ ] Repeat without the flag, with the runtime missing, with the control missing and with a killed child. Verify Rust-only startup, a clear recovery notice on failure, working Copy, no stale actions and no orphan processes. Record platform and evidence separately.
 
 **Files:** Create and test `crates/wu/src/about.rs`. Wire through `crates/wu/src/main.rs`. Related paths: components/pages/wu_shell/src/about_window.rs ui/gpui-native/src/About.tsx.

@@ -8,15 +8,24 @@ pub(crate) fn restart(shell_failed: bool, service_alive: bool) -> Route {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 pub(crate) fn probe() -> anyhow::Result<()> {
-    anyhow::bail!("The isolated About probe requires Linux x64")
+    anyhow::bail!("The isolated About probe requires Linux x64 GNU or macOS arm64")
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(crate) use pilot::probe;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod pilot {
     use std::{
         fs::File,
@@ -122,7 +131,7 @@ mod pilot {
             .current_dir(directory)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").context("Missing PATH")?)
-            .args(["--no-env-file", "src/shell.tsx"])
+            .args(["--no-env-file", "--no-install", "src/shell.tsx"])
             .stdin(Stdio::piped())
             .stdout(Stdio::from(OwnedFd::from(writer)))
             .spawn()

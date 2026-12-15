@@ -1,0 +1,97 @@
+name: Wu GPUI Native C
+
+on:
+  push:
+    branches: [rewrite/gpui-native-c]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-native-c-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  addon:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: ubuntu-24.04
+            target: linux-x64-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Check shell
+        working-directory: ui/gpui-native
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun test src/*.test.mjs
+      - if: runner.os == 'Linux'
+        run: ./script/ci-linux-deps
+      - if: runner.os == 'macOS'
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+      - name: Build outside Wu's Cargo configuration
+        env:
+          CARGO_BUILD_JOBS: "3"
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir "$RUNNER_TEMP/native"
+          cp -R ui/gpui-native/{src,about_registry.rs,package.json,provision.ts} "$RUNNER_TEMP/native/"
+          cd "$RUNNER_TEMP/native"
+          bun run provision
+          tar -czf "$RUNNER_TEMP/addon.tar.gz" .upstream/revision \
+            .upstream/packages/core/{index.cjs,gpui-native.$TARGET.node} \
+            .upstream/packages/{react,runtime}/dist
+      - name: Verify extracted runtime and About control
+        working-directory: ui/gpui-native
+        run: |
+          tar -xzf "$RUNNER_TEMP/addon.tar.gz"
+          bun --no-install --no-env-file src/smoke.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-native-${{ matrix.target }}
+          path: ${{ runner.temp }}/addon.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  wu:
+    needs: addon
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C symbol-mangling-version=v0 --cfg tokio_unstable -C link-arg=-fuse-ld=mold"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: ./script/ci-linux-deps
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpui-native-c-linux
+      - run: cargo test --locked -p workflow_runtime --lib gpui_c_recovery
+      - run: cargo test --locked -p wu --bin wu gpui_c_
+      - run: cargo build --locked -p wu --bin wu
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpui-native-linux-x64-gnu
+          path: ${{ runner.temp }}
+      - working-directory: ui/gpui-native
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          tar -xzf "$RUNNER_TEMP/addon.tar.gz"
+      - run: target/debug/wu --gpui-native-c-probe

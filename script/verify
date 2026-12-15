@@ -63,6 +63,19 @@ def changed_paths(base: str | None) -> set[str]:
     return changes_since(merge_base(base))
 
 
+def gpui_native_path(path: str) -> bool:
+    return path.startswith("ui/gpui-native/")
+
+
+def gpui_native_checks(paths) -> list[list[str]]:
+    if not any(map(gpui_native_path, paths)):
+        return []
+    tests = sorted(Path("ui/gpui-native/src").glob("*.test.mjs"))
+    if not tests:
+        raise ValueError("Missing GPUI Native tests")
+    return [["node", "--test", *map(str, tests)]]
+
+
 def harness_path(path: str) -> bool:
     return (path.startswith(("docs/", ".agents/")) or path.endswith(".md")
             or path.startswith(".github/workflows/")
@@ -89,7 +102,7 @@ def classify(revision: str, paths: set[str], metadata: dict) -> Scope:
         owner = next((parent for parent in file.parents if parent in packages), None)
         if owner is not None:
             owned.add(owner)
-        elif path not in harness:
+        elif path not in harness and not gpui_native_path(path):
             unknown.add(path)
 
     if workspace:
@@ -129,7 +142,7 @@ def scope(base: str | None, full: bool = False) -> Scope:
         print(" ", repr(path))
     metadata = {"packages": []}
     if full or any(
-        not harness_path(path) or any(
+        (not harness_path(path) and not gpui_native_path(path)) or any(
             (parent / "Cargo.toml").is_file()
             for parent in Path(path).parents if parent != Path(".")
         )
@@ -229,13 +242,14 @@ def phase_commands(plan: dict, phase: str) -> list[list[str]]:
         harness = full or plan["harness"]
         if phase == "scanner":
             return [SCANNER] if harness or needs_scanner(plan["paths"]) else []
+        native = gpui_native_checks(plan["paths"]) if phase == "harness" else []
         if not harness:
-            return []
+            return native
         if phase != "harness":
             return [unittest_command([f"docs.test_{phase}"])]
         modules = [module for module in test_modules()
                    if module not in ("docs.test_catalog", "docs.test_workflow")]
-        return [unittest_command(modules or ["docs.test_harness"])]
+        return [unittest_command(modules or ["docs.test_harness"]), *native]
 
     workspace = full or plan["workspace"]
     targets = plan["test_targets"]
@@ -615,6 +629,7 @@ def verify(mode: str, base: str | None, dry_run: bool) -> list[str]:
         return []
     results = [run_check(command, dry_run)
                for command in diff_commands(selection.revision, sorted(untracked_paths()))]
+    results.extend(run_check(command, dry_run) for command in gpui_native_checks(selection.paths))
     if mode == "full" or selection.workspace:
         results.extend(rust_checks(None, selection.test_targets, mode == "quick", dry_run))
     else:

@@ -13,6 +13,18 @@ LINUX_WORKFLOWS = (WORKFLOW, WORKFLOW.with_name("ci-pipeline-check.yml"))
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_gpui_native_c_build(self):
+        workflow = WORKFLOW.with_name("gpui-native-c.yml").read_text()
+        self.assertIn("branches: [rewrite/gpui-native-c]", workflow)
+        self.assertIn("permissions:\n  contents: read", workflow)
+        for step in ("macos-15", "ubuntu-24.04", "bun-version: 1.4.5",
+                     "bun install --frozen-lockfile --ignore-scripts", "bun run provision",
+                     "src/smoke.ts", "cargo test --locked -p wu --bin wu gpui_c_",
+                     "cargo test --locked -p workflow_runtime --lib gpui_c_recovery",
+                     "--gpui-native-c-probe"):
+            self.assertIn(step, workflow)
+        self.assertLess(workflow.index("src/smoke.ts"), workflow.index("actions/upload-artifact"))
+
     def test_ui_contract(self):
         workflow = WORKFLOW.with_name("ui-contract.yml").read_text()
         self.assertIn("on: pull_request\n", workflow)

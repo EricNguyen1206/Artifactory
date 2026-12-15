@@ -179,3 +179,31 @@ export function encodeFrame(envelope: Envelope): Uint8Array {
   frame.set(bytes, PREFIX_BYTES);
   return frame;
 }
+
+// Interactive children keep stdin open as a lifetime signal from Wu.
+export async function* readRequest(
+  input: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  interactive: boolean,
+): AsyncGenerator<Envelope> {
+  const prefix = new Uint8Array(PREFIX_BYTES);
+  let received = 0;
+  let body: Uint8Array | undefined;
+  for await (let chunk of input) {
+    if (!body) {
+      const part = chunk.subarray(0, PREFIX_BYTES - received);
+      prefix.set(part, received);
+      received += part.length;
+      if (received < PREFIX_BYTES) continue;
+      body = new Uint8Array(readFrameLength(prefix));
+      received = 0;
+      chunk = chunk.subarray(part.length);
+    }
+    if (received + chunk.length > body.length) throw new Error("Unexpected extra input");
+    body.set(chunk, received);
+    received += chunk.length;
+    if (interactive && received === body.length && chunk.length) yield decode(body);
+  }
+  if (!body || received !== body.length) throw new Error("Incomplete request");
+  if (interactive) throw new Error("About owner disconnected");
+  yield decode(body);
+}

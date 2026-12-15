@@ -69,12 +69,18 @@ pub(crate) fn open(icon: &'static [u8], cx: &mut App) {
     .detach();
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 fn run(_: AboutView, _: bool) -> anyhow::Result<bool> {
-    anyhow::bail!("About pilot requires Linux x64")
+    anyhow::bail!("About pilot requires Linux x64 GNU or macOS arm64")
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[expect(
     clippy::disallowed_methods,
     reason = "smol::unblock isolates blocking spawn and wait, preserving pre_exec and private stdio"
@@ -86,10 +92,7 @@ fn run(view: AboutView, dev: bool) -> anyhow::Result<bool> {
     use anyhow::{Context as _, ensure};
     use std::{
         io::{self, Read},
-        os::{
-            fd::OwnedFd,
-            unix::{net::UnixStream, process::CommandExt},
-        },
+        os::{fd::OwnedFd, unix::net::UnixStream},
         path::Path,
         process::{Command, Stdio},
         time::Instant,
@@ -136,9 +139,12 @@ fn run(view: AboutView, dev: bool) -> anyhow::Result<bool> {
             command.env(key, value);
         }
     }
+    #[cfg(target_os = "linux")]
     let parent = std::process::id();
     // Linux ties the death signal to the spawning thread, which waits for this window.
+    #[cfg(target_os = "linux")]
     unsafe {
+        use std::os::unix::process::CommandExt;
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
                 return Err(io::Error::last_os_error());
@@ -156,7 +162,6 @@ fn run(view: AboutView, dev: bool) -> anyhow::Result<bool> {
         let scope = (u64::from(child.id()), 1, 1);
         let mut input = child.stdin.take().context("Missing About input")?;
         write_frame(&mut input, &Envelope::new(scope, Message::Mutation(view)))?;
-        drop(input);
         let response = read_frame(&mut startup)?;
         response.validate_for_worker(scope, true, true)?;
         let mixed = response.message
@@ -168,6 +173,7 @@ fn run(view: AboutView, dev: bool) -> anyhow::Result<bool> {
             "Missing About control acknowledgement"
         );
         let status = child.wait()?;
+        drop(input);
         startup.0.set_nonblocking(true)?;
         ensure!(startup.0.read(&mut [0])? == 0, "Unexpected About output");
         match status.code() {

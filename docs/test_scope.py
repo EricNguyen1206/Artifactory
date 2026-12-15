@@ -37,6 +37,28 @@ class ScopeTests(unittest.TestCase):
     def cli(self, *args):
         return subprocess.run([VERIFY, "--dry-run", *args], text=True, capture_output=True)
 
+    def test_gpui_native_ui_uses_node_without_cargo(self):
+        self.write("Cargo.toml", "invalid if read")
+        self.git("add", "Cargo.toml")
+        self.git("commit", "-qm", "baseline")
+        self.write("ui/gpui-native/src/About.tsx")
+        self.write("ui/gpui-native/src/dev.test.mjs")
+        result = self.cli("targeted")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("node --test ui/gpui-native/src/dev.test.mjs", result.stdout)
+        self.assertNotIn("cargo", result.stdout)
+        self.assertNotIn("BLOCKED", result.stdout)
+        self.assertNotIn("scan_ui.py", result.stdout)
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        plan = self.verify["ci_plan"](base)
+        self.assertEqual(plan["phases"], ["diff", "harness", *self.verify["MANDATORY"]])
+        self.assertEqual(self.verify["phase_commands"](plan, "harness"),
+                         [["node", "--test", "ui/gpui-native/src/dev.test.mjs"]])
+        self.assertFalse(self.verify["classify"]("", {"ui/gpui-native/about_registry.rs"},
+                                                 {"packages": []}).unknown)
+        self.assertTrue(self.verify["classify"]("", {"ui/other/source.ts"},
+                                                {"packages": []}).unknown)
+
     def test_rename_and_untracked(self):
         Path("crates/b").mkdir()
         self.git("mv", "crates/a/source", "crates/b/source")
