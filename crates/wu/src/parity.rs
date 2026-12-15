@@ -33,9 +33,11 @@ mod tests {
 
             assert_eq!(route(id, false, true), Route::Rust, "{id}");
             assert_eq!(route(id, true, false), Route::Rust, "{id}");
+            if id != "about" {
+                assert_eq!(route(id, true, true), Route::Rust, "{id}");
+            }
             if kind == "page" {
                 assert!(page_ids.insert(id), "duplicate page: {id}");
-                assert_eq!(route(id, true, true), Route::Rust, "{id}");
             }
         }
 

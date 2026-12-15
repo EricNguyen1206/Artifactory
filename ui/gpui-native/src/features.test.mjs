@@ -69,3 +69,51 @@ test("mounts are scoped per ID and failed setup fences its callbacks", () => {
   assert.deepEqual(observed, ["first"]);
   unmount();
 });
+
+test("async results commit only in their original live mount", async () => {
+  const pending = Promise.withResolvers();
+  const callbacks = [];
+  const committed = [];
+  let prepareCalls = 0;
+  const mountFixture = createFeatureMount(new Map([
+    ["fixture", ({ guardAsync }) => {
+      callbacks.push(guardAsync(
+        (request) => {
+          prepareCalls++;
+          return pending.promise.then(() => request);
+        },
+        (result) => { committed.push(result); },
+      ));
+    }],
+  ]));
+
+  mountFixture("fixture", 1);
+  const oldResult = callbacks[0]("old");
+  const unmount = mountFixture("fixture", 2);
+  const currentResult = callbacks[1]("current");
+  pending.resolve();
+  await Promise.all([oldResult, currentResult]);
+  await callbacks[0]("late");
+  assert.equal(prepareCalls, 2);
+  assert.deepEqual(committed, ["current"]);
+  unmount();
+});
+
+test("workspace factories isolate the same feature across workspaces", () => {
+  const callbacks = [];
+  const observed = [];
+  const registrations = new Map([
+    ["fixture", ({ guard }) => {
+      callbacks.push(guard((event) => observed.push(event)));
+    }],
+  ]);
+  const mountFirst = createFeatureMount(registrations);
+  const mountSecond = createFeatureMount(registrations);
+  const unmountFirst = mountFirst("fixture", 2);
+  const unmountSecond = mountSecond("fixture", 1);
+  unmountFirst();
+  callbacks[0]("first workspace");
+  callbacks[1]("second workspace");
+  assert.deepEqual(observed, ["second workspace"]);
+  unmountSecond();
+});
