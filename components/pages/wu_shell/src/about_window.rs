@@ -22,6 +22,13 @@ pub trait AboutSnapshot: Send {
     fn finish(self: Box<Self>) -> anyhow::Result<()>;
 }
 
+fn finish_snapshot(snapshot: Box<dyn AboutSnapshot>, cx: &impl gpui::AppContext) {
+    cx.background_spawn(async move {
+        snapshot.finish().log_err();
+    })
+    .detach();
+}
+
 #[derive(Clone, Copy)]
 pub struct AboutPilot {
     pub load: fn(Scope, AboutFields) -> anyhow::Result<Box<dyn AboutSnapshot>>,
@@ -107,8 +114,8 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                         if let (Some(fields), Some(copy)) = (fields, copy) {
                             about.mounted = Some((fields, copy));
                             if let Some(snapshot) = result.take() {
-                                cx.on_release(move |_, _| {
-                                    snapshot.finish().log_err();
+                                cx.on_release(move |_, cx| {
+                                    finish_snapshot(snapshot, cx);
                                 })
                                 .detach();
                             }
@@ -120,7 +127,7 @@ pub fn open_about_window(version: &str, icon: &[u8], cx: &mut App) {
                     })
                     .log_err();
                     if let Some(snapshot) = result {
-                        snapshot.finish().log_err();
+                        finish_snapshot(snapshot, cx);
                     }
                 })
                 .detach();
