@@ -40,8 +40,11 @@ actions!(
 mod ndv;
 mod transfer;
 pub use ndv::*;
+use ndv::{
+    CELL_LIMIT, ITEM_WINDOW, NodeEditors, credential_form_rows, item_json_blocks, item_table,
+    item_window,
+};
 pub use transfer::{TransferMode, TransferOutcome};
-use ndv::{CELL_LIMIT, ITEM_WINDOW, NodeEditors, item_json_blocks, item_table, item_window, credential_form_rows};
 
 const SHELL_CONTEXT: &str = "AiWorkflowShell";
 
@@ -630,24 +633,35 @@ fn render_top_bar(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(StopRun), cx)),
         )
         .child(
-            Button::new("shell-import", "Import")
-                .on_click(cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Import, cx))),
+            Button::new("shell-import", "Import").on_click(
+                cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Import, cx)),
+            ),
         )
         .child(
-            Button::new("shell-export", "Export")
-                .on_click(cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Export, cx))),
+            Button::new("shell-export", "Export").on_click(
+                cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Export, cx)),
+            ),
         )
-        .child(
-            Button::new("shell-upgrade", "Upgrade")
-                .on_click(cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Upgrade, cx))),
-        )
+        .child(Button::new("shell-upgrade", "Upgrade").on_click(
+            cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Upgrade, cx)),
+        ))
         .child(tab_button("shell-tab-editor", "Editor", Tab::Editor))
-        .child(tab_button("shell-tab-executions", "Executions", Tab::Executions))
-        .children(shell.report.as_ref().and_then(transfer::report_badge).map(|badge| {
-            Typography::new(badge)
-                .size(LabelSize::XSmall)
-                .color(Color::Warning)
-        }))
+        .child(tab_button(
+            "shell-tab-executions",
+            "Executions",
+            Tab::Executions,
+        ))
+        .children(
+            shell
+                .report
+                .as_ref()
+                .and_then(transfer::report_badge)
+                .map(|badge| {
+                    Typography::new(badge)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Warning)
+                }),
+        )
         .child(
             Typography::new("Run is manual: payload supplied at launch")
                 .size(LabelSize::XSmall)
@@ -665,20 +679,26 @@ fn render_switcher(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> im
         .border_r_1()
         .border_color(colors.border)
         .child(Typography::new("Workflows").size(LabelSize::Small))
-        .children(shell.workflow_list.iter().enumerate().map(|(index, (id, name))| {
-            let id = *id;
-            div()
-                .id(("switcher-entry", index))
-                .px_2()
-                .py_1()
-                .cursor_pointer()
-                .when(index == shell.switcher_highlight, |this| {
-                    this.bg(colors.element_selected)
-                })
-                .hover(|style| style.bg(colors.element_hover))
-                .on_click(cx.listener(move |shell, _, _, cx| shell.pick_workflow(id, cx)))
-                .child(Typography::new(name.clone()).size(LabelSize::Small))
-        }))
+        .children(
+            shell
+                .workflow_list
+                .iter()
+                .enumerate()
+                .map(|(index, (id, name))| {
+                    let id = *id;
+                    div()
+                        .id(("switcher-entry", index))
+                        .px_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .when(index == shell.switcher_highlight, |this| {
+                            this.bg(colors.element_selected)
+                        })
+                        .hover(|style| style.bg(colors.element_hover))
+                        .on_click(cx.listener(move |shell, _, _, cx| shell.pick_workflow(id, cx)))
+                        .child(Typography::new(name.clone()).size(LabelSize::Small))
+                }),
+        )
         .when(shell.workflow_list.is_empty(), |this| {
             this.child(
                 Typography::new("No workflows in this workspace.")
@@ -720,20 +740,22 @@ fn render_palette(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
                             .color(Color::Muted),
                     )
                 })
-                .child(div()
-                .id(("palette-entry", index))
-                .px_2()
-                .py_1()
-                .cursor_pointer()
-                .when(index == shell.palette_highlight, |this| {
-                    this.bg(colors.element_selected)
-                })
-                .hover(|style| style.bg(colors.element_hover))
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.close_palette(cx);
-                    cx.emit(ShellEvent::AddNode(node_type.clone()));
-                }))
-                .child(Typography::new(entry.display_name.clone()).size(LabelSize::Small)))
+                .child(
+                    div()
+                        .id(("palette-entry", index))
+                        .px_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .when(index == shell.palette_highlight, |this| {
+                            this.bg(colors.element_selected)
+                        })
+                        .hover(|style| style.bg(colors.element_hover))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.close_palette(cx);
+                            cx.emit(ShellEvent::AddNode(node_type.clone()));
+                        }))
+                        .child(Typography::new(entry.display_name.clone()).size(LabelSize::Small)),
+                )
         }))
         .when(matches.is_empty(), |this| {
             this.child(
@@ -818,7 +840,12 @@ mod tests {
             assert_eq!(shell.tab, Tab::Executions);
             shell.open_palette(cx);
             shell.set_palette_query("http", cx);
-            assert!(shell.palette_matches().iter().all(|node| node.contains("http")));
+            assert!(
+                shell
+                    .palette_matches()
+                    .iter()
+                    .all(|node| node.contains("http"))
+            );
             assert!(!shell.palette_matches().is_empty());
             shell.select("n1".into(), cx);
             shell.set_ndv_tab(NdvTab::Output, cx);
@@ -840,7 +867,10 @@ mod tests {
         ] {
             assert_eq!(Category::of(node_type), category, "{node_type}");
         }
-        assert_eq!(PaletteEntry::new("context_file").display_name, "Context File");
+        assert_eq!(
+            PaletteEntry::new("context_file").display_name,
+            "Context File"
+        );
     }
 
     #[gpui::test]
@@ -848,8 +878,10 @@ mod tests {
         let shell = init_shell(cx);
         shell.update(cx, |shell, cx| {
             let categories = |shell: &WorkflowShell| -> Vec<Category> {
-                let mut found: Vec<Category> =
-                    shell.matching_entries().map(|entry| entry.category).collect();
+                let mut found: Vec<Category> = shell
+                    .matching_entries()
+                    .map(|entry| entry.category)
+                    .collect();
                 found.dedup();
                 found
             };
@@ -1039,7 +1071,10 @@ mod tests {
             assert!(state.error.is_some());
             assert!(shell.ndv_input_is_available("unknown"));
             shell.set_node_output("unknown", vec![workflow_core::item(json!({"ok":true}))], cx);
-            assert_eq!(shell.ndv_output("unknown").unwrap()[0].json["ok"], json!(true));
+            assert_eq!(
+                shell.ndv_output("unknown").unwrap()[0].json["ok"],
+                json!(true)
+            );
         });
     }
 
@@ -1060,7 +1095,11 @@ mod tests {
                 params
             );
             assert!(state.error.expect("reason").contains("acme.unheard"));
-            assert!(shell.edit_parameter("x", "mystery", json!("changed"), cx).is_err());
+            assert!(
+                shell
+                    .edit_parameter("x", "mystery", json!("changed"), cx)
+                    .is_err()
+            );
             assert_eq!(shell.node_model("x").expect("node").parameters, params);
         });
         cx.run_until_parked();
@@ -1121,12 +1160,19 @@ mod tests {
             assert_eq!(node.on_error, workflow_core::OnError::ErrorOutput);
             assert!(node.retry_on_fail && node.always_output_data);
             assert_eq!(node.credential, Some(credential));
-            assert_eq!(node.source.as_ref().expect("source")["notes"], json!("remember"));
+            assert_eq!(
+                node.source.as_ref().expect("source")["notes"],
+                json!("remember")
+            );
         });
         cx.run_until_parked();
         let events = events.lock().expect("events");
         assert_eq!(events.len(), 5);
-        assert!(events.iter().all(|event| matches!(event, ShellEvent::NodeChanged(_))));
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, ShellEvent::NodeChanged(_)))
+        );
     }
 
     #[test]
@@ -1135,7 +1181,10 @@ mod tests {
         let mut with_binary = workflow_core::item(json!({"id": 1}));
         with_binary.binary = Some(BTreeMap::from([(
             "photo".to_string(),
-            workflow_core::BinaryRef { mime_type: "image/png".into(), artifact: secret_artifact },
+            workflow_core::BinaryRef {
+                mime_type: "image/png".into(),
+                artifact: secret_artifact,
+            },
         )]));
         let blocks = item_json_blocks(&[with_binary.clone()]);
         assert!(blocks[0].contains("photo") && blocks[0].contains("image/png"));
@@ -1225,7 +1274,10 @@ mod tests {
         shell.update(cx, |shell, cx| {
             shell.set_runs(runs, cx);
             let rows = shell.execution_rows();
-            assert_eq!(rows.iter().map(|row| row.run).collect::<Vec<_>>(), vec![new, old]);
+            assert_eq!(
+                rows.iter().map(|row| row.run).collect::<Vec<_>>(),
+                vec![new, old]
+            );
             assert_eq!(rows[0].status, workflow_core::RunStatus::Failed);
             assert_eq!((rows[0].duration_ms, rows[1].duration_ms), (200, 450));
             let steps = shell.node_steps(new);
@@ -1233,11 +1285,17 @@ mod tests {
             assert_eq!(steps[1].0, "B");
             assert_eq!(steps[1].1, workflow_core::RunStatus::Failed);
             assert_eq!(steps[1].2.as_ref().expect("input")[0].json["in"], json!(3));
-            assert_eq!(steps[1].3.as_ref().expect("output")[0].json["out"], json!(4));
+            assert_eq!(
+                steps[1].3.as_ref().expect("output")[0].json["out"],
+                json!(4)
+            );
             assert!(shell.node_steps(uuid::Uuid::new_v4()).is_empty());
             shell.set_node_models(vec![http_node(json!({}))], cx);
             assert!(input_items(shell, "B").is_some());
-            assert_eq!(output_items(shell, "B").expect("out")[0].json["out"], json!(4));
+            assert_eq!(
+                output_items(shell, "B").expect("out")[0].json["out"],
+                json!(4)
+            );
         });
     }
 
@@ -1277,8 +1335,9 @@ mod tests {
 
     #[test]
     fn clipped_json_caps_keys_and_depth() {
-        let wide: serde_json::Map<String, serde_json::Value> =
-            (0..500).map(|index| (format!("k{index:03}"), json!(index))).collect();
+        let wide: serde_json::Map<String, serde_json::Value> = (0..500)
+            .map(|index| (format!("k{index:03}"), json!(index)))
+            .collect();
         let clipped = clip_strings(&serde_json::Value::Object(wide));
         let object = clipped.as_object().expect("object");
         assert_eq!(object.len(), ITEM_WINDOW + 1);
@@ -1325,8 +1384,14 @@ mod tests {
         let (_, new, runs) = seeded_runs();
         shell.update(cx, |shell, cx| {
             shell.set_runs(runs, cx);
-            assert_eq!(shell.input_items_ref("B"), input_items(shell, "B").as_deref());
-            assert_eq!(shell.output_items_ref("B"), output_items(shell, "B").as_deref());
+            assert_eq!(
+                shell.input_items_ref("B"),
+                input_items(shell, "B").as_deref()
+            );
+            assert_eq!(
+                shell.output_items_ref("B"),
+                output_items(shell, "B").as_deref()
+            );
             assert_eq!(shell.run_steps(new).len(), shell.node_steps(new).len());
         });
     }
@@ -1352,12 +1417,19 @@ mod tests {
             assert_eq!(shell.palette_query, "set");
             assert!(shell.palette_open);
             assert!(!shell.palette_matches().is_empty());
-            assert!(shell.palette_matches().iter().all(|node| node.to_lowercase().contains("set")));
+            assert!(
+                shell
+                    .palette_matches()
+                    .iter()
+                    .all(|node| node.to_lowercase().contains("set"))
+            );
         });
         shell.update(cx, |shell, cx| shell.dismiss(cx));
         cx.run_until_parked();
         shell.update(cx, |shell, cx| shell.select("http".into(), cx));
-        cx.update(|window, cx| { let _ = window.draw(cx); });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
         let field = shell.read_with(cx, |shell, cx| {
             shell
                 .parameter_editor("url")
@@ -1368,7 +1440,10 @@ mod tests {
         cx.simulate_keystrokes("a");
         shell.read_with(cx, |shell, _| {
             assert!(!shell.palette_open);
-            assert_eq!(shell.node_model("http").expect("node").parameters["url"], json!("ua"));
+            assert_eq!(
+                shell.node_model("http").expect("node").parameters["url"],
+                json!("ua")
+            );
         });
     }
 
@@ -1398,11 +1473,19 @@ mod tests {
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let _subscription = cx.update(|_, cx| {
             let events = events.clone();
-            cx.subscribe(&shell, move |_, event: &ShellEvent, _| events.borrow_mut().push(event.clone()))
+            cx.subscribe(&shell, move |_, event: &ShellEvent, _| {
+                events.borrow_mut().push(event.clone())
+            })
         });
-        shell.update(cx, |shell, cx| shell.open_transfer(TransferMode::Import, cx));
-        cx.update(|window, cx| { let _ = window.draw(cx); });
-        let editor = shell.read_with(cx, |shell, _| shell.transfer.as_ref().and_then(|t| t.editor.clone()));
+        shell.update(cx, |shell, cx| {
+            shell.open_transfer(TransferMode::Import, cx)
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let editor = shell.read_with(cx, |shell, _| {
+            shell.transfer.as_ref().and_then(|t| t.editor.clone())
+        });
         let editor = editor.expect("import editor");
         let json = r#"{"name":"W","nodes":[{"parameters":{},"type":"community.x","typeVersion":1,"position":[0,0],"id":"n","extra":1}],"connections":{},"meta":{}}"#;
         cx.update(|window, cx| editor.update(cx, |editor, cx| editor.set_text(json, window, cx)));
@@ -1412,7 +1495,9 @@ mod tests {
             let outcome = shell.transfer.as_ref().and_then(|t| t.outcome.clone());
             assert_eq!(
                 outcome,
-                Some(TransferOutcome::Info("1 nodes, 1 unresolved, 2 unknown fields preserved".into()))
+                Some(TransferOutcome::Info(
+                    "1 nodes, 1 unresolved, 2 unknown fields preserved".into()
+                ))
             );
         });
         shell.update(cx, |shell, cx| shell.confirm_transfer(cx));
@@ -1425,7 +1510,12 @@ mod tests {
                 shell.transfer.as_ref().and_then(|t| t.outcome.clone()),
                 Some(TransferOutcome::Error(_))
             ));
-            assert!(shell.transfer.as_ref().is_some_and(|t| t.previewed.is_none()));
+            assert!(
+                shell
+                    .transfer
+                    .as_ref()
+                    .is_some_and(|t| t.previewed.is_none())
+            );
         });
 
         let mut graph = workflow_core::WorkflowGraph::template_agents_skill_loop()

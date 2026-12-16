@@ -149,13 +149,17 @@ pub fn install_into(root: &Path, dir: &Path, profile: Uuid) -> Result<PackageMan
     for node in &manifest.nodes {
         ensure!(
             !node.kind.starts_with("n8n-nodes-base.")
-                && core.node_schemas().all(|schema| schema.node_type != node.kind),
+                && core
+                    .node_schemas()
+                    .all(|schema| schema.node_type != node.kind),
             "node kind {} collides with a built-in node type",
             node.kind
         );
         ensure!(
-            existing.iter().all(|(_, record)| record.name == manifest.name
-                || record.nodes.iter().all(|claimed| claimed.kind != node.kind)),
+            existing
+                .iter()
+                .all(|(_, record)| record.name == manifest.name
+                    || record.nodes.iter().all(|claimed| claimed.kind != node.kind)),
             "node kind {} is already provided by another package",
             node.kind
         );
@@ -223,7 +227,9 @@ pub fn resolve(root: &Path, profile: Uuid, node_type: &str) -> Result<InstalledN
         .filter(|(_, record)| record.nodes.iter().any(|node| node.kind == node_type))
         .collect();
     ensure!(
-        matches.windows(2).all(|pair| pair[0].1.name == pair[1].1.name),
+        matches
+            .windows(2)
+            .all(|pair| pair[0].1.name == pair[1].1.name),
         "node kind {node_type} is claimed by several packages"
     );
     // Only an interrupted cleanup leaves two versions of one package; take the newest record.
@@ -335,7 +341,10 @@ fn read_record(directory: &Path) -> Result<Record> {
     let expected = format!(
         "{}-{}",
         directory_name(&record.name, &record.version)?,
-        record.digest.get(..12).context("package digest is invalid")?
+        record
+            .digest
+            .get(..12)
+            .context("package digest is invalid")?
     );
     ensure!(
         directory.file_name().and_then(|name| name.to_str()) == Some(expected.as_str()),
@@ -435,7 +444,10 @@ fn read_manifest(
             .map(|stem| stem.strip_suffix(".node").unwrap_or(stem))
             .context("node file name is invalid")?;
         ensure!(
-            !stem.is_empty() && stem.chars().all(|character| character.is_ascii_alphanumeric()),
+            !stem.is_empty()
+                && stem
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric()),
             "node file name {file} is not a valid node name"
         );
         let mut characters = stem.chars();
@@ -488,9 +500,10 @@ fn credential_type(declaration: &CredentialDeclaration) -> Result<CredentialType
     ensure!(
         !declaration.name.is_empty()
             && declaration.name.len() <= 64
-            && declaration.name.chars().all(
-                |character| character.is_ascii_alphanumeric() || "_.-".contains(character)
-            ),
+            && declaration
+                .name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "_.-".contains(character)),
         "credential name {:?} is invalid",
         declaration.name
     );
@@ -564,7 +577,10 @@ fn directory_name(name: &str, version: &str) -> Result<String> {
     ensure!(
         !version.is_empty()
             && version.len() <= 64
-            && version.chars().next().is_some_and(|first| first.is_ascii_alphanumeric())
+            && version
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphanumeric())
             && version
                 .chars()
                 .all(|character| character.is_ascii_alphanumeric() || ".+-".contains(character)),
@@ -592,7 +608,8 @@ fn scan(dir: &Path, limits: Limits) -> Result<Vec<FileEntry>> {
     let mut pending = vec![(dir.to_path_buf(), PathBuf::new(), 0usize)];
     while let Some((path, relative, depth)) = pending.pop() {
         ensure!(depth <= limits.depth, "package tree is too deep");
-        for entry in fs::read_dir(&path).with_context(|| format!("cannot read {}", path.display()))?
+        for entry in
+            fs::read_dir(&path).with_context(|| format!("cannot read {}", path.display()))?
         {
             let entry = entry?;
             let name = entry.file_name();
@@ -616,10 +633,7 @@ fn scan(dir: &Path, limits: Limits) -> Result<Vec<FileEntry>> {
                     relative: child_relative,
                     size,
                 });
-                ensure!(
-                    entries.len() <= limits.files,
-                    "package has too many files"
-                );
+                ensure!(entries.len() <= limits.files, "package has too many files");
             } else {
                 bail!(
                     "package contains a special file: {}",
@@ -638,7 +652,10 @@ fn open_regular(path: &Path) -> Result<fs::File> {
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(path)
         .with_context(|| format!("cannot open {}", path.display()))?;
-    ensure!(file.metadata()?.is_file(), "package contains a special file");
+    ensure!(
+        file.metadata()?.is_file(),
+        "package contains a special file"
+    );
     Ok(file)
 }
 
@@ -677,7 +694,12 @@ fn digest(dir: &Path, entries: &[FileEntry], limits: Limits) -> Result<String> {
         .collect())
 }
 
-fn stage_package(source: &Path, stage: &Path, entries: &[FileEntry], digest_value: &str) -> Result<()> {
+fn stage_package(
+    source: &Path,
+    stage: &Path,
+    entries: &[FileEntry],
+    digest_value: &str,
+) -> Result<()> {
     let package = stage.join(PACKAGE);
     create_private(&package)?;
     for entry in entries {
@@ -792,7 +814,12 @@ mod tests {
             ("n8n-nodes-x", r#"["dist/Fixture.node.js"]"#, "[]", 2),
             ("../x", r#"["dist/Fixture.node.js"]"#, "[]", 1),
             ("@scope/..", r#"["dist/Fixture.node.js"]"#, "[]", 1),
-            ("n8n-nodes-x", r#"["dist/Fixture.node.js"]"#, r#"["dist/C.credentials.js"]"#, 1),
+            (
+                "n8n-nodes-x",
+                r#"["dist/Fixture.node.js"]"#,
+                r#"["dist/C.credentials.js"]"#,
+                1,
+            ),
             (
                 "n8n-nodes-x",
                 r#"["dist/Fixture.node.js"]"#,
@@ -803,7 +830,10 @@ mod tests {
             let root = tempfile::tempdir()?;
             let _cleanup = Cleanup(root.path().to_path_buf());
             let package = fixture(root.path(), &manifest_json(name, nodes, credentials, api))?;
-            assert!(install(&package, profile).is_err(), "{name} {nodes} {credentials} {api}");
+            assert!(
+                install(&package, profile).is_err(),
+                "{name} {nodes} {credentials} {api}"
+            );
         }
         let root = tempfile::tempdir()?;
         let _cleanup = Cleanup(root.path().to_path_buf());
@@ -830,11 +860,17 @@ mod tests {
         let manifest = install(&package, owner)?;
         let kind = &manifest.nodes[0].kind;
         assert_eq!(kind, "n8n-nodes-fixture.fixture");
-        assert_eq!(manifest.credentials[0].inject, Injection::Header("X-Key".into()));
+        assert_eq!(
+            manifest.credentials[0].inject,
+            Injection::Header("X-Key".into())
+        );
         assert!(resolve(root.path(), Uuid::new_v4(), kind).is_err());
         let resolved = resolve(root.path(), owner, kind)?;
         assert_eq!(
-            std::fs::metadata(resolved.root.join("dist/Fixture.node.js"))?.permissions().mode() & 0o777,
+            std::fs::metadata(resolved.root.join("dist/Fixture.node.js"))?
+                .permissions()
+                .mode()
+                & 0o777,
             0o444
         );
         let mut catalog = Catalog::default();
@@ -846,7 +882,10 @@ mod tests {
 
         // Tampering with the installed copy (source untouched) is caught by verify.
         let file = resolved.root.join("dist/Fixture.node.js");
-        std::fs::set_permissions(resolved.root.join("dist"), std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(
+            resolved.root.join("dist"),
+            std::fs::Permissions::from_mode(0o755),
+        )?;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
         std::fs::write(&file, "module.exports = {evil:true}")?;
         assert!(verify(&resolved).is_err());
@@ -871,12 +910,28 @@ mod tests {
         let limits = Limits { files: 4, ..LIMITS };
         assert!(scan(&package, limits).is_err());
         assert!(scan(&package, Limits { depth: 0, ..LIMITS }).is_err());
-        assert!(scan(&package, Limits { total_bytes: 10, ..LIMITS }).is_err());
+        assert!(
+            scan(
+                &package,
+                Limits {
+                    total_bytes: 10,
+                    ..LIMITS
+                }
+            )
+            .is_err()
+        );
         assert!(scan(&package, LIMITS).is_ok());
         Ok(())
     }
 
-    fn write_package(root: &Path, directory: &str, name: &str, version: &str, credentials: &str, file: &str) -> Result<PathBuf> {
+    fn write_package(
+        root: &Path,
+        directory: &str,
+        name: &str,
+        version: &str,
+        credentials: &str,
+        file: &str,
+    ) -> Result<PathBuf> {
         let package = root.join(directory);
         std::fs::create_dir_all(package.join("dist"))?;
         std::fs::write(
@@ -885,7 +940,10 @@ mod tests {
                 r#"{{"name":"{name}","version":"{version}","n8n":{{"n8nNodesApiVersion":1,"nodes":["dist/{file}"],"credentials":{credentials}}}}}"#
             ),
         )?;
-        std::fs::write(package.join("dist").join(file), format!("module.exports = {{v:\"{version}\"}}"))?;
+        std::fs::write(
+            package.join("dist").join(file),
+            format!("module.exports = {{v:\"{version}\"}}"),
+        )?;
         Ok(package)
     }
 
@@ -902,13 +960,23 @@ mod tests {
         let root = tempfile::tempdir()?;
         let _cleanup = Cleanup(root.path().to_path_buf());
         let profile = Uuid::new_v4();
-        for (name, file) in [("n8n-nodes-base", "Code.node.js"), ("n8n-nodes-base", "Anything.node.js")] {
+        for (name, file) in [
+            ("n8n-nodes-base", "Code.node.js"),
+            ("n8n-nodes-base", "Anything.node.js"),
+        ] {
             let package = write_package(root.path(), "core", name, "1.0.0", "[]", file)?;
             let error = install_into(root.path(), &package, profile).expect_err("collision");
             assert!(error.to_string().contains("built-in"), "{error}");
             std::fs::remove_dir_all(&package)?;
         }
-        let other = write_package(root.path(), "other", "n8n-nodes-other", "1.0.0", "[]", "Fixture.node.js")?;
+        let other = write_package(
+            root.path(),
+            "other",
+            "n8n-nodes-other",
+            "1.0.0",
+            "[]",
+            "Fixture.node.js",
+        )?;
         install_into(root.path(), &other, profile)?;
         let record_path = profile_directory(root.path(), profile)
             .join(profile_entries(root.path(), profile)?.remove(0))
@@ -917,7 +985,14 @@ mod tests {
         let text = std::fs::read_to_string(&record_path)?
             .replace("n8n-nodes-other.fixture", "n8n-nodes-fixture.fixture");
         std::fs::write(&record_path, text)?;
-        let package = write_package(root.path(), "fixture", "n8n-nodes-fixture", "1.0.0", "[]", "Fixture.node.js")?;
+        let package = write_package(
+            root.path(),
+            "fixture",
+            "n8n-nodes-fixture",
+            "1.0.0",
+            "[]",
+            "Fixture.node.js",
+        )?;
         let error = install_into(root.path(), &package, profile).expect_err("claimed");
         assert!(error.to_string().contains("another package"), "{error}");
         Ok(())
@@ -928,7 +1003,14 @@ mod tests {
         let root = tempfile::tempdir()?;
         let _cleanup = Cleanup(root.path().to_path_buf());
         let profile = Uuid::new_v4();
-        let first = write_package(root.path(), "v1", "n8n-nodes-fixture", "1.0.0", "[]", "Fixture.node.js")?;
+        let first = write_package(
+            root.path(),
+            "v1",
+            "n8n-nodes-fixture",
+            "1.0.0",
+            "[]",
+            "Fixture.node.js",
+        )?;
         install_into(root.path(), &first, profile)?;
         let kind = "n8n-nodes-fixture.fixture";
         assert_eq!(resolve(root.path(), profile, kind)?.version, "1.0.0");
@@ -945,7 +1027,14 @@ mod tests {
         assert_eq!(resolve(root.path(), profile, kind)?.version, "1.0.0");
         assert_eq!(profile_entries(root.path(), profile)?.len(), 1);
 
-        let second = write_package(root.path(), "v2", "n8n-nodes-fixture", "2.0.0", "[]", "Fixture.node.js")?;
+        let second = write_package(
+            root.path(),
+            "v2",
+            "n8n-nodes-fixture",
+            "2.0.0",
+            "[]",
+            "Fixture.node.js",
+        )?;
         install_into(root.path(), &second, profile)?;
         assert_eq!(resolve(root.path(), profile, kind)?.version, "2.0.0");
         assert_eq!(profile_entries(root.path(), profile)?.len(), 1);
@@ -962,7 +1051,14 @@ mod tests {
         let root = tempfile::tempdir()?;
         let _cleanup = Cleanup(root.path().to_path_buf());
         let profile = Uuid::new_v4();
-        let package = write_package(root.path(), "pkg", "n8n-nodes-fixture", "1.0.0", "[]", "Fixture.node.js")?;
+        let package = write_package(
+            root.path(),
+            "pkg",
+            "n8n-nodes-fixture",
+            "1.0.0",
+            "[]",
+            "Fixture.node.js",
+        )?;
         install_into(root.path(), &package, profile)?;
         let bogus = profile_directory(root.path(), profile).join("bogus-0123456789ab");
         std::fs::create_dir(&bogus)?;
@@ -971,7 +1067,11 @@ mod tests {
         let skipped = register(&mut catalog, root.path(), profile)?;
         assert_eq!(skipped.len(), 1);
         assert!(skipped[0].starts_with("bogus-"));
-        assert!(catalog.resolve_version("n8n-nodes-fixture.fixture", 1.0).is_some());
+        assert!(
+            catalog
+                .resolve_version("n8n-nodes-fixture.fixture", 1.0)
+                .is_some()
+        );
         assert!(resolve(root.path(), profile, "n8n-nodes-fixture.fixture").is_ok());
         Ok(())
     }

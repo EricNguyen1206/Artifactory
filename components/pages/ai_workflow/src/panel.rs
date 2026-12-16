@@ -1,5 +1,5 @@
-pub mod n8n;
 pub(crate) mod builder;
+pub mod n8n;
 mod workflow_data;
 use std::path::PathBuf;
 
@@ -526,7 +526,9 @@ impl WorkflowPanel {
         if self.pending_edits() {
             self.flush_node_edits(cx);
             self.transfer_failed(
-                &anyhow::anyhow!("Saving your edits. Preview the upgrade again once they are saved"),
+                &anyhow::anyhow!(
+                    "Saving your edits. Preview the upgrade again once they are saved"
+                ),
                 cx,
             );
             return;
@@ -1209,8 +1211,9 @@ impl WorkflowPanel {
             workflow_core::Catalog::default()
         });
         let shell = cx.new(|cx| n8n::WorkflowShell::new(&catalog, cx));
-        let shell_events = cx.subscribe(&shell, |panel, _, event: &n8n::ShellEvent, cx| {
-            match event {
+        let shell_events = cx.subscribe(
+            &shell,
+            |panel, _, event: &n8n::ShellEvent, cx| match event {
                 n8n::ShellEvent::AddNode(node_type) => {
                     panel.status_message = Some((
                         format!("Adding {node_type} arrives with the new canvas").into(),
@@ -1225,8 +1228,8 @@ impl WorkflowPanel {
                 n8n::ShellEvent::ImportConfirmed(bytes) => panel.import_n8n(bytes.clone(), cx),
                 n8n::ShellEvent::UpgradePreviewRequested => panel.preview_n8n_upgrade(cx),
                 n8n::ShellEvent::UpgradeConfirmed => panel.confirm_n8n_upgrade(cx),
-            }
-        });
+            },
+        );
         let mut panel = Self {
             project_root,
             scope_epoch: Uuid::new_v4(),

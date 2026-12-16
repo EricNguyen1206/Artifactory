@@ -35,7 +35,10 @@ impl WorkflowShell {
     pub fn open_transfer(&mut self, mode: TransferMode, cx: &mut Context<Self>) {
         let mut transfer = Transfer {
             mode,
-            editor: self.transfer.as_mut().and_then(|existing| existing.editor.take()),
+            editor: self
+                .transfer
+                .as_mut()
+                .and_then(|existing| existing.editor.take()),
             outcome: None,
             refused: Vec::new(),
             previewed: None,
@@ -44,8 +47,9 @@ impl WorkflowShell {
         match mode {
             TransferMode::Export => match &self.current {
                 None => {
-                    transfer.outcome =
-                        Some(TransferOutcome::Error("Open a workflow before exporting.".into()))
+                    transfer.outcome = Some(TransferOutcome::Error(
+                        "Open a workflow before exporting.".into(),
+                    ))
                 }
                 Some((_, graph)) => {
                     transfer.refused = export_refusals(graph);
@@ -59,8 +63,9 @@ impl WorkflowShell {
             },
             TransferMode::Upgrade => match &self.current {
                 None => {
-                    transfer.outcome =
-                        Some(TransferOutcome::Error("Open a workflow before upgrading.".into()))
+                    transfer.outcome = Some(TransferOutcome::Error(
+                        "Open a workflow before upgrading.".into(),
+                    ))
                 }
                 Some(_) => cx.emit(ShellEvent::UpgradePreviewRequested),
             },
@@ -90,7 +95,11 @@ impl WorkflowShell {
         }
     }
 
-    pub fn set_current_workflow(&mut self, current: Option<(PathBuf, GraphV2)>, cx: &mut Context<Self>) {
+    pub fn set_current_workflow(
+        &mut self,
+        current: Option<(PathBuf, GraphV2)>,
+        cx: &mut Context<Self>,
+    ) {
         self.report = None;
         self.current = current;
         cx.notify();
@@ -153,9 +162,7 @@ impl WorkflowShell {
                     self.preview_transfer(cx);
                 }
             }
-            TransferMode::Upgrade if transfer.confirmable => {
-                cx.emit(ShellEvent::UpgradeConfirmed)
-            }
+            TransferMode::Upgrade if transfer.confirmable => cx.emit(ShellEvent::UpgradeConfirmed),
             TransferMode::Upgrade | TransferMode::Export => {}
         }
     }
@@ -180,7 +187,11 @@ impl WorkflowShell {
         if !std::mem::take(&mut self.sync_transfer_text) {
             return;
         }
-        let Some(editor) = self.transfer.as_ref().and_then(|transfer| transfer.editor.clone()) else {
+        let Some(editor) = self
+            .transfer
+            .as_ref()
+            .and_then(|transfer| transfer.editor.clone())
+        else {
             return;
         };
         let exported = match (mode, &self.current) {

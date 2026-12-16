@@ -644,7 +644,11 @@ pub fn read_document(bytes: &[u8]) -> Result<Document> {
     if n8n::looks_like_n8n(bytes)? {
         return match n8n::read(bytes) {
             Ok(file) => Ok(Document::N8n(file)),
-            Err(error) if error.downcast_ref::<serde_json::Error>().is_some_and(too_deep) => {
+            Err(error)
+                if error
+                    .downcast_ref::<serde_json::Error>()
+                    .is_some_and(too_deep) =>
+            {
                 Ok(unsupported(0, bytes))
             }
             Err(error) => Err(error),

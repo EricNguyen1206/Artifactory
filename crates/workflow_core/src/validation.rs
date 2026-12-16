@@ -154,31 +154,29 @@ impl Catalog {
     }
 
     fn check(&self, node: &Node) -> Result<()> {
-        let (schema, error_output, variable): (&[Port], bool, bool) = match self
-            .nodes
-            .get(&node.node_type)
-        {
-            Some(schema) => {
-                let (start, end) = (*schema.versions.start(), *schema.versions.end());
-                ensure!(
-                    Self::in_range(&schema.versions, node.type_version),
-                    "{}.{}: set typeVersion to {start}..={end}",
-                    node.id,
-                    node.node_type
-                );
-                (&schema.ports, schema.error_output, schema.variable_ports)
-            }
-            None => (
-                self.schemas
-                    .get(&node.node_type)
-                    .and_then(|versions| versions.get(&node.version))
-                    .with_context(|| {
-                        format!("{}: install {} v{}", node.id, node.node_type, node.version)
-                    })?,
-                false,
-                false,
-            ),
-        };
+        let (schema, error_output, variable): (&[Port], bool, bool) =
+            match self.nodes.get(&node.node_type) {
+                Some(schema) => {
+                    let (start, end) = (*schema.versions.start(), *schema.versions.end());
+                    ensure!(
+                        Self::in_range(&schema.versions, node.type_version),
+                        "{}.{}: set typeVersion to {start}..={end}",
+                        node.id,
+                        node.node_type
+                    );
+                    (&schema.ports, schema.error_output, schema.variable_ports)
+                }
+                None => (
+                    self.schemas
+                        .get(&node.node_type)
+                        .and_then(|versions| versions.get(&node.version))
+                        .with_context(|| {
+                            format!("{}: install {} v{}", node.id, node.node_type, node.version)
+                        })?,
+                    false,
+                    false,
+                ),
+            };
         for port in schema {
             ensure!(
                 node.ports.contains(port),
@@ -815,7 +813,10 @@ mod tests {
         );
         graph.nodes[0].type_version = 4.0;
         graph.nodes[0].ports.retain(|port| port.name != "in");
-        assert!(validate(&graph, &catalog).is_err(), "in-range node still checks ports");
+        assert!(
+            validate(&graph, &catalog).is_err(),
+            "in-range node still checks ports"
+        );
         Ok(())
     }
 

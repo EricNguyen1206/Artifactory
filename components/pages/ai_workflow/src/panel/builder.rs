@@ -272,7 +272,11 @@ impl Drop for RunControls {
 
 #[cfg(unix)]
 impl WorkflowPanel {
-    pub(super) fn launch_builder(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn launch_builder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         self.launch_builder_with(ApprovedRun::connect_and_submit, window, cx)
     }
 
@@ -308,7 +312,11 @@ impl WorkflowPanel {
             );
             previous.clone()
         } else {
-            ApprovedRun::new(self.builder.launch(&self.runtime_root)?, root.clone(), provider)?
+            ApprovedRun::new(
+                self.builder.launch(&self.runtime_root)?,
+                root.clone(),
+                provider,
+            )?
         };
         let saved_revision = approved.launch.revision.revision;
         if let Some(repair) = repair {
@@ -1797,9 +1805,18 @@ fn n8n_output_label(node: &Node, name: &str, outputs: usize) -> String {
     let index = match name.strip_prefix("out") {
         Some("") => 0,
         Some(digits) => digits.parse::<usize>().unwrap_or(usize::MAX),
-        None => return if outputs > 1 { name.to_string() } else { String::new() },
+        None => {
+            return if outputs > 1 {
+                name.to_string()
+            } else {
+                String::new()
+            };
+        }
     };
-    let kind = node.node_type.strip_prefix("n8n-nodes-base.").unwrap_or_default();
+    let kind = node
+        .node_type
+        .strip_prefix("n8n-nodes-base.")
+        .unwrap_or_default();
     let named = match (kind, index) {
         ("if", 0) => Some("true"),
         ("if", 1) => Some("false"),
@@ -2131,12 +2148,18 @@ impl BuilderCanvas {
                     .when(!label.is_empty(), |element| {
                         element.child(
                             div()
-                                .debug_selector(|| format!("label-{}-{}", node.node_type, port.name))
+                                .debug_selector(|| {
+                                    format!("label-{}-{}", node.node_type, port.name)
+                                })
                                 .absolute()
                                 .left(px(21.))
                                 .bg(colors.editor_background)
                                 .child(Typography::new(label).size(LabelSize::XSmall).color(
-                                    if failure { Color::Error } else { Color::Default },
+                                    if failure {
+                                        Color::Error
+                                    } else {
+                                        Color::Default
+                                    },
                                 )),
                         )
                     })
@@ -4891,7 +4914,11 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
                     && node.policy == ExecutionPolicy::Approval)
         );
         state.saved = Some(graph.clone());
-        let approved = ApprovedRun::new(state.launch(std::path::Path::new("."))?, root.path().to_owned(), None)?;
+        let approved = ApprovedRun::new(
+            state.launch(std::path::Path::new("."))?,
+            root.path().to_owned(),
+            None,
+        )?;
         let path = root.path().join("runtime");
         let client = client::Coordinator::new(&path, scope.profile)?;
         let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });

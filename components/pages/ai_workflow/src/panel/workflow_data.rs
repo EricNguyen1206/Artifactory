@@ -39,7 +39,11 @@ pub(super) fn skipped_notice(skipped: &[String]) -> Option<gpui::SharedString> {
             "{} installed community node record(s) were skipped: {}{}",
             skipped.len(),
             shown.join("; "),
-            if more > 0 { format!("; and {more} more") } else { String::new() }
+            if more > 0 {
+                format!("; and {more} more")
+            } else {
+                String::new()
+            }
         )
         .into(),
     )
@@ -159,7 +163,11 @@ impl WorkflowPanel {
         {
             return;
         }
-        let first = self.visible_workflows().into_iter().next().map(|(id, _)| id);
+        let first = self
+            .visible_workflows()
+            .into_iter()
+            .next()
+            .map(|(id, _)| id);
         if let Some(id) = first {
             self.select_workflow(id, cx);
         }
@@ -271,7 +279,10 @@ impl WorkflowPanel {
                     Ok(kinds) => kinds
                         .into_iter()
                         .map(|(id, kind)| n8n::CredentialChoice {
-                            name: format!("{kind} ({})", id.to_string().chars().take(8).collect::<String>()),
+                            name: format!(
+                                "{kind} ({})",
+                                id.to_string().chars().take(8).collect::<String>()
+                            ),
                             id,
                             kind,
                         })
@@ -283,7 +294,11 @@ impl WorkflowPanel {
                     }
                 };
                 panel.shell.update(cx, |shell, cx| {
-                    shell.set_credentials(choices, workflow_runtime::credentials::builtin_types(), cx)
+                    shell.set_credentials(
+                        choices,
+                        workflow_runtime::credentials::builtin_types(),
+                        cx,
+                    )
                 });
                 cx.notify();
             }) {
@@ -300,7 +315,11 @@ impl WorkflowPanel {
             .and_then(|document| document.nodes.iter_mut().find(|other| other.id == node.id));
         let Some(target) = target else {
             self.status_message = Some((
-                format!("Edit not saved: node {} is not in the open workflow", node.id).into(),
+                format!(
+                    "Edit not saved: node {} is not in the open workflow",
+                    node.id
+                )
+                .into(),
                 true,
             ));
             cx.notify();
@@ -333,7 +352,8 @@ impl WorkflowPanel {
             return;
         };
         let Some(revision) = document.revision.checked_add(1) else {
-            self.status_message = Some(("Revision limit reached. Edits are not saved".into(), true));
+            self.status_message =
+                Some(("Revision limit reached. Edits are not saved".into(), true));
             cx.notify();
             return;
         };
@@ -362,13 +382,15 @@ impl WorkflowPanel {
         // its graph back.
         let current = self.edit.path.as_ref() == Some(&path)
             && self.builder.library.as_ref().is_some_and(|library| {
-                result.as_ref().ok().is_none_or(|written| library.profile == written.profile)
-            })
-            && self.builder.document.as_ref().is_some_and(|document| {
                 result
                     .as_ref()
                     .ok()
-                    .is_none_or(|written| document.id == written.id && document.profile == written.profile)
+                    .is_none_or(|written| library.profile == written.profile)
+            })
+            && self.builder.document.as_ref().is_some_and(|document| {
+                result.as_ref().ok().is_none_or(|written| {
+                    document.id == written.id && document.profile == written.profile
+                })
             });
         match result {
             Ok(written) if current => {
@@ -380,7 +402,11 @@ impl WorkflowPanel {
                     document.revision = written.revision;
                 }
                 self.builder.saved = Some(written);
-                if self.status_message.as_ref().is_some_and(|(_, error)| *error) {
+                if self
+                    .status_message
+                    .as_ref()
+                    .is_some_and(|(_, error)| *error)
+                {
                     self.status_message = None;
                 }
                 if self.edit.dirty() {
@@ -393,8 +419,7 @@ impl WorkflowPanel {
             Err(error) => {
                 self.edit.open_after_save = None;
                 self.edit.save_failed = current;
-                self.status_message =
-                    Some((format!("Edit not saved: {error:#}").into(), true));
+                self.status_message = Some((format!("Edit not saved: {error:#}").into(), true));
             }
         }
         cx.notify();
@@ -530,7 +555,9 @@ mod tests {
     }
 
     fn shell(fixture: &Fixture, cx: &mut TestAppContext) -> Entity<n8n::WorkflowShell> {
-        fixture.panel.read_with(cx, |panel, _| panel.shell().clone())
+        fixture
+            .panel
+            .read_with(cx, |panel, _| panel.shell().clone())
     }
 
     fn stored(path: &std::path::Path) -> Result<serde_json::Value> {
@@ -538,12 +565,15 @@ mod tests {
     }
 
     fn settle(cx: &mut TestAppContext) {
-        cx.executor().advance_clock(SAVE_DELAY + Duration::from_millis(100));
+        cx.executor()
+            .advance_clock(SAVE_DELAY + Duration::from_millis(100));
         cx.run_until_parked();
     }
 
     #[gpui::test]
-    async fn opening_a_workflow_feeds_the_shell_so_export_works(cx: &mut TestAppContext) -> Result<()> {
+    async fn opening_a_workflow_feeds_the_shell_so_export_works(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
         let fixture = fixture(cx)?;
         open(&fixture, cx);
         let shell = shell(&fixture, cx);
@@ -586,7 +616,11 @@ mod tests {
             shell.set_notes("a", "remember", cx);
         });
         cx.run_until_parked();
-        assert_eq!(std::fs::read(&fixture.path)?, before, "no write per keystroke");
+        assert_eq!(
+            std::fs::read(&fixture.path)?,
+            before,
+            "no write per keystroke"
+        );
         settle(cx);
 
         let reloaded = graph::open_n8n(&fixture.path, fixture.profile)?;
@@ -596,7 +630,10 @@ mod tests {
         let file = stored(&fixture.path)?;
         let original: serde_json::Value = serde_json::from_slice(WORKFLOW)?;
         assert_eq!(file["nodes"][0]["notes"], "remember");
-        assert_eq!(file["nodes"][0]["futureField"], original["nodes"][0]["futureField"]);
+        assert_eq!(
+            file["nodes"][0]["futureField"],
+            original["nodes"][0]["futureField"]
+        );
         assert_eq!(file["nodes"][0]["parameters"]["future"], json!({"keep": 1}));
         assert_eq!(file["pinData"], original["pinData"]);
         fixture.panel.read_with(cx, |panel, _| {
@@ -685,7 +722,8 @@ mod tests {
             r#"{"name":"n8n-nodes-fixture","version":"1.0.0","n8n":{"n8nNodesApiVersion":1,"nodes":["dist/Fixture.node.js"],"credentials":[]}}"#,
         )?;
         std::fs::write(package.join("dist/Fixture.node.js"), "module.exports = {}")?;
-        let manifest = workflow_runtime::community::install_into(&runtime, &package, fixture.profile)?;
+        let manifest =
+            workflow_runtime::community::install_into(&runtime, &package, fixture.profile)?;
         let kind = manifest.nodes[0].kind.clone();
         let broken = runtime
             .join(".wu-community")
@@ -707,12 +745,19 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_first_workflow_opens_once_the_layout_is_known(cx: &mut TestAppContext) -> Result<()> {
+    async fn the_first_workflow_opens_once_the_layout_is_known(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
         let fixture = fixture(cx)?;
-        fixture.panel.update(cx, |panel, cx| panel.open_first_workflow(cx));
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.open_first_workflow(cx));
         cx.run_until_parked();
         fixture.panel.read_with(cx, |panel, _| {
-            assert_eq!(panel.builder.document.as_ref().map(|graph| graph.id), Some(fixture.id));
+            assert_eq!(
+                panel.builder.document.as_ref().map(|graph| graph.id),
+                Some(fixture.id)
+            );
         });
         Ok(())
     }
@@ -790,7 +835,11 @@ mod tests {
         let after = shell
             .read_with(cx, |shell, _| shell.parameter_editor("url").cloned())
             .expect("url editor after save");
-        assert_eq!(after.entity_id(), editor.entity_id(), "editor rebuilt by the save");
+        assert_eq!(
+            after.entity_id(),
+            editor.entity_id(),
+            "editor rebuilt by the save"
+        );
         assert!(cx.update(|window, _| handle.is_focused(window)));
         cx.simulate_keystrokes("y");
         shell.read_with(cx, |shell, _| {
@@ -805,7 +854,9 @@ mod tests {
     #[test]
     fn the_skipped_notice_is_bounded() {
         assert!(skipped_notice(&[]).is_none());
-        let records: Vec<String> = (0..10).map(|index| format!("{index}{}", "x".repeat(5000))).collect();
+        let records: Vec<String> = (0..10)
+            .map(|index| format!("{index}{}", "x".repeat(5000)))
+            .collect();
         let notice = skipped_notice(&records).expect("notice");
         assert!(notice.len() < 600, "{}", notice.len());
         assert!(notice.contains("10 installed") && notice.contains("7 more"));
@@ -828,7 +879,10 @@ mod tests {
             panel.record_run(&report, now_ms(), cx);
         });
         shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.no_items_message(), "Item data is not available for this run.");
+            assert_eq!(
+                shell.no_items_message(),
+                "Item data is not available for this run."
+            );
         });
         Ok(())
     }
@@ -862,9 +916,14 @@ mod tests {
             "https://before-switch.test"
         );
         fixture.panel.read_with(cx, |panel, _| {
-            assert_eq!(panel.builder.document.as_ref().map(|graph| graph.id), Some(fixture.second.0));
+            assert_eq!(
+                panel.builder.document.as_ref().map(|graph| graph.id),
+                Some(fixture.second.0)
+            );
         });
-        shell.read_with(cx, |shell, _| assert_eq!(shell.current_path(), Some(&fixture.second.1)));
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.current_path(), Some(&fixture.second.1))
+        });
         Ok(())
     }
 
@@ -874,8 +933,11 @@ mod tests {
     ) -> Result<()> {
         let fixture = fixture(cx)?;
         let sibling = std::str::from_utf8(WORKFLOW)?.replace("futureField", "siblingField");
-        let sibling_path =
-            graph::import_n8n(fixture.directory.path(), fixture.profile, sibling.as_bytes())?;
+        let sibling_path = graph::import_n8n(
+            fixture.directory.path(),
+            fixture.profile,
+            sibling.as_bytes(),
+        )?;
         let sibling_id = graph::open_n8n(&sibling_path, fixture.profile)?.id;
         fixture
             .panel
@@ -893,7 +955,10 @@ mod tests {
         });
         settle(cx);
         let file = stored(&sibling_path)?;
-        assert_eq!(file["nodes"][0]["parameters"]["url"], "https://sibling.test");
+        assert_eq!(
+            file["nodes"][0]["parameters"]["url"],
+            "https://sibling.test"
+        );
         assert_eq!(file["nodes"][0]["siblingField"], json!({"keep": true}));
         assert!(file["nodes"][0].get("futureField").is_none());
         Ok(())
@@ -917,12 +982,18 @@ mod tests {
             .panel
             .update(cx, |panel, cx| panel.refresh_workflow_list(cx));
         cx.run_until_parked();
-        fixture.panel.update(cx, |panel, cx| panel.select_workflow(id, cx));
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.select_workflow(id, cx));
         cx.run_until_parked();
         fixture.panel.read_with(cx, |panel, _| {
             let mut blocked: Vec<_> = panel.builder.blocked.iter().cloned().collect();
             blocked.sort();
-            assert_eq!(blocked, ["d", "e"], "downstream only; the unresolved node has its own style");
+            assert_eq!(
+                blocked,
+                ["d", "e"],
+                "downstream only; the unresolved node has its own style"
+            );
         });
         open(&fixture, cx);
         fixture
@@ -941,9 +1012,15 @@ mod tests {
                 .update(cx, |panel, cx| panel.select_workflow(*hidden, cx));
             cx.run_until_parked();
             fixture.panel.read_with(cx, |panel, _| {
-                assert_eq!(panel.builder.document.as_ref().map(|graph| graph.id), Some(fixture.id));
+                assert_eq!(
+                    panel.builder.document.as_ref().map(|graph| graph.id),
+                    Some(fixture.id)
+                );
                 let (message, is_error) = panel.status_message.clone().expect("status");
-                assert!(is_error && message.contains("Cannot open workflow"), "{message}");
+                assert!(
+                    is_error && message.contains("Cannot open workflow"),
+                    "{message}"
+                );
             });
         }
         Ok(())

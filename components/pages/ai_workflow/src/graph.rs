@@ -519,7 +519,10 @@ pub fn export_n8n(graph: &GraphV2) -> Result<Vec<u8>> {
             .get_mut("nodes")
             .and_then(serde_json::Value::as_array_mut)
         {
-            for node in nodes.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            for node in nodes
+                .iter_mut()
+                .filter_map(serde_json::Value::as_object_mut)
+            {
                 node.remove("credentials");
                 node.remove(n8n::CREDENTIAL_KEY);
             }
@@ -547,7 +550,12 @@ impl ImportReport {
             plan.blocked.iter().map(String::as_str).collect();
         let mut frontier: Vec<&str> = seen.iter().copied().collect();
         while let Some(node) = frontier.pop() {
-            for edge in plan.graph.edges.iter().filter(|edge| edge.from.node == node) {
+            for edge in plan
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| edge.from.node == node)
+            {
                 if seen.insert(edge.to.node.as_str()) {
                     downstream.push(edge.to.node.clone());
                     frontier.push(edge.to.node.as_str());
@@ -569,13 +577,16 @@ fn graph_of_document(path: &Path, bytes: &[u8], profile: Uuid) -> Result<(GraphV
     match read_document(bytes)? {
         Document::Legacy(_) => Ok((require_legacy(path, bytes)?.to_v2(profile)?, "v1.bak")),
         Document::V2(graph) => {
-            ensure!(graph.profile == profile, "Workflow belongs to another profile");
+            ensure!(
+                graph.profile == profile,
+                "Workflow belongs to another profile"
+            );
             Ok((graph, "v2.bak"))
         }
         Document::N8n(file) => Ok((n8n::to_graph(&file, profile)?, "v2.bak")),
-        Document::Unsupported { version, .. } if version <= 2 => anyhow::bail!(
-            "Workflow is nested too deeply to load and was left unchanged"
-        ),
+        Document::Unsupported { version, .. } if version <= 2 => {
+            anyhow::bail!("Workflow is nested too deeply to load and was left unchanged")
+        }
         Document::Unsupported { version, .. } => anyhow::bail!(
             "Workflow format {version} is newer than this build and was left unchanged"
         ),
@@ -589,7 +600,11 @@ pub fn open_n8n(path: &Path, profile: Uuid) -> Result<GraphV2> {
 /// The id and name under which a stored workflow is listed for a profile and workspace, or
 /// `None` when it is not openable there: another profile or workspace, a legacy or newer
 /// format, or an n8n file without Wu metadata (it has no stable id to list it by).
-pub fn editable_entry(document: &Document, profile: Uuid, workspace: Uuid) -> Option<(Uuid, String)> {
+pub fn editable_entry(
+    document: &Document,
+    profile: Uuid,
+    workspace: Uuid,
+) -> Option<(Uuid, String)> {
     match document {
         Document::V2(graph)
             if graph.profile == profile && graph.workspace.is_none_or(|id| id == workspace) =>
@@ -1176,10 +1191,20 @@ mod tests {
         let mut lossy = graph.clone();
         lossy.edges.push(Edge {
             id: "x".into(),
-            from: Endpoint { node: "n".into(), port: "out".into() },
-            to: Endpoint { node: "n".into(), port: "in".into() },
+            from: Endpoint {
+                node: "n".into(),
+                port: "out".into(),
+            },
+            to: Endpoint {
+                node: "n".into(),
+                port: "in".into(),
+            },
             branch: EdgeBranch::Always,
-            kind: EdgeKind::Bidi { initiator: "n".into(), max_turns: 1, timeout_ms: 1 },
+            kind: EdgeKind::Bidi {
+                initiator: "n".into(),
+                max_turns: 1,
+                timeout_ms: 1,
+            },
         });
         let error = export_n8n(&lossy).expect_err("bidi edge");
         assert!(error.to_string().contains("edge x"));
@@ -1202,7 +1227,10 @@ mod tests {
         let preview = preview_import(bytes, &Catalog::default())?;
         assert_eq!((preview.nodes, preview.unresolved.len()), (1, 1));
         assert_eq!(preview.unknown_fields, 3);
-        assert_eq!(preview.summary(), "1 nodes, 1 unresolved, 3 unknown fields preserved");
+        assert_eq!(
+            preview.summary(),
+            "1 nodes, 1 unresolved, 3 unknown fields preserved"
+        );
         let path = import_n8n(root.path(), profile, bytes)?;
         let Document::N8n(file) = read_document(&fs::read(&path)?)? else {
             anyhow::bail!("stored file is not n8n");
@@ -1214,8 +1242,14 @@ mod tests {
         assert_eq!(exported["pinData"], original["pinData"]);
         assert_eq!(exported["meta"], original["meta"]);
         assert_eq!(exported["versionId"], original["versionId"]);
-        assert_eq!(exported["nodes"][0]["futureField"], original["nodes"][0]["futureField"]);
-        assert_eq!(exported["nodes"][0]["position"], serde_json::json!([10, 20]));
+        assert_eq!(
+            exported["nodes"][0]["futureField"],
+            original["nodes"][0]["futureField"]
+        );
+        assert_eq!(
+            exported["nodes"][0]["position"],
+            serde_json::json!([10, 20])
+        );
         assert!(exported["nodes"][0].get("credentials").is_none());
         let text = String::from_utf8(export_n8n(&graph)?)?;
         assert!(!text.contains("Prod key") && !text.contains("httpHeaderAuth"));
@@ -1239,7 +1273,10 @@ mod tests {
         let saved = save_open_workflow(&path, &opened, &edited)?;
         assert_eq!(saved.nodes[0].parameters["url"], "https://y.test");
         assert_eq!(saved.nodes[0].credential, Some(credential));
-        assert!(save_open_workflow(&path, &opened, &edited).is_err(), "stale writer");
+        assert!(
+            save_open_workflow(&path, &opened, &edited).is_err(),
+            "stale writer"
+        );
 
         let mut again = saved.clone();
         again.revision += 1;
@@ -1248,9 +1285,18 @@ mod tests {
         assert!(open_n8n(&path, profile)? == latest);
         let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
         let original: serde_json::Value = serde_json::from_slice(bytes)?;
-        assert_eq!(stored["nodes"][0]["parameters"]["future"], original["nodes"][0]["parameters"]["future"]);
-        assert_eq!(stored["nodes"][0]["futureField"], original["nodes"][0]["futureField"]);
-        assert_eq!(stored["nodes"][0]["credentials"], original["nodes"][0]["credentials"]);
+        assert_eq!(
+            stored["nodes"][0]["parameters"]["future"],
+            original["nodes"][0]["parameters"]["future"]
+        );
+        assert_eq!(
+            stored["nodes"][0]["futureField"],
+            original["nodes"][0]["futureField"]
+        );
+        assert_eq!(
+            stored["nodes"][0]["credentials"],
+            original["nodes"][0]["credentials"]
+        );
         assert_eq!(stored["pinData"], original["pinData"]);
         assert_eq!(stored["meta"], original["meta"]);
         let exported = String::from_utf8(export_n8n(&latest)?)?;
@@ -1262,7 +1308,11 @@ mod tests {
     fn n8n_import_refuses_garbage_and_never_overwrites() -> Result<()> {
         let root = tempfile::tempdir()?;
         let profile = Uuid::new_v4();
-        for bytes in [&b"not json"[..], br#"{"version":2,"name":"x"}"#, br#"{"nodes":[],"connections":{}}"#] {
+        for bytes in [
+            &b"not json"[..],
+            br#"{"version":2,"name":"x"}"#,
+            br#"{"nodes":[],"connections":{}}"#,
+        ] {
             assert!(import_n8n(root.path(), profile, bytes).is_err());
         }
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
@@ -1271,7 +1321,10 @@ mod tests {
             r#"{{"name":"W","nodes":[{{"parameters":{{}},"type":"community.a","typeVersion":1,"position":[0,0],"id":"n"}}],"connections":{{}},"wu":{{"id":"{id}","profile":"{profile}","coordinator":"local","revision":3}}}}"#
         );
         let path = import_n8n(root.path(), profile, with_id.as_bytes())?;
-        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(format!("{id}.json").as_str()));
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(format!("{id}.json").as_str())
+        );
         let stored = fs::read(&path)?;
         let error = import_n8n(root.path(), profile, with_id.as_bytes()).expect_err("duplicate id");
         assert!(error.to_string().contains("already exists"));
@@ -1296,7 +1349,10 @@ mod tests {
         blocked.sort();
         assert_eq!(unresolved, blocked);
         assert_eq!(unresolved, vec!["u".to_string()]);
-        assert_eq!(ImportReport::of(&graph, &catalog)?, ImportReport::Blocked(vec!["d".into()]));
+        assert_eq!(
+            ImportReport::of(&graph, &catalog)?,
+            ImportReport::Blocked(vec!["d".into()])
+        );
         Ok(())
     }
 
@@ -1321,8 +1377,14 @@ mod tests {
         let simple_path = save_workflow(root.path(), &simple)?;
         let simple_bytes = fs::read(&simple_path)?;
         upgrade_to_n8n(&simple_path, profile)?;
-        assert_eq!(fs::read(simple_path.with_extension("v1.bak"))?, simple_bytes);
-        assert!(matches!(read_document(&fs::read(&simple_path)?)?, Document::N8n(_)));
+        assert_eq!(
+            fs::read(simple_path.with_extension("v1.bak"))?,
+            simple_bytes
+        );
+        assert!(matches!(
+            read_document(&fs::read(&simple_path)?)?,
+            Document::N8n(_)
+        ));
 
         let v2 = WorkflowGraph::template_db_to_ai_graph().to_v2(profile)?;
         let v2_path = root.path().join(format!("{}.json", v2.id));
@@ -1342,11 +1404,17 @@ mod tests {
         });
         assert!(failure.is_err());
         assert_eq!(fs::read(&v2_path)?, v2_bytes);
-        assert!(!v2_path.with_extension("v2.bak").exists(), "failed upgrade leaves no backup");
+        assert!(
+            !v2_path.with_extension("v2.bak").exists(),
+            "failed upgrade leaves no backup"
+        );
         upgrade_to_n8n(&v2_path, profile)?;
         assert_eq!(fs::read(v2_path.with_extension("v2.bak"))?, v2_bytes);
         let upgraded = fs::read(&v2_path)?;
-        assert!(upgrade_to_n8n(&v2_path, profile).is_err(), "second upgrade must not clobber the backup");
+        assert!(
+            upgrade_to_n8n(&v2_path, profile).is_err(),
+            "second upgrade must not clobber the backup"
+        );
         assert_eq!(fs::read(&v2_path)?, upgraded);
         assert_eq!(fs::read(v2_path.with_extension("v2.bak"))?, v2_bytes);
         Ok(())
@@ -1366,7 +1434,11 @@ mod tests {
             "s":{"main":[[{"node":"d","type":"main","index":0}]]}}}"#;
         let path = import_n8n(root.path(), profile, bytes)?;
         let graph = open_n8n(&path, profile)?;
-        let set = graph.nodes.iter().find(|node| node.id == "s").context("set node")?;
+        let set = graph
+            .nodes
+            .iter()
+            .find(|node| node.id == "s")
+            .context("set node")?;
         assert_eq!((set.type_version, set.x, set.y), (9.0, 120.0, 40.0));
         assert_eq!(set.parameters["keep"]["x"], serde_json::json!(1));
         let plan = validate(&graph, &catalog)?;
@@ -1376,7 +1448,10 @@ mod tests {
         blocked.sort();
         assert_eq!(unresolved, blocked);
         assert_eq!(unresolved, vec!["s".to_string(), "u".to_string()]);
-        assert_eq!(import_report(&path, profile)?, ImportReport::Blocked(vec!["d".into()]));
+        assert_eq!(
+            import_report(&path, profile)?,
+            ImportReport::Blocked(vec!["d".into()])
+        );
 
         let cycle = br#"{"name":"C","nodes":[
           {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"a"},
@@ -1450,7 +1525,11 @@ mod tests {
             .map(|(id, _)| fs::read(root.path().join(format!("{id}.json"))))
             .collect::<std::io::Result<_>>()?;
         assert_eq!(before, after);
-        assert_eq!(fs::read_dir(root.path())?.count(), 3, "no backup or temp files");
+        assert_eq!(
+            fs::read_dir(root.path())?.count(),
+            3,
+            "no backup or temp files"
+        );
         Ok(())
     }
 }

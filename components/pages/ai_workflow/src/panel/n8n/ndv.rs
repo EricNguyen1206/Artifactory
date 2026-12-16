@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use editor::{Editor, EditorEvent};
 use gpui::{
-    AnyElement, App, Context, Entity, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 use serde_json::Value;
 use ui::{Button, ButtonStyle, LabelSize, Typography, prelude::*};
@@ -145,7 +145,10 @@ pub struct CredentialChoice {
 
 /// A saved workflow reads back with rewritten `source` objects (keys the editor does not
 /// model), which is no reason to rebuild the editor the user is typing in.
-fn same_models_ignoring_source(left: &BTreeMap<String, Node>, right: &BTreeMap<String, Node>) -> bool {
+fn same_models_ignoring_source(
+    left: &BTreeMap<String, Node>,
+    right: &BTreeMap<String, Node>,
+) -> bool {
     left.len() == right.len()
         && left.iter().all(|(id, node)| {
             right.get(id).is_some_and(|other| {
@@ -195,7 +198,10 @@ fn clip_value(value: &Value, depth: usize) -> Value {
                 .map(|value| clip_value(value, depth + 1))
                 .collect();
             if values.len() > ITEM_WINDOW {
-                clipped.push(Value::String(format!("{} more", values.len() - ITEM_WINDOW)));
+                clipped.push(Value::String(format!(
+                    "{} more",
+                    values.len() - ITEM_WINDOW
+                )));
             }
             Value::Array(clipped)
         }
@@ -652,7 +658,10 @@ impl WorkflowShell {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        let current = self.models.get(node_id).and_then(|node| node.parameters.get(key));
+        let current = self
+            .models
+            .get(node_id)
+            .and_then(|node| node.parameters.get(key));
         let kind = match current {
             Some(value) if is_editable(value) => ParameterKind::of(value),
             _ => ParameterKind::Json,
@@ -675,9 +684,7 @@ impl WorkflowShell {
             ParameterKind::Toggle | ParameterKind::Json => Err(format!("{key} is read-only here")),
         };
         self.edit_error = match parsed {
-            Ok(value) => self
-                .edit_parameter(node_id, key, value, cx)
-                .err(),
+            Ok(value) => self.edit_parameter(node_id, key, value, cx).err(),
             Err(message) => Some(message.into()),
         };
         cx.notify();
@@ -807,7 +814,6 @@ impl WorkflowShell {
             _subscriptions: subscriptions,
         });
     }
-
 }
 
 pub(super) fn render_executions(
@@ -927,18 +933,20 @@ pub(super) fn render_items(
         (ItemView::Table, "Table"),
         (ItemView::Schema, "Schema"),
     ];
-    let toggle = h_flex().gap_1().children(views.into_iter().map(|(view, label)| {
-        Button::new(("item-view", view as usize), label)
-            .style(if shell.item_view == view {
-                ButtonStyle::Filled
-            } else {
-                ButtonStyle::Subtle
-            })
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                shell.item_view = view;
-                cx.notify();
-            }))
-    }));
+    let toggle = h_flex()
+        .gap_1()
+        .children(views.into_iter().map(|(view, label)| {
+            Button::new(("item-view", view as usize), label)
+                .style(if shell.item_view == view {
+                    ButtonStyle::Filled
+                } else {
+                    ButtonStyle::Subtle
+                })
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.item_view = view;
+                    cx.notify();
+                }))
+        }));
     let Some(items) = items else {
         return v_flex()
             .gap_1()
@@ -963,12 +971,14 @@ pub(super) fn render_items(
         ItemView::Table => {
             let table = item_table(&items);
             let row = |cells: Vec<String>, color: Color| {
-                h_flex().gap_2().children(cells.into_iter().map(move |text| {
-                    div()
-                        .w(px(90.0))
-                        .overflow_hidden()
-                        .child(Typography::new(text).size(LabelSize::XSmall).color(color))
-                }))
+                h_flex()
+                    .gap_2()
+                    .children(cells.into_iter().map(move |text| {
+                        div()
+                            .w(px(90.0))
+                            .overflow_hidden()
+                            .child(Typography::new(text).size(LabelSize::XSmall).color(color))
+                    }))
             };
             v_flex()
                 .child(
@@ -978,7 +988,12 @@ pub(super) fn render_items(
                         .border_color(border)
                         .child(row(table.header, Color::Muted)),
                 )
-                .children(table.rows.into_iter().map(|cells| row(cells, Color::Default)))
+                .children(
+                    table
+                        .rows
+                        .into_iter()
+                        .map(|cells| row(cells, Color::Default)),
+                )
                 .into_any_element()
         }
         ItemView::Schema => v_flex()
@@ -1119,29 +1134,40 @@ pub(super) fn render_settings(
                 Button::new(id, if value { "On" } else { "Off" })
                     .style(ButtonStyle::Subtle)
                     .disabled(!resolved)
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        change(shell, &node_id, !value, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |shell, _, _, cx| change(shell, &node_id, !value, cx)),
+                    ),
             )
     };
     v_flex()
         .gap_2()
-        .child(Typography::new("On error").size(LabelSize::XSmall).color(Color::Muted))
-        .child(h_flex().gap_1().children(on_error.into_iter().enumerate().map(
-            |(index, (value, label))| {
-                let node_id = node_id.to_string();
-                Button::new(("ndv-on-error", index), label)
-                    .style(if node.on_error == value {
-                        ButtonStyle::Filled
-                    } else {
-                        ButtonStyle::Subtle
-                    })
-                    .disabled(!resolved)
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.set_on_error(&node_id, value, cx)
-                    }))
-            },
-        )))
+        .child(
+            Typography::new("On error")
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .children(
+                    on_error
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (value, label))| {
+                            let node_id = node_id.to_string();
+                            Button::new(("ndv-on-error", index), label)
+                                .style(if node.on_error == value {
+                                    ButtonStyle::Filled
+                                } else {
+                                    ButtonStyle::Subtle
+                                })
+                                .disabled(!resolved)
+                                .on_click(cx.listener(move |shell, _, _, cx| {
+                                    shell.set_on_error(&node_id, value, cx)
+                                }))
+                        }),
+                ),
+        )
         .child(flag(
             "ndv-retry",
             "Retry on fail",
@@ -1154,7 +1180,11 @@ pub(super) fn render_settings(
             node.always_output_data,
             WorkflowShell::set_always_output_data,
         ))
-        .child(Typography::new("Credential").size(LabelSize::XSmall).color(Color::Muted))
+        .child(
+            Typography::new("Credential")
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
         .when(choices.is_empty(), |this| {
             this.child(
                 Typography::new("No saved credentials for this node.")
@@ -1172,12 +1202,18 @@ pub(super) fn render_settings(
                     ButtonStyle::Subtle
                 })
                 .disabled(!resolved)
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.set_credential(&node_id, Some(id), cx)
-                }))
+                .on_click(
+                    cx.listener(move |shell, _, _, cx| {
+                        shell.set_credential(&node_id, Some(id), cx)
+                    }),
+                )
         }))
         .children(credential_forms.into_iter().map(render_credential_form))
-        .child(Typography::new("Notes").size(LabelSize::XSmall).color(Color::Muted))
+        .child(
+            Typography::new("Notes")
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
         .children(shell.node_editors.as_ref().map(|editors| {
             div()
                 .h(px(30.0))
@@ -1243,4 +1279,3 @@ pub(super) fn render_ndv(
         )
         .child(body)
 }
-

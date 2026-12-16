@@ -8,9 +8,9 @@ mod bun;
 pub mod media;
 use crate::{
     Effect, Store, StoreError,
-    community::InstalledNode,
     artifacts::{ArtifactRef, Artifacts, Scope, scoped_file},
     broker::Broker,
+    community::InstalledNode,
     harness,
     static_data::StaticData,
 };
@@ -127,7 +127,12 @@ fn resolve_deep(
         ),
         serde_json::Value::Object(map) => serde_json::Value::Object(
             map.iter()
-                .map(|(key, value)| Ok((key.clone(), resolve_deep(value, parameters, entry, context)?)))
+                .map(|(key, value)| {
+                    Ok((
+                        key.clone(),
+                        resolve_deep(value, parameters, entry, context)?,
+                    ))
+                })
                 .collect::<Result<_>>()?,
         ),
         other => other.clone(),
@@ -146,7 +151,8 @@ fn http_broker_request(
         .into_iter()
         .flatten()
     {
-        let name = match workflow_core::nodes::resolve(&header["name"], entry, parameters, context)? {
+        let name = match workflow_core::nodes::resolve(&header["name"], entry, parameters, context)?
+        {
             serde_json::Value::String(name) if !name.trim().is_empty() => name,
             _ => anyhow::bail!("header name is required"),
         };
@@ -244,7 +250,10 @@ pub fn runtime_catalog() -> Result<workflow_core::Catalog> {
 
 /// The runtime catalog plus the profile's installed community nodes, with the installed
 /// records that could not be registered.
-pub fn profile_catalog(root: &Path, profile: Uuid) -> Result<(workflow_core::Catalog, Vec<String>)> {
+pub fn profile_catalog(
+    root: &Path,
+    profile: Uuid,
+) -> Result<(workflow_core::Catalog, Vec<String>)> {
     let mut catalog = runtime_catalog()?;
     let skipped = crate::community::register(&mut catalog, root, profile)?;
     Ok((catalog, skipped))
@@ -1167,7 +1176,10 @@ impl Worker {
         let mut artifacts = Vec::new();
         let mut ports = Vec::new();
         // An empty port stays unreported so the scheduler does not activate its branch.
-        for output in outputs.into_iter().filter(|output| !output.items.is_empty()) {
+        for output in outputs
+            .into_iter()
+            .filter(|output| !output.items.is_empty())
+        {
             let bytes = serde_json::to_vec(&CorePayload {
                 items: output.items,
             })?;
@@ -1898,9 +1910,9 @@ mod core_nodes {
     use serde_json::{Value, json};
     use std::{collections::BTreeMap, fs};
     use workflow_core::{
-        CoordinatorRef, ExecutionPolicy, OnError, RunStatus, n8n,
+        CoordinatorRef, ExecutionPolicy, OnError, RunStatus,
         items::{Items, item},
-        validate,
+        n8n, validate,
     };
 
     #[derive(Deserialize)]
@@ -1956,7 +1968,11 @@ mod core_nodes {
             Self::with_service(directory, node, service)
         }
 
-        fn with_service(directory: tempfile::TempDir, node: Node, service: Service) -> Result<Self> {
+        fn with_service(
+            directory: tempfile::TempDir,
+            node: Node,
+            service: Service,
+        ) -> Result<Self> {
             Self::with_profile(directory, node, Uuid::new_v4(), service)
         }
 
@@ -2047,7 +2063,10 @@ mod core_nodes {
             Ok((result, execution.core.take()))
         }
 
-        async fn produced(&self, inputs: &[(&str, Items)]) -> Result<(BTreeMap<String, Items>, bool)> {
+        async fn produced(
+            &self,
+            inputs: &[(&str, Items)],
+        ) -> Result<(BTreeMap<String, Items>, bool)> {
             let (result, report) = self.execute(inputs).await?;
             let artifacts = result?;
             let report = report.context("core report")?;
@@ -2322,11 +2341,17 @@ mod core_nodes {
         )
         .await?;
         let (produced, error) = core
-            .produced(&[("in", vec![item(json!({"path":"/a"})), item(json!({"path":"/b"}))])])
+            .produced(&[(
+                "in",
+                vec![item(json!({"path":"/a"})), item(json!({"path":"/b"}))],
+            )])
             .await?;
         assert!(!error);
         assert_eq!(
-            produced["out"].iter().map(|entry| entry.json.clone()).collect::<Vec<_>>(),
+            produced["out"]
+                .iter()
+                .map(|entry| entry.json.clone())
+                .collect::<Vec<_>>(),
             vec![json!({"path":"/a"}), json!({"path":"/b"})]
         );
         let seen = server.task.await?;
@@ -2361,7 +2386,9 @@ mod core_nodes {
         .await?;
         let (produced, error) = core.produced(&[("in", vec![item(json!({}))])]).await?;
         assert!(error);
-        let message = produced["error"][0].json["error"].as_str().unwrap_or_default();
+        let message = produced["error"][0].json["error"]
+            .as_str()
+            .unwrap_or_default();
         assert!(message.contains("500"), "{message}");
         assert!(!message.contains("echoed-secret-token"));
 
@@ -2381,7 +2408,12 @@ mod core_nodes {
         .await?;
         let (produced, error) = blocked.produced(&[("in", vec![item(json!({}))])]).await?;
         assert!(error);
-        assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("allowlist"));
+        assert!(
+            produced["error"][0].json["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("allowlist")
+        );
         Ok(())
     }
 
@@ -2415,7 +2447,9 @@ mod core_nodes {
                             .to_ascii_lowercase()
                             .split("content-length: ")
                             .nth(1)
-                            .and_then(|rest| rest.split("\r\n").next()?.trim().parse::<usize>().ok())
+                            .and_then(|rest| {
+                                rest.split("\r\n").next()?.trim().parse::<usize>().ok()
+                            })
                             .unwrap_or(0);
                         if received.len() >= end + 4 + length {
                             break;
@@ -2454,7 +2488,10 @@ mod core_nodes {
         let artifact = &result?[0];
         assert_eq!(report.context("report")?.ports, ["out"]);
         let bytes = core.worker.artifacts.read(artifact, 4096).await?;
-        assert_eq!(serde_json::from_slice::<Stored>(&bytes)?.items[0].paired_item, Some(3));
+        assert_eq!(
+            serde_json::from_slice::<Stored>(&bytes)?.items[0].paired_item,
+            Some(3)
+        );
         Ok(())
     }
 
@@ -2469,7 +2506,11 @@ mod core_nodes {
             (json!("delete"), Effect::Write),
             (json!("={{ $json.method }}"), Effect::Write),
         ] {
-            let parameters = if method.is_null() { json!({}) } else { json!({"method": method}) };
+            let parameters = if method.is_null() {
+                json!({})
+            } else {
+                json!({"method": method})
+            };
             assert_eq!(http_effect(&parameters), effect, "{method}");
         }
     }
@@ -2479,18 +2520,26 @@ mod core_nodes {
         let responses = || {
             vec![
                 raw("200 OK", "", br#"{"n":1}"#),
-                raw("500 Internal Server Error", "Set-Cookie: sid=hidden\r\n", b"echoed-secret"),
+                raw(
+                    "500 Internal Server Error",
+                    "Set-Cookie: sid=hidden\r\n",
+                    b"echoed-secret",
+                ),
                 raw("200 OK", "", br#"{"n":3}"#),
             ]
         };
         let server = serve_raw(responses()).await?;
-        let parameters = json!({"url": format!("http://127.0.0.1:{}/x", server.port), "method":"POST"});
+        let parameters =
+            json!({"url": format!("http://127.0.0.1:{}/x", server.port), "method":"POST"});
         let core = http_core(parameters.clone(), OnError::ErrorOutput, Some(server.port)).await?;
         let inputs = vec![item(json!({})), item(json!({})), item(json!({}))];
         let (produced, error) = core.produced(&[("in", inputs.clone())]).await?;
         assert!(error);
         assert_eq!(
-            produced["out"].iter().map(|entry| entry.json.clone()).collect::<Vec<_>>(),
+            produced["out"]
+                .iter()
+                .map(|entry| entry.json.clone())
+                .collect::<Vec<_>>(),
             vec![json!({"n":1}), json!({"n":3})]
         );
         assert_eq!(produced["error"].len(), 1);
@@ -2541,7 +2590,12 @@ mod core_nodes {
         .await?;
         let (produced, error) = one_item(&scripted).await?;
         assert!(error);
-        assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("script"));
+        assert!(
+            produced["error"][0].json["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("script")
+        );
         Ok(())
     }
 
@@ -2558,11 +2612,19 @@ mod core_nodes {
         let core = http_core(json!({"url": url}), OnError::ErrorOutput, Some(server.port)).await?;
         let inputs = vec![item(json!({})); 4];
         let (produced, error) = core.produced(&[("in", inputs)]).await?;
-        let out: Vec<Value> = produced["out"].iter().map(|entry| entry.json.clone()).collect();
+        let out: Vec<Value> = produced["out"]
+            .iter()
+            .map(|entry| entry.json.clone())
+            .collect();
         assert_eq!(out, vec![json!({}), json!({}), json!({"data":"hello"})]);
         assert!(error);
         assert_eq!(produced["error"][0].json["item"], json!(3));
-        assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("JSON"));
+        assert!(
+            produced["error"][0].json["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("JSON")
+        );
 
         let server = serve_raw(vec![raw("200 OK", "", &[0xff, b'a'])]).await?;
         let core = http_core(
@@ -2611,7 +2673,12 @@ mod core_nodes {
             .await?;
             let (produced, error) = one_item(&nameless).await?;
             assert!(error);
-            assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("header name"));
+            assert!(
+                produced["error"][0].json["error"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("header name")
+            );
         }
         Ok(())
     }
@@ -2694,11 +2761,8 @@ mod core_nodes {
                     };
                     let mut service = core_service(directory.path()).await?;
                     if let Service::Core { broker, .. } = &mut service {
-                        *broker = Broker::with_secrets(
-                            directory.path(),
-                            profile,
-                            SecretStore::memory(),
-                        )?;
+                        *broker =
+                            Broker::with_secrets(directory.path(), profile, SecretStore::memory())?;
                         if let Some(port) = port {
                             broker.allow(crate::broker::AllowedEndpoint {
                                 scheme: "http".into(),
@@ -2736,20 +2800,20 @@ mod core_nodes {
 
     fn workflow(expected: &str) -> Value {
         json!({
-                "name": "Routing",
-                "nodes": [
-                    {"id":"t","name":"Trigger","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"parameters":{},"alwaysOutputData":true},
-                    {"id":"s","name":"Set","type":"n8n-nodes-base.set","typeVersion":1,"position":[0,0],"parameters":{"values":{"string":[{"name":"a","value":"x"}]}}},
-                    {"id":"c","name":"If","type":"n8n-nodes-base.if","typeVersion":1,"position":[0,0],"parameters":{"conditions":{"string":[{"value1":"={{ $json.a }}","operator":{"operation":"equals"},"value2":expected}]}}},
-                    {"id":"l","name":"Left","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}},
-                    {"id":"r","name":"Right","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}}
-                ],
-                "connections": {
-                    "Trigger": {"main":[[{"node":"Set","type":"main","index":0}]]},
-                    "Set": {"main":[[{"node":"If","type":"main","index":0}]]},
-                    "If": {"main":[[{"node":"Left","type":"main","index":0}],[{"node":"Right","type":"main","index":0}]]}
-                }
-                    })
+        "name": "Routing",
+        "nodes": [
+            {"id":"t","name":"Trigger","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"parameters":{},"alwaysOutputData":true},
+            {"id":"s","name":"Set","type":"n8n-nodes-base.set","typeVersion":1,"position":[0,0],"parameters":{"values":{"string":[{"name":"a","value":"x"}]}}},
+            {"id":"c","name":"If","type":"n8n-nodes-base.if","typeVersion":1,"position":[0,0],"parameters":{"conditions":{"string":[{"value1":"={{ $json.a }}","operator":{"operation":"equals"},"value2":expected}]}}},
+            {"id":"l","name":"Left","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}},
+            {"id":"r","name":"Right","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}}
+        ],
+        "connections": {
+            "Trigger": {"main":[[{"node":"Set","type":"main","index":0}]]},
+            "Set": {"main":[[{"node":"If","type":"main","index":0}]]},
+            "If": {"main":[[{"node":"Left","type":"main","index":0}],[{"node":"Right","type":"main","index":0}]]}
+        }
+            })
     }
 
     #[tokio::test]
@@ -2758,7 +2822,10 @@ mod core_nodes {
             let (dispatched, finished) = drive(workflow(expected), |_| {}).await?;
             assert!(dispatched.contains(&taken.to_owned()), "{dispatched:?}");
             assert!(!dispatched.contains(&skipped.to_owned()), "{dispatched:?}");
-            assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+            assert!(
+                matches!(finished, Some(RunStatus::Succeeded)),
+                "{finished:?}"
+            );
         }
         Ok(())
     }
@@ -2792,7 +2859,10 @@ mod core_nodes {
         .await?;
         assert!(dispatched.contains(&"done".to_owned()), "{dispatched:?}");
         assert!(dispatched.contains(&"loop".to_owned()), "{dispatched:?}");
-        assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+        assert!(
+            matches!(finished, Some(RunStatus::Succeeded)),
+            "{finished:?}"
+        );
         Ok(())
     }
 
@@ -2808,18 +2878,18 @@ mod core_nodes {
         trigger["alwaysOutputData"] = json!(true);
         let (dispatched, finished) = drive(
             json!({
-            "name": "Errors",
-            "nodes": [
-                trigger,
-                failing,
-                plain("ok", "n8n-nodes-base.noOp", json!({})),
-                plain("recover", "n8n-nodes-base.noOp", json!({}))
-            ],
-            "connections": {
-                "t": {"main":[[{"node":"s","type":"main","index":0}]]},
-                "s": {"main":[[{"node":"ok","type":"main","index":0}]]}
-            }
-        }),
+                "name": "Errors",
+                "nodes": [
+                    trigger,
+                    failing,
+                    plain("ok", "n8n-nodes-base.noOp", json!({})),
+                    plain("recover", "n8n-nodes-base.noOp", json!({}))
+                ],
+                "connections": {
+                    "t": {"main":[[{"node":"s","type":"main","index":0}]]},
+                    "s": {"main":[[{"node":"ok","type":"main","index":0}]]}
+                }
+            }),
             |graph| {
                 graph.edges.push(workflow_core::Edge {
                     id: "s-error-recover".into(),
@@ -2839,7 +2909,10 @@ mod core_nodes {
         .await?;
         assert!(dispatched.contains(&"recover".to_owned()), "{dispatched:?}");
         assert!(!dispatched.contains(&"ok".to_owned()), "{dispatched:?}");
-        assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+        assert!(
+            matches!(finished, Some(RunStatus::Succeeded)),
+            "{finished:?}"
+        );
         Ok(())
     }
 
@@ -2904,9 +2977,15 @@ mod core_nodes {
         .await?;
         assert!(dispatched.contains(&"ok".to_owned()), "{dispatched:?}");
         assert!(dispatched.contains(&"recover".to_owned()), "{dispatched:?}");
-        assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+        assert!(
+            matches!(finished, Some(RunStatus::Succeeded)),
+            "{finished:?}"
+        );
         let json_of = |node: &str| -> Vec<Value> {
-            received[node].iter().map(|entry| entry.json.clone()).collect()
+            received[node]
+                .iter()
+                .map(|entry| entry.json.clone())
+                .collect()
         };
         assert_eq!(json_of("ok"), vec![json!({"n":1}), json!({"n":3})]);
         let failure = json_of("recover");

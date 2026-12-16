@@ -6,8 +6,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::{
-    Catalog, CoordinatorRef, Edge, EdgeBranch, EdgeKind, Endpoint, ExecutionPolicy, GraphV2, Node, OnError,
-    Port, PortDirection, PortType,
+    Catalog, CoordinatorRef, Edge, EdgeBranch, EdgeKind, Endpoint, ExecutionPolicy, GraphV2, Node,
+    OnError, Port, PortDirection, PortType,
 };
 
 pub const WU_KEY: &str = "wu";
@@ -270,7 +270,8 @@ pub fn looks_like_n8n(bytes: &[u8]) -> Result<bool> {
                         match key.as_str() {
                             "nodes" => probe.first = map.next_value::<FirstOnly>()?.0,
                             "connections" => {
-                                probe.connections_object = map.next_value_seed(Field(Want::Object))?
+                                probe.connections_object =
+                                    map.next_value_seed(Field(Want::Object))?
                             }
                             _ => {
                                 map.next_value::<IgnoredAny>()?;
@@ -885,7 +886,10 @@ mod tests {
             HashSet::from(["u".to_string()])
         );
         graph.nodes[0].type_version = 2.0;
-        assert_eq!(unresolved(&graph, &catalog), vec!["t".to_string(), "u".to_string()]);
+        assert_eq!(
+            unresolved(&graph, &catalog),
+            vec!["t".to_string(), "u".to_string()]
+        );
         assert_eq!(
             crate::validate(&graph, &catalog)?.blocked,
             HashSet::from(["t".to_string(), "u".to_string()])

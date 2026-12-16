@@ -40,7 +40,10 @@ pub fn frame_fixture(nodes: usize, edges: usize, active: usize) -> Result<GraphV
         })
         .collect();
     graph.edges.extend(shortcuts);
-    ensure!(active * 2 <= graph.nodes.len(), "More active nodes than pairs");
+    ensure!(
+        active * 2 <= graph.nodes.len(),
+        "More active nodes than pairs"
+    );
     Ok(graph)
 }
 
@@ -76,7 +79,14 @@ fn peak_rss() -> u64 {
             status
                 .lines()
                 .find_map(|line| line.strip_prefix("VmHWM:"))
-                .and_then(|value| value.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+                .and_then(|value| {
+                    value
+                        .trim()
+                        .trim_end_matches("kB")
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                })
         })
         .map_or(0, |kilobytes| kilobytes * 1024)
 }
@@ -594,7 +604,11 @@ fn event_batches_notify_once_per_batch(cx: &mut gpui::TestAppContext) -> Result<
     assert_eq!(count(&mut notifications), 1, "three events, one notify");
     view.update(cx, |view, cx| view.apply_events(&first, cx));
     cx.run_until_parked();
-    assert_eq!(count(&mut notifications), 0, "replayed events change nothing");
+    assert_eq!(
+        count(&mut notifications),
+        0,
+        "replayed events change nothing"
+    );
     view.update(cx, |view, cx| view.apply_events(&[RunEvent::Pause], cx));
     view.update(cx, |view, cx| view.apply_events(&[RunEvent::Resume], cx));
     cx.run_until_parked();
@@ -662,8 +676,12 @@ fn n8n_outputs_are_labelled_by_node_type() -> Result<()> {
     assert_eq!(labels(&node, &["out", "out1"]), ["kept", "discarded"]);
     node.node_type = "n8n-nodes-base.switch".into();
     node.parameters = serde_json::json!({"rules": {"values": [{}, {}]}});
-    assert_eq!(labels(&node, &["out", "out1", "out2"]), ["0", "1", "fallback"]);
-    node.parameters = serde_json::json!({"rules": {"values": [{}, {}]}, "options": {"fallbackOutput": "none"}});
+    assert_eq!(
+        labels(&node, &["out", "out1", "out2"]),
+        ["0", "1", "fallback"]
+    );
+    node.parameters =
+        serde_json::json!({"rules": {"values": [{}, {}]}, "options": {"fallbackOutput": "none"}});
     assert_eq!(labels(&node, &["out", "out1"]), ["0", "1"]);
     node.parameters = serde_json::json!({});
     assert_eq!(labels(&node, &["out", "out1", "out2"]), ["0", "1", "2"]);
@@ -679,7 +697,11 @@ fn blocked_downstream_cards_are_drawn_blocked_without_changing_card_counts(
 ) -> Result<()> {
     let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
     let mut graph = frame_fixture(4, 3, 0)?;
-    for (node, label) in graph.nodes.iter_mut().zip(["Head", "Blocked", "Beside", "Tail"]) {
+    for (node, label) in graph
+        .nodes
+        .iter_mut()
+        .zip(["Head", "Blocked", "Beside", "Tail"])
+    {
         node.label = label.into();
     }
     let blocked = graph.nodes[1].id.clone();
@@ -700,7 +722,12 @@ fn blocked_downstream_cards_are_drawn_blocked_without_changing_card_counts(
         })
     };
     let drawn = redraw(cx);
-    for selector in ["blocked-Head", "blocked-Blocked", "blocked-Beside", "blocked-Tail"] {
+    for selector in [
+        "blocked-Head",
+        "blocked-Blocked",
+        "blocked-Beside",
+        "blocked-Tail",
+    ] {
         assert!(cx.debug_bounds(selector).is_none(), "{selector}");
     }
     panel.update(cx, |panel, cx| {

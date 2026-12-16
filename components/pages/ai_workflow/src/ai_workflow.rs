@@ -50,7 +50,9 @@ pub fn init(cx: &mut App) -> bool {
                 workspace.focus_panel::<WorkflowPanel>(window, cx);
                 if let Some(panel) = workspace.panel::<WorkflowPanel>(cx) {
                     panel.update(cx, |panel, cx| {
-                        panel.shell().update(cx, |shell, cx| shell.toggle_palette(cx));
+                        panel
+                            .shell()
+                            .update(cx, |shell, cx| shell.toggle_palette(cx));
                     });
                 }
             })
@@ -58,7 +60,9 @@ pub fn init(cx: &mut App) -> bool {
                 workspace.focus_panel::<WorkflowPanel>(window, cx);
                 if let Some(panel) = workspace.panel::<WorkflowPanel>(cx) {
                     panel.update(cx, |panel, cx| {
-                        panel.shell().update(cx, |shell, cx| shell.toggle_executions(cx));
+                        panel
+                            .shell()
+                            .update(cx, |shell, cx| shell.toggle_executions(cx));
                     });
                 }
             })

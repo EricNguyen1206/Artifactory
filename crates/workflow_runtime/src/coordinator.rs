@@ -273,8 +273,7 @@ impl Launch {
             }
         }
         check_text(&serde_json::to_value(&self.revision)?)?;
-        validate(&self.revision, catalog)
-            .map_err(|_| CoordinatorError::Invalid.into())
+        validate(&self.revision, catalog).map_err(|_| CoordinatorError::Invalid.into())
     }
 }
 
@@ -884,11 +883,7 @@ async fn dispatch(
             let service = Service::Core {
                 broker: Broker::new(root, profile)?,
                 static_data: StaticData::open(store).await?,
-                now_ms: i64::try_from(
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)?
-                        .as_millis(),
-                )?,
+                now_ms: i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?,
             };
             (service, None, None)
         }
@@ -1013,21 +1008,23 @@ async fn serve_one(
         return timeout(DEADLINE, send(&mut stream, &bytes)).await?;
     }
     timeout(DEADLINE, async {
-        let result = handle(store, root, profile, request).await.map_err(|error| {
-            if error.downcast_ref() == Some(&StoreError::Conflict) {
-                CoordinatorError::Conflict
-            } else if matches!(
-                error.downcast_ref(),
-                Some(StoreError::Denied | StoreError::Closed)
-            ) || error.is::<workflow_core::scheduler::AuthorizationError>()
-            {
-                CoordinatorError::Denied
-            } else {
-                error
-                    .downcast::<CoordinatorError>()
-                    .unwrap_or(CoordinatorError::Unavailable)
-            }
-        });
+        let result = handle(store, root, profile, request)
+            .await
+            .map_err(|error| {
+                if error.downcast_ref() == Some(&StoreError::Conflict) {
+                    CoordinatorError::Conflict
+                } else if matches!(
+                    error.downcast_ref(),
+                    Some(StoreError::Denied | StoreError::Closed)
+                ) || error.is::<workflow_core::scheduler::AuthorizationError>()
+                {
+                    CoordinatorError::Denied
+                } else {
+                    error
+                        .downcast::<CoordinatorError>()
+                        .unwrap_or(CoordinatorError::Unavailable)
+                }
+            });
         let bytes = serde_json::to_vec(&result)?;
         send(&mut stream, &bytes).await
     })

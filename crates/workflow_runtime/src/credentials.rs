@@ -404,12 +404,22 @@ mod tests {
 
     #[test]
     fn builtin_types_cover_the_four_injections() {
-        let injections: Vec<Injection> =
-            builtin_types().into_iter().map(|kind| kind.inject).collect();
+        let injections: Vec<Injection> = builtin_types()
+            .into_iter()
+            .map(|kind| kind.inject)
+            .collect();
         assert!(injections.contains(&Injection::Bearer));
         assert!(injections.contains(&Injection::Basic));
-        assert!(injections.iter().any(|inject| matches!(inject, Injection::Header(_))));
-        assert!(injections.iter().any(|inject| matches!(inject, Injection::Query(_))));
+        assert!(
+            injections
+                .iter()
+                .any(|inject| matches!(inject, Injection::Header(_)))
+        );
+        assert!(
+            injections
+                .iter()
+                .any(|inject| matches!(inject, Injection::Query(_)))
+        );
     }
 
     #[test]

@@ -37,7 +37,9 @@ impl StaticData {
         .fetch_optional(&self.pool)
         .await?;
         match stored {
-            Some(text) => serde_json::from_str(&text).context("stored static data is not valid JSON"),
+            Some(text) => {
+                serde_json::from_str(&text).context("stored static data is not valid JSON")
+            }
             None => Ok(Value::Object(Default::default())),
         }
     }
@@ -67,7 +69,10 @@ fn reject_secret_keys(value: &Value, path: &str) -> Result<()> {
             for (key, child) in map {
                 let lower = key.to_ascii_lowercase();
                 let child_path = format!("{path}.{key}");
-                if SECRET_FRAGMENTS.iter().any(|fragment| lower.contains(fragment)) {
+                if SECRET_FRAGMENTS
+                    .iter()
+                    .any(|fragment| lower.contains(fragment))
+                {
                     bail!("static data key `{child_path}` looks like a secret");
                 }
                 reject_secret_keys(child, &child_path)?;
@@ -103,7 +108,11 @@ mod tests {
         data.write(workflow, personal, json!({"cursor": 5})).await?;
         assert_eq!(data.read(workflow, personal).await?, json!({"cursor": 5}));
         assert_eq!(data.read(workflow, company).await?, json!({}));
-        assert!(data.write(workflow, personal, json!({"apiKey":"abc"})).await.is_err());
+        assert!(
+            data.write(workflow, personal, json!({"apiKey":"abc"}))
+                .await
+                .is_err()
+        );
         Ok(())
     }
 
@@ -115,10 +124,19 @@ mod tests {
         let profile = Uuid::new_v4();
         {
             let store = Store::open(&path).await?;
-            StaticData::open(&store).await?.write(workflow, profile, json!({"k":1})).await?;
+            StaticData::open(&store)
+                .await?
+                .write(workflow, profile, json!({"k":1}))
+                .await?;
         }
         let store = Store::open(&path).await?;
-        assert_eq!(StaticData::open(&store).await?.read(workflow, profile).await?, json!({"k":1}));
+        assert_eq!(
+            StaticData::open(&store)
+                .await?
+                .read(workflow, profile)
+                .await?,
+            json!({"k":1})
+        );
         Ok(())
     }
 
@@ -127,12 +145,22 @@ mod tests {
         let root = tempfile::tempdir()?;
         let data = open(&root).await?;
         let (workflow, profile) = (Uuid::new_v4(), Uuid::new_v4());
-        let nested = data.write(workflow, profile, json!({"a": {"nextToken": "hunter2"}})).await;
+        let nested = data
+            .write(workflow, profile, json!({"a": {"nextToken": "hunter2"}}))
+            .await;
         let message = format!("{:#}", nested.err().context("nested key accepted")?);
         assert!(message.contains("$.a.nextToken"), "{message}");
         assert!(!message.contains("hunter2"));
-        let array = data.write(workflow, profile, json!({"a": [{"x": 1}, {"Password": "p"}]})).await;
-        assert!(format!("{:#}", array.err().context("array key accepted")?).contains("$.a[1].Password"));
+        let array = data
+            .write(
+                workflow,
+                profile,
+                json!({"a": [{"x": 1}, {"Password": "p"}]}),
+            )
+            .await;
+        assert!(
+            format!("{:#}", array.err().context("array key accepted")?).contains("$.a[1].Password")
+        );
         assert_eq!(data.read(workflow, profile).await?, json!({}));
         Ok(())
     }
@@ -142,7 +170,11 @@ mod tests {
         let root = tempfile::tempdir()?;
         let data = open(&root).await?;
         let big = "x".repeat(MAX_BYTES);
-        assert!(data.write(Uuid::new_v4(), Uuid::new_v4(), json!({"blob": big})).await.is_err());
+        assert!(
+            data.write(Uuid::new_v4(), Uuid::new_v4(), json!({"blob": big}))
+                .await
+                .is_err()
+        );
         Ok(())
     }
 
@@ -151,7 +183,8 @@ mod tests {
         let root = tempfile::tempdir()?;
         let data = open(&root).await?;
         let (workflow, profile) = (Uuid::new_v4(), Uuid::new_v4());
-        data.write(workflow, profile, json!({"cursor": 1, "old": true})).await?;
+        data.write(workflow, profile, json!({"cursor": 1, "old": true}))
+            .await?;
         data.write(workflow, profile, json!({"cursor": 2})).await?;
         assert_eq!(data.read(workflow, profile).await?, json!({"cursor": 2}));
         Ok(())

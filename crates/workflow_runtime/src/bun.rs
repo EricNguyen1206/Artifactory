@@ -941,7 +941,6 @@ mod bun_isolation {
 #[cfg(test)]
 mod community_sandbox {
     use super::*;
-    use anyhow::Context;
     use crate::{
         artifacts::Scope as ArtifactScope,
         broker::AllowedEndpoint,
@@ -949,6 +948,7 @@ mod community_sandbox {
         credentials::{Credential, SecretStore},
         worker::{Attempt, Grant, Phase, Trust},
     };
+    use anyhow::Context;
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use tokio::net::TcpListener;
@@ -1146,8 +1146,13 @@ mod community_sandbox {
 
     #[tokio::test]
     async fn cancel_before_launch_never_starts_a_container() -> Result<()> {
-        let fixture = fixture(code(OnError::Stop), "echo started > \"$0.started\"", None, |_| {})
-            .await?;
+        let fixture = fixture(
+            code(OnError::Stop),
+            "echo started > \"$0.started\"",
+            None,
+            |_| {},
+        )
+        .await?;
         let cancel = CancellationToken::new();
         cancel.cancel();
         let error = fixture
@@ -1234,11 +1239,7 @@ mod community_sandbox {
         )?;
         let (port, server) = serve_once().await?;
         let credential = Uuid::new_v4();
-        let mut sandboxed = node(
-            "n8n-nodes-fixture.fixture",
-            json!({}),
-            OnError::Stop,
-        );
+        let mut sandboxed = node("n8n-nodes-fixture.fixture", json!({}), OnError::Stop);
         sandboxed.credential = Some(credential);
         let script = format!(
             r#"for argument in "$@"; do
@@ -1261,7 +1262,9 @@ mod community_sandbox {
                 port,
             });
             for credential_type in installed_types {
-                broker.register_type(credential_type).expect("fixture credential type");
+                broker
+                    .register_type(credential_type)
+                    .expect("fixture credential type");
             }
         })
         .await?;
@@ -1326,7 +1329,8 @@ mod community_sandbox {
         let package = fixture_package(staging.path())?;
         let profile = Uuid::new_v4();
         community::install_into(profile_root.path(), &package, profile)?;
-        let installed = community::resolve(profile_root.path(), profile, "n8n-nodes-fixture.fixture")?;
+        let installed =
+            community::resolve(profile_root.path(), profile, "n8n-nodes-fixture.fixture")?;
         let entry = installed.root.join("dist/Fixture.node.js");
         let fixture = fixture(
             node("n8n-nodes-fixture.fixture", json!({}), OnError::Stop),
@@ -1341,7 +1345,10 @@ mod community_sandbox {
             .await?;
         assert!(fixture.docker.with_extension("launched").exists());
         std::fs::remove_file(fixture.docker.with_extension("launched"))?;
-        std::fs::set_permissions(entry.parent().context("parent")?, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(
+            entry.parent().context("parent")?,
+            std::fs::Permissions::from_mode(0o755),
+        )?;
         std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o644))?;
         std::fs::write(&entry, "module.exports = {tampered:true}")?;
         let error = fixture
@@ -1458,15 +1465,28 @@ mod community_sandbox {
         assert!(community.contains(&"--cap-drop=ALL".to_owned()));
         assert!(community.contains(&"--user=65534:65534".to_owned()));
         assert!(community.contains(&"--pids-limit=64".to_owned()));
-        assert!(community.iter().any(|argument| argument
-            == "type=bind,source=/tmp/package,target=/input/package,readonly"));
+        assert!(
+            community.iter().any(|argument| argument
+                == "type=bind,source=/tmp/package,target=/input/package,readonly")
+        );
         assert!(
             !community
                 .iter()
-                .any(|argument| argument.contains("source=/tmp/package") && !argument.ends_with(",readonly"))
+                .any(|argument| argument.contains("source=/tmp/package")
+                    && !argument.ends_with(",readonly"))
         );
-        assert!(!community.iter().any(|argument| argument.starts_with("--env") || argument == "-e"));
-        assert_eq!(community.iter().filter(|argument| *argument == "--mount").count(), 2);
+        assert!(
+            !community
+                .iter()
+                .any(|argument| argument.starts_with("--env") || argument == "-e")
+        );
+        assert_eq!(
+            community
+                .iter()
+                .filter(|argument| *argument == "--mount")
+                .count(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -1487,7 +1507,10 @@ mod community_sandbox {
             .run_community(fixture.job.clone(), CancellationToken::new())
             .await
             .expect_err("python");
-        assert_eq!(failure_message(&error), "Python code nodes are not supported");
+        assert_eq!(
+            failure_message(&error),
+            "Python code nodes are not supported"
+        );
         assert!(!fixture.docker.with_extension("launched").exists());
         Ok(())
     }
@@ -1496,10 +1519,7 @@ mod community_sandbox {
     async fn missing_docker_blocks_sandboxed_nodes_with_a_reason() -> Result<()> {
         let fixture = fixture(code(OnError::Stop), "exit 0", None, |_| {}).await?;
         std::fs::remove_file(&fixture.docker)?;
-        let error = fixture
-            .worker
-            .check_authorization()
-            .expect_err("blocked");
+        let error = fixture.worker.check_authorization().expect_err("blocked");
         assert_eq!(
             error.downcast_ref(),
             Some(&WorkerError::IsolationUnavailable)
@@ -1551,7 +1571,11 @@ mod community_sandbox {
         assert!(!report.error);
         assert_eq!(artifacts.len(), 2);
 
-        let failing = fixture_with_script(OnError::ErrorOutput, r#"echo '{"error":{"message":"boom"}}'"#).await?;
+        let failing = fixture_with_script(
+            OnError::ErrorOutput,
+            r#"echo '{"error":{"message":"boom"}}'"#,
+        )
+        .await?;
         let mut execution = Execution {
             store: None,
             job: &failing.job,
@@ -1569,7 +1593,8 @@ mod community_sandbox {
         let bytes = failing.worker.artifacts.read(&artifacts[0], 4096).await?;
         assert!(String::from_utf8(bytes)?.contains("boom"));
 
-        let stopping = fixture_with_script(OnError::Stop, r#"echo '{"error":{"message":"boom"}}'"#).await?;
+        let stopping =
+            fixture_with_script(OnError::Stop, r#"echo '{"error":{"message":"boom"}}'"#).await?;
         let mut execution = Execution {
             store: None,
             job: &stopping.job,
@@ -1599,7 +1624,10 @@ mod community_sandbox {
             Uuid::new_v4(),
             &code(OnError::Stop),
         )?;
-        let Service::Community { docker, installed, .. } = service else {
+        let Service::Community {
+            docker, installed, ..
+        } = service
+        else {
             anyhow::bail!("service")
         };
         assert_eq!(docker, docker_path()?);
