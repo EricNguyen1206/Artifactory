@@ -297,11 +297,14 @@ fn branch(parameters: &Value, inputs: &[Item], context: &RunContext) -> Result<V
 
 fn switch(parameters: &Value, inputs: &[Item], context: &RunContext) -> Result<Vec<NodeOutput>> {
     let rules = switch_rules(parameters);
-    let fallback = fallback(parameters);
-    let mut count = rules.iter().map(|(index, ..)| index + 1).max().unwrap_or(0) + 1;
-    if let Fallback::Port(index) = fallback {
-        count = count.max(index.saturating_add(1));
-    }
+    let count = rules.len() + 1;
+    // A fallback index past the rules would only reach ports that have no rule
+    // and no edge; ignore it instead of allocating ports for it.
+    let fallback = match fallback(parameters) {
+        Fallback::Port(index) if index < count => Fallback::Port(index),
+        Fallback::Port(_) | Fallback::Last => Fallback::Last,
+        Fallback::Drop => Fallback::Drop,
+    };
     let mut ports = vec![Items::new(); count];
     for input in inputs {
         let mut routed = false;
@@ -469,27 +472,34 @@ fn combine_by_position(ports: &[(usize, &Items)]) -> Items {
         .collect()
 }
 
-/// `source` is n8n's 1-based input number (`input1`) or a port name.
+/// n8n v3.1+ stores `useDataOfInput` (1-based), earlier versions `output`
+/// (`input1`, `input2`… or `empty`). Both name the 1-based input port.
 fn choose_branch(parameters: &Value, ports: &[(usize, &Items)]) -> Result<Items> {
-    let source = parameters
-        .get("source")
-        .context("Merge chooseBranch needs `source`")?;
-    let index = match source {
-        Value::Number(number) => number
-            .as_u64()
-            .and_then(|number| usize::try_from(number).ok())
-            .map(|number| number.saturating_sub(1)),
-        Value::String(text) => {
-            let text = text.trim();
-            port_index(text).or_else(|| {
-                text.strip_prefix("input")
+    let error = || anyhow::anyhow!("Merge chooseBranch needs `output` or `useDataOfInput`");
+    let index = if let Some(value) = parameters.get("useDataOfInput") {
+        match value {
+            Value::Number(number) => number.as_u64().and_then(|n| usize::try_from(n).ok()),
+            Value::String(text) => text.trim().parse::<usize>().ok(),
+            _ => None,
+        }
+        .map(|number| number.saturating_sub(1))
+        .ok_or_else(error)?
+    } else if let Some(value) = parameters.get("output") {
+        match value.as_str().map(str::trim) {
+            Some("empty") => return Ok(Items::new()),
+            Some(text) => {
+                let selection = text
+                    .strip_prefix("input")
                     .and_then(|rest| rest.parse::<usize>().ok())
                     .map(|number| number.saturating_sub(1))
-            })
+                    .or_else(|| port_index(text));
+                selection.ok_or_else(error)?
+            }
+            None => return Err(error()),
         }
-        _ => None,
-    }
-    .context("Merge chooseBranch needs a valid `source`")?;
+    } else {
+        return Err(error());
+    };
     Ok(ports
         .iter()
         .find(|(port, _)| *port == index)
@@ -816,18 +826,85 @@ mod tests {
     }
 
     #[test]
-    fn merge_choose_branch_picks_the_named_port() -> Result<()> {
+    fn merge_choose_branch_picks_the_input_port() -> Result<()> {
         let inputs = ports(vec![
             ("in", vec![item(json!({"p":1}))]),
             ("in1", vec![item(json!({"p":2}))]),
         ]);
-        let second = json!({"mode":"chooseBranch","source":"input2"});
-        let outputs = run("n8n-nodes-base.merge", &second, &inputs, &context())?;
-        assert_eq!(outputs[0].items, vec![item(json!({"p":2}))]);
-        let missing = json!({"mode":"chooseBranch","source":"input9"});
-        let outputs = run("n8n-nodes-base.merge", &missing, &inputs, &context())?;
-        assert!(outputs[0].items.is_empty());
-        assert!(run("n8n-nodes-base.merge", &json!({"mode":"chooseBranch"}), &inputs, &context()).is_err());
+        let first = json!({"mode":"chooseBranch","output":"input1"});
+        assert_eq!(
+            run("n8n-nodes-base.merge", &first, &inputs, &context())?[0].items,
+            vec![item(json!({"p":1}))]
+        );
+        let second = json!({"mode":"chooseBranch","output":"input2"});
+        assert_eq!(
+            run("n8n-nodes-base.merge", &second, &inputs, &context())?[0].items,
+            vec![item(json!({"p":2}))]
+        );
+        let empty = json!({"mode":"chooseBranch","output":"empty"});
+        assert!(
+            run("n8n-nodes-base.merge", &empty, &inputs, &context())?[0]
+                .items
+                .is_empty()
+        );
+        let missing = json!({"mode":"chooseBranch","output":"input9"});
+        assert!(
+            run("n8n-nodes-base.merge", &missing, &inputs, &context())?[0]
+                .items
+                .is_empty()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.merge",
+                &json!({"mode":"chooseBranch"}),
+                &inputs,
+                &context()
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merge_choose_branch_reads_use_data_of_input() -> Result<()> {
+        let inputs = ports(vec![
+            ("in", vec![item(json!({"p":1}))]),
+            ("in1", vec![item(json!({"p":2}))]),
+        ]);
+        let second = json!({"mode":"chooseBranch","useDataOfInput":2});
+        assert_eq!(
+            run("n8n-nodes-base.merge", &second, &inputs, &context())?[0].items,
+            vec![item(json!({"p":2}))]
+        );
+        let string = json!({"mode":"chooseBranch","useDataOfInput":"2"});
+        assert_eq!(
+            run("n8n-nodes-base.merge", &string, &inputs, &context())?[0].items,
+            vec![item(json!({"p":2}))]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn switch_bounds_ports_against_a_huge_fallback_index() -> Result<()> {
+        let inputs = one(vec![item(json!({"a":1})), item(json!({"a":9}))]);
+        let parameters = json!({
+            "rules":{"values":[
+                {"conditions":{"conditions":[{"leftValue":"={{ $json.a }}","rightValue":2,"operator":{"operation":"lt"}}]}}
+            ]},
+            "options":{"fallbackOutput":1_000_000_000}
+        });
+        let outputs = run("n8n-nodes-base.switch", &parameters, &inputs, &context())?;
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0].items.len(), 1);
+        assert_eq!(outputs[1].items.len(), 1);
+        let empty = run(
+            "n8n-nodes-base.switch",
+            &json!({"options":{"fallbackOutput":1_000_000_000}}),
+            &inputs,
+            &context(),
+        )?;
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].items.len(), 2);
         Ok(())
     }
 
