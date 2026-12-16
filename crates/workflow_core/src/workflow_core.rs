@@ -790,3 +790,8 @@ pub mod scheduler;
 pub use scheduler::{Attempt, Command, OutputRef, RunEvent, RunStatus, Scheduler};
 
 pub mod n8n;
+
+pub mod items;
+pub use items::{
+    BinaryRef, Item, Items, NodeOutput, OutputMode, item, paired_item, split_by_paired,
+};
