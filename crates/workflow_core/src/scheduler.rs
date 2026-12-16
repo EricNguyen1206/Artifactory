@@ -1139,7 +1139,8 @@ impl Scheduler {
                         taken += 1;
                         // n8n edges carry the items of the produced port to the
                         // consumer's input port; legacy `output` refs stay untouched.
-                        if port_branch(port).is_some()
+                        // Last writer wins when two edges feed one input port.
+                        if (port_branch(port).is_some() || port == "error")
                             && !to.is_empty()
                             && let Some(output) = outputs.iter().find(|output| output.port == *port)
                         {
@@ -1332,6 +1333,7 @@ mod schedule_branches {
             ports: crate::n8n::n8n_ports("http", 1),
             credentials: vec![],
             error_output: true,
+            variable_ports: false,
         })?;
         validate(&graph, &catalog)
     }
@@ -1371,6 +1373,75 @@ mod schedule_branches {
         assert!(!commands.iter().any(
             |command| matches!(command, Command::Dispatch(attempt) if attempt.node == "success")
         ));
+        Ok(())
+    }
+
+    fn output_ref(port: &str) -> OutputRef {
+        OutputRef {
+            id: Uuid::new_v4(),
+            port: port.into(),
+            revision: 1,
+        }
+    }
+
+    #[test]
+    fn error_edge_delivers_the_error_ref_as_input() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_error_output()?)?;
+        let dispatched = scheduler.advance(RunEvent::Start, 4)?;
+        let first = dispatch(&dispatched, "http")?;
+        let error = output_ref("error");
+        let commands = scheduler.advance(
+            RunEvent::Succeeded {
+                attempt: first,
+                condition: None,
+                outputs: vec![error.clone()],
+                error: true,
+            },
+            4,
+        )?;
+        let recover = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Dispatch(attempt) if attempt.node == "recover" => Some(attempt),
+                _ => None,
+            })
+            .context("recover")?;
+        assert_eq!(recover.inputs.get("in"), Some(&error));
+        Ok(())
+    }
+
+    #[test]
+    fn two_producers_into_one_port_keep_the_last_writer() -> Result<()> {
+        let graph = graph(&["a", "b", "c"], &[("a", "c", Always), ("b", "c", Always)])?;
+        let mut scheduler = scheduler(&graph)?;
+        let started = scheduler.advance(RunEvent::Start, 4)?;
+        let (first, second) = (output_ref("out"), output_ref("out"));
+        scheduler.advance(
+            RunEvent::Succeeded {
+                attempt: dispatch(&started, "a")?,
+                condition: None,
+                outputs: vec![first],
+                error: false,
+            },
+            4,
+        )?;
+        let commands = scheduler.advance(
+            RunEvent::Succeeded {
+                attempt: dispatch(&started, "b")?,
+                condition: None,
+                outputs: vec![second.clone()],
+                error: false,
+            },
+            4,
+        )?;
+        let join = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Dispatch(attempt) if attempt.node == "c" => Some(attempt),
+                _ => None,
+            })
+            .context("join")?;
+        assert_eq!(join.inputs.get("in"), Some(&second));
         Ok(())
     }
 
@@ -1431,6 +1502,7 @@ mod schedule_branches {
             ports: crate::n8n::n8n_ports("branch", 2),
             credentials: vec![],
             error_output: false,
+            variable_ports: false,
         })?;
         let plan = validate(&graph, &catalog)?;
         for (port, expected) in [("out", "left"), ("out1", "right")] {
@@ -1617,6 +1689,7 @@ mod schedule_branches {
             ports: crate::n8n::n8n_ports("branch", 2),
             credentials: vec![],
             error_output: false,
+            variable_ports: false,
         })?;
         let mut run = Scheduler::new(Uuid::new_v4(), validate(&graph, &catalog)?)?;
         let first = dispatch(&run.advance(RunEvent::Start, 4)?, "branch")?;

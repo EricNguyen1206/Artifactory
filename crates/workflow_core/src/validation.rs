@@ -44,6 +44,8 @@ pub struct NodeSchema {
     pub ports: Vec<Port>,
     pub credentials: Vec<String>,
     pub error_output: bool,
+    /// Accepts any extra `outN`/`inN` ports beside the declared minimum.
+    pub variable_ports: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -144,7 +146,10 @@ impl Catalog {
     }
 
     fn check(&self, node: &Node) -> Result<()> {
-        let (schema, error_output): (&[Port], bool) = match self.nodes.get(&node.node_type) {
+        let (schema, error_output, variable): (&[Port], bool, bool) = match self
+            .nodes
+            .get(&node.node_type)
+        {
             Some(schema) => {
                 let (start, end) = (*schema.versions.start(), *schema.versions.end());
                 ensure!(
@@ -153,7 +158,7 @@ impl Catalog {
                     node.id,
                     node.node_type
                 );
-                (&schema.ports, schema.error_output)
+                (&schema.ports, schema.error_output, schema.variable_ports)
             }
             None => (
                 self.schemas
@@ -162,6 +167,7 @@ impl Catalog {
                     .with_context(|| {
                         format!("{}: install {} v{}", node.id, node.node_type, node.version)
                     })?,
+                false,
                 false,
             ),
         };
@@ -187,11 +193,33 @@ impl Catalog {
         // An imported error port on a schema without error support stays as
         // user data instead of failing validation.
         let extra = has_error && !schema.iter().any(|port| port.name == "error");
-        ensure!(
-            node.ports.len() == schema.len() + usize::from(extra),
-            "{}: remove undeclared ports",
-            node.id
-        );
+        if variable {
+            let family = |port: &Port| {
+                let digits = port
+                    .name
+                    .strip_prefix(match port.direction {
+                        PortDirection::Output => "out",
+                        PortDirection::Input => "in",
+                    })
+                    .unwrap_or_default();
+                port.kind == PortType::Flow
+                    && !digits.is_empty()
+                    && digits.bytes().all(|byte| byte.is_ascii_digit())
+            };
+            ensure!(
+                node.ports.iter().all(|port| schema.contains(port)
+                    || family(port)
+                    || (extra && port.name == "error")),
+                "{}: remove undeclared ports",
+                node.id
+            );
+        } else {
+            ensure!(
+                node.ports.len() == schema.len() + usize::from(extra),
+                "{}: remove undeclared ports",
+                node.id
+            );
+        }
         if node.node_type == "condition_loop" {
             ensure!(
                 node.configuration
@@ -765,6 +793,7 @@ mod tests {
             ports: crate::n8n::n8n_ports("httpRequest", 1),
             credentials: vec!["httpHeaderAuth".into()],
             error_output: true,
+            variable_ports: false,
         })?;
         let mut graph = graph_with_node("n8n-nodes-base.httpRequest", 4.0);
         graph.nodes[0].on_error = OnError::ErrorOutput;
@@ -800,6 +829,7 @@ mod tests {
             ports: ports.clone(),
             credentials: Vec::new(),
             error_output: false,
+            variable_ports: false,
         })?;
         assert_eq!(
             catalog
@@ -851,6 +881,7 @@ mod tests {
             ports: crate::n8n::n8n_ports("http", 1),
             credentials: Vec::new(),
             error_output: true,
+            variable_ports: false,
         })?;
         let mut graph = graph_with_node("http", 1.0);
         graph.nodes[0].on_error = OnError::ErrorOutput;
@@ -902,6 +933,7 @@ mod tests {
             ports: ports.clone(),
             credentials: Vec::new(),
             error_output: true,
+            variable_ports: false,
         })?;
         let mut graph = graph_with_node("http", 1.0);
         graph.nodes[0].on_error = OnError::ErrorOutput;
@@ -934,6 +966,7 @@ mod tests {
             ports: ports.clone(),
             credentials: Vec::new(),
             error_output: false,
+            variable_ports: false,
         })?;
         let mut graph = graph_with_node("unknown", 1.0);
         graph.nodes[0].id = "source".into();
@@ -984,6 +1017,7 @@ mod tests {
             ports: ports.clone(),
             credentials: Vec::new(),
             error_output: false,
+            variable_ports: false,
         })?;
         let mut graph = graph_with_node("unknown", 1.0);
         graph.nodes[0].id = "source".into();
@@ -1016,6 +1050,7 @@ mod tests {
             ports: crate::n8n::n8n_ports("http", 1),
             credentials: Vec::new(),
             error_output: true,
+            variable_ports: false,
         })?;
         let mut graph = graph_with_node("http", 1.0);
         graph.nodes[0].on_error = OnError::ErrorOutput;
@@ -1038,6 +1073,7 @@ mod tests {
             ports: crate::n8n::n8n_ports("http", 1),
             credentials: Vec::new(),
             error_output: false,
+            variable_ports: false,
         })?;
         assert!(catalog.resolve_version("http", 4.2).is_some());
         assert!(catalog.resolve_version("http", 5.0).is_none());

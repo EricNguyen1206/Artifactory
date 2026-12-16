@@ -554,7 +554,8 @@ fn split_in_batches(
         .skip(start.saturating_add(size))
         .cloned()
         .collect();
-    Ok(vec![output("done", remaining), output("loop", batch)])
+    // n8n output 0 is `done`, output 1 is `loop`.
+    Ok(vec![output("out", remaining), output("out1", batch)])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -993,8 +994,8 @@ mod tests {
             &inputs,
             &context(),
         )?;
-        assert_eq!(first[0].port, "done");
-        assert_eq!(first[1].port, "loop");
+        assert_eq!(first[0].port, "out");
+        assert_eq!(first[1].port, "out1");
         assert_eq!(first[1].items.len(), 2);
         assert_eq!(first[0].items.len(), 3);
         let second = run(

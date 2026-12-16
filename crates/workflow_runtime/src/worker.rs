@@ -38,30 +38,31 @@ use workflow_core::{
 };
 
 /// Node types `workflow_core::nodes::run` executes natively:
-/// (type, first typeVersion major, last major, regular output ports).
+/// (type, first typeVersion major, last major, minimum output ports, variable ports).
 /// `executeWorkflow` is excluded because `run` rejects it.
-const CORE_NODES: [(&str, u32, u32, usize); 11] = [
-    ("n8n-nodes-base.manualTrigger", 1, 1, 1),
-    ("n8n-nodes-base.scheduleTrigger", 1, 1, 1),
-    ("n8n-nodes-base.webhook", 1, 2, 1),
-    ("n8n-nodes-base.noOp", 1, 1, 1),
-    ("n8n-nodes-base.stickyNote", 1, 1, 1),
-    ("n8n-nodes-base.set", 1, 3, 1),
-    ("n8n-nodes-base.if", 1, 2, 2),
-    ("n8n-nodes-base.filter", 1, 2, 1),
-    ("n8n-nodes-base.switch", 1, 3, 1),
-    ("n8n-nodes-base.merge", 1, 3, 1),
-    ("n8n-nodes-base.splitInBatches", 1, 3, 2),
+const CORE_NODES: [(&str, u32, u32, usize, bool); 11] = [
+    ("n8n-nodes-base.manualTrigger", 1, 1, 1, false),
+    ("n8n-nodes-base.scheduleTrigger", 1, 1, 1, false),
+    ("n8n-nodes-base.webhook", 1, 2, 1, false),
+    ("n8n-nodes-base.noOp", 1, 1, 1, false),
+    ("n8n-nodes-base.stickyNote", 1, 1, 1, false),
+    ("n8n-nodes-base.set", 1, 3, 1, false),
+    ("n8n-nodes-base.if", 1, 2, 1, true),
+    ("n8n-nodes-base.filter", 1, 2, 1, true),
+    ("n8n-nodes-base.switch", 1, 3, 1, true),
+    ("n8n-nodes-base.merge", 1, 3, 1, true),
+    ("n8n-nodes-base.splitInBatches", 1, 3, 1, true),
 ];
 
 fn register_core_nodes(catalog: &mut workflow_core::Catalog) -> Result<()> {
-    for (node_type, first, last, outputs) in CORE_NODES {
+    for (node_type, first, last, outputs, variable_ports) in CORE_NODES {
         catalog.register_node(NodeSchema {
             node_type: node_type.into(),
             versions: first..=last,
             ports: workflow_core::n8n::n8n_ports(node_type, outputs),
             credentials: Vec::new(),
             error_output: true,
+            variable_ports,
         })?;
     }
     Ok(())
@@ -1919,99 +1920,234 @@ mod core_nodes {
         Ok(())
     }
 
+    async fn drive(
+        workflow: Value,
+        edit: impl FnOnce(&mut workflow_core::GraphV2),
+    ) -> Result<(Vec<String>, Option<RunStatus>)> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("project");
+        fs::create_dir(&root)?;
+        let file = n8n::read(workflow.to_string().as_bytes())?;
+        let profile = Uuid::new_v4();
+        let scope = Scope {
+            profile,
+            workspace: Uuid::new_v4(),
+        };
+        let mut graph = n8n::to_graph(&file, profile)?;
+        graph.workspace = Some(scope.workspace);
+        graph.cwd = Some(root.canonicalize()?.to_string_lossy().into_owned());
+        graph.coordinator = CoordinatorRef::Local;
+        edit(&mut graph);
+        let store = Store::open(&directory.path().join("db")).await?;
+        let run = store
+            .submit(
+                Uuid::new_v4(),
+                validate(&graph, &runtime_catalog()?)?,
+                CoordinatorRef::Local,
+                "pkg",
+                4,
+            )
+            .await?;
+        let graph = store.graph(run).await?;
+        let mut queue = store.commands(run, 1).await?;
+        let (mut dispatched, mut finished) = (Vec::new(), None);
+        while !queue.is_empty() {
+            match queue.remove(0) {
+                Command::Dispatch(attempt) => {
+                    let node = graph
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == attempt.node)
+                        .cloned()
+                        .context("node")?;
+                    dispatched.push(node.id.clone());
+                    let grant = Grant {
+                        trust: Trust::Trusted,
+                        id: Uuid::new_v4(),
+                        run,
+                        scope,
+                        worker: Uuid::new_v4(),
+                        root: root.clone(),
+                        node,
+                        endpoint: None,
+                        credential: None,
+                        quota: 1 << 20,
+                    };
+                    let worker = Worker::trusted(
+                        grant,
+                        directory.path().join("cache"),
+                        core_service(directory.path()).await?,
+                    )?;
+                    queue.extend(
+                        worker
+                            .dispatch(
+                                &store,
+                                &Command::Dispatch(attempt),
+                                Duration::from_secs(10),
+                                CancellationToken::new(),
+                            )
+                            .await?,
+                    );
+                }
+                Command::Finish(status) => finished = Some(status),
+                _ => {}
+            }
+        }
+        Ok((dispatched, finished))
+    }
+
+    fn workflow(expected: &str) -> Value {
+        json!({
+                "name": "Routing",
+                "nodes": [
+                    {"id":"t","name":"Trigger","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"parameters":{},"alwaysOutputData":true},
+                    {"id":"s","name":"Set","type":"n8n-nodes-base.set","typeVersion":1,"position":[0,0],"parameters":{"values":{"string":[{"name":"a","value":"x"}]}}},
+                    {"id":"c","name":"If","type":"n8n-nodes-base.if","typeVersion":1,"position":[0,0],"parameters":{"conditions":{"string":[{"value1":"={{ $json.a }}","operator":{"operation":"equals"},"value2":expected}]}}},
+                    {"id":"l","name":"Left","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}},
+                    {"id":"r","name":"Right","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}}
+                ],
+                "connections": {
+                    "Trigger": {"main":[[{"node":"Set","type":"main","index":0}]]},
+                    "Set": {"main":[[{"node":"If","type":"main","index":0}]]},
+                    "If": {"main":[[{"node":"Left","type":"main","index":0}],[{"node":"Right","type":"main","index":0}]]}
+                }
+                    })
+    }
+
     #[tokio::test]
     async fn scheduler_routes_if_branches_by_output_artifact() -> Result<()> {
         for (expected, taken, skipped) in [("x", "l", "r"), ("y", "r", "l")] {
-            let directory = tempfile::tempdir()?;
-            let root = directory.path().join("project");
-            fs::create_dir(&root)?;
-            let file = n8n::read(
-                json!({
-                    "name": "Routing",
-                    "nodes": [
-                        {"id":"t","name":"Trigger","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"parameters":{},"alwaysOutputData":true},
-                        {"id":"s","name":"Set","type":"n8n-nodes-base.set","typeVersion":1,"position":[0,0],"parameters":{"values":{"string":[{"name":"a","value":"x"}]}}},
-                        {"id":"c","name":"If","type":"n8n-nodes-base.if","typeVersion":1,"position":[0,0],"parameters":{"conditions":{"string":[{"value1":"={{ $json.a }}","operator":{"operation":"equals"},"value2":expected}]}}},
-                        {"id":"l","name":"Left","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}},
-                        {"id":"r","name":"Right","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}}
-                    ],
-                    "connections": {
-                        "Trigger": {"main":[[{"node":"Set","type":"main","index":0}]]},
-                        "Set": {"main":[[{"node":"If","type":"main","index":0}]]},
-                        "If": {"main":[[{"node":"Left","type":"main","index":0}],[{"node":"Right","type":"main","index":0}]]}
-                    }
-                })
-                .to_string()
-                .as_bytes(),
-            )?;
-            let profile = Uuid::new_v4();
-            let scope = Scope {
-                profile,
-                workspace: Uuid::new_v4(),
-            };
-            let mut graph = n8n::to_graph(&file, profile)?;
-            graph.workspace = Some(scope.workspace);
-            graph.cwd = Some(root.canonicalize()?.to_string_lossy().into_owned());
-            graph.coordinator = CoordinatorRef::Local;
-            let store = Store::open(&directory.path().join("db")).await?;
-            let run = store
-                .submit(
-                    Uuid::new_v4(),
-                    validate(&graph, &runtime_catalog()?)?,
-                    CoordinatorRef::Local,
-                    "pkg",
-                    4,
-                )
-                .await?;
-            let graph = store.graph(run).await?;
-            let mut queue = store.commands(run, 1).await?;
-            let (mut dispatched, mut finished) = (Vec::new(), None);
-            while !queue.is_empty() {
-                match queue.remove(0) {
-                    Command::Dispatch(attempt) => {
-                        let node = graph
-                            .nodes
-                            .iter()
-                            .find(|node| node.id == attempt.node)
-                            .cloned()
-                            .context("node")?;
-                        dispatched.push(node.id.clone());
-                        let grant = Grant {
-                            trust: Trust::Trusted,
-                            id: Uuid::new_v4(),
-                            run,
-                            scope,
-                            worker: Uuid::new_v4(),
-                            root: root.clone(),
-                            node,
-                            endpoint: None,
-                            credential: None,
-                            quota: 1 << 20,
-                        };
-                        let worker = Worker::trusted(
-                            grant,
-                            directory.path().join("cache"),
-                            core_service(directory.path()).await?,
-                        )?;
-                        queue.extend(
-                            worker
-                                .dispatch(
-                                    &store,
-                                    &Command::Dispatch(attempt),
-                                    Duration::from_secs(10),
-                                    CancellationToken::new(),
-                                )
-                                .await?,
-                        );
-                    }
-                    Command::Finish(status) => finished = Some(status),
-                    _ => {}
-                }
-            }
+            let (dispatched, finished) = drive(workflow(expected), |_| {}).await?;
             assert!(dispatched.contains(&taken.to_owned()), "{dispatched:?}");
             assert!(!dispatched.contains(&skipped.to_owned()), "{dispatched:?}");
             assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
         }
+        Ok(())
+    }
+
+    fn plain(id: &str, node_type: &str, parameters: Value) -> Value {
+        json!({"id":id,"name":id,"type":node_type,"typeVersion":1,"position":[0,0],"parameters":parameters})
+    }
+
+    #[tokio::test]
+    async fn split_in_batches_routes_done_and_loop_by_port() -> Result<()> {
+        let mut trigger = plain("t", "n8n-nodes-base.manualTrigger", json!({}));
+        trigger["alwaysOutputData"] = json!(true);
+        let (dispatched, finished) = drive(
+            json!({
+            "name": "Batches",
+            "nodes": [
+                trigger,
+                plain("m", "n8n-nodes-base.merge", json!({"mode":"append"})),
+                plain("b", "n8n-nodes-base.splitInBatches", json!({"batchSize":1})),
+                plain("done", "n8n-nodes-base.noOp", json!({})),
+                plain("loop", "n8n-nodes-base.noOp", json!({}))
+            ],
+            "connections": {
+                "t": {"main":[[{"node":"m","type":"main","index":0},{"node":"m","type":"main","index":1}]]},
+                "m": {"main":[[{"node":"b","type":"main","index":0}]]},
+                "b": {"main":[[{"node":"done","type":"main","index":0}],[{"node":"loop","type":"main","index":0}]]}
+            }
+        }),
+            |_| {},
+        )
+        .await?;
+        assert!(dispatched.contains(&"done".to_owned()), "{dispatched:?}");
+        assert!(dispatched.contains(&"loop".to_owned()), "{dispatched:?}");
+        assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn error_port_consumer_receives_the_error_item() -> Result<()> {
+        let mut failing = plain(
+            "s",
+            "n8n-nodes-base.set",
+            json!({"values":{"number":[{"name":"n","value":"abc"}]}}),
+        );
+        failing["onError"] = json!("continueErrorOutput");
+        let mut trigger = plain("t", "n8n-nodes-base.manualTrigger", json!({}));
+        trigger["alwaysOutputData"] = json!(true);
+        let (dispatched, finished) = drive(
+            json!({
+            "name": "Errors",
+            "nodes": [
+                trigger,
+                failing,
+                plain("ok", "n8n-nodes-base.noOp", json!({})),
+                plain("recover", "n8n-nodes-base.noOp", json!({}))
+            ],
+            "connections": {
+                "t": {"main":[[{"node":"s","type":"main","index":0}]]},
+                "s": {"main":[[{"node":"ok","type":"main","index":0}]]}
+            }
+        }),
+            |graph| {
+                graph.edges.push(workflow_core::Edge {
+                    id: "s-error-recover".into(),
+                    from: workflow_core::Endpoint {
+                        node: "s".into(),
+                        port: "error".into(),
+                    },
+                    to: workflow_core::Endpoint {
+                        node: "recover".into(),
+                        port: "in".into(),
+                    },
+                    branch: workflow_core::EdgeBranch::Always,
+                    kind: workflow_core::EdgeKind::Flow,
+                });
+            },
+        )
+        .await?;
+        assert!(dispatched.contains(&"recover".to_owned()), "{dispatched:?}");
+        assert!(!dispatched.contains(&"ok".to_owned()), "{dispatched:?}");
+        assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+        Ok(())
+    }
+
+    fn imported(workflow: Value) -> Result<workflow_core::GraphV2> {
+        let file = n8n::read(workflow.to_string().as_bytes())?;
+        let mut graph = n8n::to_graph(&file, Uuid::new_v4())?;
+        graph.coordinator = CoordinatorRef::Local;
+        Ok(graph)
+    }
+
+    #[test]
+    fn imported_variable_port_nodes_validate_against_the_runtime_catalog() -> Result<()> {
+        let link = |name: &str, index: u32| json!({"node":name,"type":"main","index":index});
+        let graph = imported(json!({
+            "name": "Variable",
+            "nodes": [
+                plain("t", "n8n-nodes-base.manualTrigger", json!({})),
+                plain("sw", "n8n-nodes-base.switch", json!({})),
+                plain("m", "n8n-nodes-base.merge", json!({})),
+                plain("c", "n8n-nodes-base.if", json!({})),
+                plain("a", "n8n-nodes-base.noOp", json!({})),
+                plain("b", "n8n-nodes-base.noOp", json!({})),
+                plain("d", "n8n-nodes-base.noOp", json!({})),
+                plain("e", "n8n-nodes-base.noOp", json!({}))
+            ],
+            "connections": {
+                "t": {"main":[[link("sw", 0), link("m", 0), link("m", 1), link("c", 0)]]},
+                "sw": {"main":[[link("a", 0)],[link("b", 0)],[link("d", 0)]]},
+                "c": {"main":[[link("e", 0)]]}
+            }
+        }))?;
+        let plan = validate(&graph, &runtime_catalog()?)?;
+        assert!(plan.blocked.is_empty(), "{:?}", plan.blocked);
+        Ok(())
+    }
+
+    #[test]
+    fn fixed_port_core_nodes_still_reject_extra_ports() -> Result<()> {
+        let mut graph = imported(json!({
+            "name": "Fixed",
+            "nodes": [plain("s", "n8n-nodes-base.set", json!({}))],
+            "connections": {}
+        }))?;
+        let extra = n8n::n8n_ports("set", 2).pop().context("port")?;
+        graph.nodes[0].ports.push(extra);
+        assert!(validate(&graph, &runtime_catalog()?).is_err());
         Ok(())
     }
 }
