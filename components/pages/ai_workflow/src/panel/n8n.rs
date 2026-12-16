@@ -36,7 +36,9 @@ actions!(
 );
 
 mod ndv;
+mod transfer;
 pub use ndv::*;
+pub use transfer::{TransferMode, TransferOutcome};
 use ndv::{CELL_LIMIT, ITEM_WINDOW, NodeEditors, item_json_blocks, item_table, item_window, credential_form_rows};
 
 const SHELL_CONTEXT: &str = "AiWorkflowShell";
@@ -92,6 +94,9 @@ pub enum ShellEvent {
     FitView,
     /// A node was edited in the detail panel. The panel owns persistence.
     NodeChanged(Box<Node>),
+    ImportConfirmed(Vec<u8>),
+    UpgradePreviewRequested,
+    UpgradeConfirmed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -180,6 +185,10 @@ pub struct WorkflowShell {
     credentials: Vec<CredentialChoice>,
     credential_types: Vec<CredentialType>,
     edit_error: Option<SharedString>,
+    transfer: Option<transfer::Transfer>,
+    sync_transfer_text: bool,
+    current: Option<(std::path::PathBuf, workflow_core::GraphV2)>,
+    report: Option<crate::graph::ImportReport>,
     palette_editor: Option<Entity<Editor>>,
     focus_palette: bool,
     node_editors: Option<NodeEditors>,
@@ -223,6 +232,10 @@ impl WorkflowShell {
             credentials: Vec::new(),
             credential_types: Vec::new(),
             edit_error: None,
+            transfer: None,
+            sync_transfer_text: false,
+            current: None,
+            report: None,
             palette_editor: None,
             focus_palette: false,
             node_editors: None,
@@ -417,6 +430,7 @@ impl WorkflowShell {
         }
 
         self.ensure_node_editors(window, cx);
+        self.ensure_transfer_editor(window, cx);
     }
 
     fn key_context(&self) -> KeyContext {
@@ -478,7 +492,8 @@ pub fn render_shell(
                 })
                 .when(shell.selected.is_some(), |this| {
                     this.child(render_ndv(shell, cx))
-                }),
+                })
+                .children(transfer::render_transfer(shell, cx)),
         )
 }
 
@@ -511,8 +526,25 @@ fn render_top_bar(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
             Button::new("shell-stop", "Stop")
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(StopRun), cx)),
         )
+        .child(
+            Button::new("shell-import", "Import")
+                .on_click(cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Import, cx))),
+        )
+        .child(
+            Button::new("shell-export", "Export")
+                .on_click(cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Export, cx))),
+        )
+        .child(
+            Button::new("shell-upgrade", "Upgrade")
+                .on_click(cx.listener(|shell, _, _, cx| shell.open_transfer(TransferMode::Upgrade, cx))),
+        )
         .child(tab_button("shell-tab-editor", "Editor", Tab::Editor))
         .child(tab_button("shell-tab-executions", "Executions", Tab::Executions))
+        .children(shell.report.as_ref().and_then(transfer::report_badge).map(|badge| {
+            Typography::new(badge)
+                .size(LabelSize::XSmall)
+                .color(Color::Warning)
+        }))
         .child(
             Typography::new("Run is manual: payload supplied at launch")
                 .size(LabelSize::XSmall)
@@ -1204,5 +1236,66 @@ mod tests {
         assert!(!state(None).uses_n8n_layout());
         assert!(!state(Some(package(1))).uses_n8n_layout());
         assert!(state(Some(package(2))).uses_n8n_layout());
+    }
+
+    #[gpui::test]
+    async fn import_dialog_previews_before_import_and_export_lists_refusals(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let catalog = test_catalog();
+        let (shell, cx) = cx.add_window_view(|_, cx| WorkflowShell::new(&catalog, cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&shell, move |_, event: &ShellEvent, _| events.borrow_mut().push(event.clone()))
+        });
+        shell.update(cx, |shell, cx| shell.open_transfer(TransferMode::Import, cx));
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        let editor = shell.read_with(cx, |shell, _| shell.transfer.as_ref().and_then(|t| t.editor.clone()));
+        let editor = editor.expect("import editor");
+        let json = r#"{"name":"W","nodes":[{"parameters":{},"type":"community.x","typeVersion":1,"position":[0,0],"id":"n","extra":1}],"connections":{},"meta":{}}"#;
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.set_text(json, window, cx)));
+        shell.update(cx, |shell, cx| shell.confirm_transfer(cx));
+        assert!(events.borrow().is_empty(), "import needs a preview first");
+        shell.read_with(cx, |shell, _| {
+            let outcome = shell.transfer.as_ref().and_then(|t| t.outcome.clone());
+            assert_eq!(
+                outcome,
+                Some(TransferOutcome::Info("1 nodes, 1 unresolved, 2 unknown fields preserved".into()))
+            );
+        });
+        shell.update(cx, |shell, cx| shell.confirm_transfer(cx));
+        assert_eq!(events.borrow().len(), 1);
+        assert!(matches!(events.borrow()[0], ShellEvent::ImportConfirmed(_)));
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.set_text("nope", window, cx)));
+        shell.update(cx, |shell, cx| shell.preview_transfer(cx));
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(
+                shell.transfer.as_ref().and_then(|t| t.outcome.clone()),
+                Some(TransferOutcome::Error(_))
+            ));
+            assert!(shell.transfer.as_ref().is_some_and(|t| t.previewed.is_none()));
+        });
+
+        let mut graph = workflow_core::WorkflowGraph::template_agents_skill_loop()
+            .to_v2(Uuid::new_v4())
+            .expect("graph");
+        graph.edges[0].kind = workflow_core::EdgeKind::Async;
+        let edge = graph.edges[0].id.clone();
+        shell.update(cx, |shell, cx| {
+            shell.set_current_workflow(Some(("w.json".into(), graph)), cx);
+            shell.open_transfer(TransferMode::Export, cx);
+        });
+        shell.read_with(cx, |shell, _| {
+            let transfer = shell.transfer.as_ref().expect("dialog");
+            assert!(transfer.refused.iter().any(|item| item.contains(&edge)));
+            assert!(matches!(transfer.outcome, Some(TransferOutcome::Error(_))));
+        });
     }
 }

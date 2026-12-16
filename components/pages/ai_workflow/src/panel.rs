@@ -427,6 +427,7 @@ pub struct WorkflowPanel {
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     shell: Entity<n8n::WorkflowShell>,
+    pending_upgrade: Option<crate::graph::N8nUpgradePreview>,
     _shell_events: gpui::Subscription,
     position: DockPosition,
     workflows_dir: PathBuf,
@@ -455,6 +456,108 @@ impl WorkflowPanel {
                     ));
                 }
             });
+    }
+
+    fn transfer_failed(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        let message = format!("{error:#}");
+        self.shell.update(cx, |shell, cx| {
+            shell.set_transfer_outcome(n8n::TransferOutcome::Error(message), false, cx)
+        });
+    }
+
+    fn import_n8n(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let Some(profile) = self.builder.library.as_ref().map(|library| library.profile) else {
+            self.transfer_failed(&anyhow::anyhow!("Choose a profile before importing"), cx);
+            return;
+        };
+        let directory = self.workflows_dir.clone();
+        self.submit_scoped(
+            cx,
+            move || {
+                let path = crate::graph::import_n8n(&directory, profile, &bytes)?;
+                let graph = crate::graph::open_n8n(&path, profile)?;
+                let report = crate::graph::ImportReport::of(
+                    &graph,
+                    &workflow_runtime::worker::runtime_catalog()?,
+                )?;
+                Ok((path, graph, report))
+            },
+            |panel, result, cx| match result {
+                Ok((path, graph, report)) => {
+                    let name = graph.name.clone();
+                    panel.shell.update(cx, |shell, cx| {
+                        shell.set_current_workflow(Some((path, graph)), cx);
+                        shell.set_import_report(report, cx);
+                        shell.set_transfer_outcome(
+                            n8n::TransferOutcome::Info(format!("Imported {name}")),
+                            false,
+                            cx,
+                        );
+                    });
+                    panel.refresh(cx);
+                }
+                Err(error) => panel.transfer_failed(&error, cx),
+            },
+        );
+    }
+
+    fn preview_n8n_upgrade(&mut self, cx: &mut Context<Self>) {
+        let path = self.shell.read(cx).current_path().cloned();
+        let profile = self.builder.library.as_ref().map(|library| library.profile);
+        let (Some(path), Some(profile)) = (path, profile) else {
+            self.transfer_failed(&anyhow::anyhow!("Open a workflow in a profile first"), cx);
+            return;
+        };
+        self.submit_scoped(
+            cx,
+            move || crate::graph::preview_upgrade_n8n(&path, profile),
+            |panel, result, cx| match result {
+                Ok(preview) => {
+                    let message = format!(
+                        "{} nodes. Backup: {}",
+                        preview.graph().nodes.len(),
+                        preview.backup_path().display()
+                    );
+                    panel.pending_upgrade = Some(preview);
+                    panel.shell.update(cx, |shell, cx| {
+                        shell.set_transfer_outcome(n8n::TransferOutcome::Info(message), true, cx)
+                    });
+                }
+                Err(error) => {
+                    panel.pending_upgrade = None;
+                    panel.transfer_failed(&error, cx);
+                }
+            },
+        );
+    }
+
+    fn confirm_n8n_upgrade(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.pending_upgrade.take() else {
+            self.transfer_failed(&anyhow::anyhow!("Preview the upgrade first"), cx);
+            return;
+        };
+        let path = self.shell.read(cx).current_path().cloned();
+        self.submit_scoped(
+            cx,
+            move || preview.confirm(),
+            move |panel, result, cx| match result {
+                Ok(graph) => {
+                    let Some(path) = path else {
+                        return;
+                    };
+                    panel.shell.update(cx, |shell, cx| {
+                        shell.set_current_workflow(Some((path, graph)), cx);
+                        shell.set_transfer_outcome(
+                            n8n::TransferOutcome::Info("Upgraded. The backup was kept.".into()),
+                            false,
+                            cx,
+                        );
+                    });
+                    panel.refresh(cx);
+                }
+                Err(error) => panel.transfer_failed(&error, cx),
+            },
+        );
     }
 
     pub fn shell(&self) -> &Entity<n8n::WorkflowShell> {
@@ -1089,6 +1192,9 @@ impl WorkflowPanel {
                 n8n::ShellEvent::FitView => {}
                 // Persisting NodeChanged and feeding runs, outputs and credentials is wired by the canvas task (Task 16).
                 n8n::ShellEvent::NodeChanged(_) => {}
+                n8n::ShellEvent::ImportConfirmed(bytes) => panel.import_n8n(bytes.clone(), cx),
+                n8n::ShellEvent::UpgradePreviewRequested => panel.preview_n8n_upgrade(cx),
+                n8n::ShellEvent::UpgradeConfirmed => panel.confirm_n8n_upgrade(cx),
             }
         });
         let mut panel = Self {
@@ -1107,6 +1213,7 @@ impl WorkflowPanel {
             workspace,
             focus_handle: cx.focus_handle(),
             shell,
+            pending_upgrade: None,
             _shell_events: shell_events,
             position: DockPosition::Left,
             workflows_dir,

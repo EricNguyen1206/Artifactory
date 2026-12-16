@@ -396,6 +396,265 @@ pub fn restore_legacy(path: &Path) -> Result<()> {
     atomic_write(path, &backup)
 }
 
+/// What the import dialog shows before anything is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct N8nPreview {
+    pub nodes: usize,
+    pub unresolved: Vec<String>,
+    pub unknown_fields: usize,
+}
+
+impl N8nPreview {
+    pub fn summary(&self) -> String {
+        format!(
+            "{} nodes, {} unresolved, {} unknown fields preserved",
+            self.nodes,
+            self.unresolved.len(),
+            self.unknown_fields
+        )
+    }
+}
+
+// Keys Wu models or that the n8n editor itself owns; anything else is carried through verbatim.
+const MODELLED_NODE_KEYS: [&str; 14] = [
+    "id",
+    "name",
+    "type",
+    "typeVersion",
+    "position",
+    "parameters",
+    "credentials",
+    "disabled",
+    "notes",
+    "onError",
+    "continueOnFail",
+    "retryOnFail",
+    "alwaysOutputData",
+    "webhookId",
+];
+const MODELLED_FILE_KEYS: [&str; 7] = [
+    "name",
+    "nodes",
+    "connections",
+    "settings",
+    "pinData",
+    "staticData",
+    "wu",
+];
+
+pub fn preview_import(bytes: &[u8], catalog: &Catalog) -> Result<N8nPreview> {
+    let file = n8n::read(bytes)?;
+    // The profile only satisfies `to_graph`; the preview never persists it.
+    let graph = n8n::to_graph(&file, Uuid::new_v4())?;
+    let node_keys: usize = file
+        .nodes
+        .iter()
+        .filter_map(serde_json::Value::as_object)
+        .map(|node| {
+            node.keys()
+                .filter(|key| !MODELLED_NODE_KEYS.contains(&key.as_str()))
+                .count()
+        })
+        .sum();
+    let file_keys = file
+        .extra
+        .keys()
+        .filter(|key| !MODELLED_FILE_KEYS.contains(&key.as_str()))
+        .count();
+    Ok(N8nPreview {
+        nodes: graph.nodes.len(),
+        unresolved: n8n::unresolved(&graph, catalog),
+        unknown_fields: node_keys + file_keys,
+    })
+}
+
+pub fn import_n8n(dir: &Path, profile: Uuid, bytes: &[u8]) -> Result<PathBuf> {
+    let file = n8n::read(bytes)?;
+    let graph = n8n::to_graph(&file, profile)?;
+    let stored = n8n::write(&n8n::from_graph(&graph)?)?;
+    fs::create_dir_all(dir)
+        .with_context(|| format!("failed to create workflows directory {}", dir.display()))?;
+    let path = dir.join(format!("{}.json", graph.id));
+    let _lock = lock_directory(&path)?;
+    // Same rule as `save_builder`: a new workflow never replaces an existing file.
+    ensure!(
+        !path.try_exists()?,
+        "A workflow with id {} already exists. Remove its wu.id before importing a copy",
+        graph.id
+    );
+    atomic_write(&path, &stored)
+        .with_context(|| format!("failed to write workflow file {}", path.display()))?;
+    Ok(path)
+}
+
+/// Wu-only nodes and edges that n8n cannot represent, named for the user.
+pub fn export_refusals(graph: &GraphV2) -> Vec<String> {
+    let nodes = graph
+        .nodes
+        .iter()
+        .filter(|node| !node.node_type.contains('.'))
+        .map(|node| format!("node {} ({})", node.id, node.node_type));
+    let edges = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.kind != EdgeKind::Flow || edge.branch != EdgeBranch::Always)
+        .map(|edge| format!("edge {}", edge.id));
+    nodes.chain(edges).collect()
+}
+
+pub fn export_n8n(graph: &GraphV2) -> Result<Vec<u8>> {
+    let refusals = export_refusals(graph);
+    ensure!(
+        refusals.is_empty(),
+        "Wu-only items cannot export to n8n: {}",
+        refusals.join(", ")
+    );
+    let mut value = serde_json::to_value(n8n::from_graph(graph)?)?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove(n8n::WU_KEY);
+        if let Some(nodes) = object
+            .get_mut("nodes")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for node in nodes.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                node.remove("credentials");
+            }
+        }
+    }
+    Ok(serde_json::to_vec_pretty(&value)?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportReport {
+    Ok,
+    /// Nodes the catalog cannot run and nothing else depends on.
+    Unresolved(Vec<String>),
+    /// Nodes that cannot run because an unresolved node sits upstream.
+    Blocked(Vec<String>),
+}
+
+impl ImportReport {
+    pub fn of(graph: &GraphV2, catalog: &Catalog) -> Result<Self> {
+        let plan = validate(graph, catalog)?;
+        let mut blocked: Vec<String> = plan.blocked.iter().cloned().collect();
+        blocked.sort();
+        let mut downstream = Vec::new();
+        let mut seen: std::collections::HashSet<&str> =
+            plan.blocked.iter().map(String::as_str).collect();
+        let mut frontier: Vec<&str> = seen.iter().copied().collect();
+        while let Some(node) = frontier.pop() {
+            for edge in plan.graph.edges.iter().filter(|edge| edge.from.node == node) {
+                if seen.insert(edge.to.node.as_str()) {
+                    downstream.push(edge.to.node.clone());
+                    frontier.push(edge.to.node.as_str());
+                }
+            }
+        }
+        downstream.sort();
+        Ok(if !downstream.is_empty() {
+            Self::Blocked(downstream)
+        } else if !blocked.is_empty() {
+            Self::Unresolved(blocked)
+        } else {
+            Self::Ok
+        })
+    }
+}
+
+fn graph_of_document(path: &Path, bytes: &[u8], profile: Uuid) -> Result<(GraphV2, &'static str)> {
+    match read_document(bytes)? {
+        Document::Legacy(_) => Ok((require_legacy(path, bytes)?.to_v2(profile)?, "v1.bak")),
+        Document::V2(graph) => {
+            ensure!(graph.profile == profile, "Workflow belongs to another profile");
+            Ok((graph, "v2.bak"))
+        }
+        Document::N8n(file) => Ok((n8n::to_graph(&file, profile)?, "v2.bak")),
+        Document::Unsupported { version, .. } => anyhow::bail!(
+            "Workflow format {version} is newer than this build and was left unchanged"
+        ),
+    }
+}
+
+pub fn open_n8n(path: &Path, profile: Uuid) -> Result<GraphV2> {
+    Ok(graph_of_document(path, &fs::read(path)?, profile)?.0)
+}
+
+pub fn import_report(path: &Path, profile: Uuid) -> Result<ImportReport> {
+    let (graph, _) = graph_of_document(path, &fs::read(path)?, profile)?;
+    ImportReport::of(&graph, &workflow_runtime::worker::runtime_catalog()?)
+}
+
+pub struct N8nUpgradePreview {
+    path: PathBuf,
+    original: Vec<u8>,
+    backup_extension: &'static str,
+    stored: Vec<u8>,
+    graph: GraphV2,
+}
+
+pub fn preview_upgrade_n8n(path: &Path, profile: Uuid) -> Result<N8nUpgradePreview> {
+    let original = fs::read(path)?;
+    let (source, backup_extension) = graph_of_document(path, &original, profile)?;
+    let stored = n8n::write(&n8n::from_graph(&source)?)?;
+    // Reading the n8n form back is what the user will open, so preview that graph.
+    let graph = n8n::to_graph(&n8n::read(&stored)?, profile)?;
+    Ok(N8nUpgradePreview {
+        path: path.to_owned(),
+        original,
+        backup_extension,
+        stored,
+        graph,
+    })
+}
+
+impl N8nUpgradePreview {
+    pub fn graph(&self) -> &GraphV2 {
+        &self.graph
+    }
+
+    pub fn backup_path(&self) -> PathBuf {
+        self.path.with_extension(self.backup_extension)
+    }
+
+    pub fn confirm(self) -> Result<GraphV2> {
+        self.confirm_with(atomic_write)
+    }
+
+    fn confirm_with(self, replace: impl FnOnce(&Path, &[u8]) -> Result<()>) -> Result<GraphV2> {
+        let _lock = lock_directory(&self.path)?;
+        ensure!(
+            fs::read(&self.path)? == self.original,
+            "Workflow changed, preview the upgrade again"
+        );
+        let backup = self.backup_path();
+        ensure!(
+            !backup.try_exists()?,
+            "Backup {} already exists. Move it aside before upgrading",
+            backup.display()
+        );
+        atomic_write(&backup, &self.original).context("Failed to back up workflow")?;
+        if let Err(error) = replace(&self.path, &self.stored) {
+            return Err(match atomic_write(&self.path, &self.original) {
+                Ok(()) => {
+                    if let Err(remove) = fs::remove_file(&backup) {
+                        log::error!("Failed to remove backup {}: {remove}", backup.display());
+                    }
+                    error.context("Failed to replace workflow; the original was restored")
+                }
+                Err(restore) => error.context(format!(
+                    "Failed to replace workflow and restore it ({restore:#}); the original is at {}",
+                    backup.display()
+                )),
+            });
+        }
+        Ok(self.graph)
+    }
+}
+
+pub fn upgrade_to_n8n(path: &Path, profile: Uuid) -> Result<GraphV2> {
+    preview_upgrade_n8n(path, profile)?.confirm()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -819,5 +1078,168 @@ mod tests {
             !path.exists(),
             "an earlier queued save resurrected the deleted workflow"
         );
+    }
+
+    const MISSING_NODE_FILE: &[u8] = br#"{"name":"W","nodes":[{"parameters":{"a":1},"type":"community.missing","typeVersion":1,"position":[0,0],"id":"n"}],"connections":{}}"#;
+
+    #[test]
+    fn n8n_import_upgrade_and_export_keep_data() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let path = import_n8n(root.path(), profile, MISSING_NODE_FILE)?;
+        let original = fs::read(&path)?;
+        assert!(
+            matches!(import_report(&path, profile)?, ImportReport::Unresolved(ref ids) if ids == &["n"])
+        );
+        let graph = upgrade_to_n8n(&path, profile)?;
+        assert_eq!(graph.nodes[0].parameters["a"], serde_json::json!(1));
+        assert!(path.with_extension("v1.bak").exists() || path.with_extension("v2.bak").exists());
+        assert_eq!(fs::read(path.with_extension("v2.bak"))?, original);
+        let exported = export_n8n(&graph)?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&exported)?["nodes"][0]["parameters"]["a"],
+            serde_json::json!(1)
+        );
+        let mut lossy = graph.clone();
+        lossy.edges.push(Edge {
+            id: "x".into(),
+            from: Endpoint { node: "n".into(), port: "out".into() },
+            to: Endpoint { node: "n".into(), port: "in".into() },
+            branch: EdgeBranch::Always,
+            kind: EdgeKind::Bidi { initiator: "n".into(), max_turns: 1, timeout_ms: 1 },
+        });
+        let error = export_n8n(&lossy).expect_err("bidi edge");
+        assert!(error.to_string().contains("edge x"));
+        let future: &[u8] = br#"{"version":9,"name":"future"}"#;
+        fs::write(&path, future)?;
+        let backups = fs::read_dir(root.path())?.count();
+        assert!(upgrade_to_n8n(&path, profile).is_err());
+        assert_eq!(fs::read(&path)?, future);
+        assert_eq!(fs::read_dir(root.path())?.count(), backups);
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_import_round_trips_unknown_keys_and_strips_wu_and_credentials() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let bytes = br#"{"name":"Real","nodes":[
+          {"parameters":{"url":"https://x.test"},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[10,20],"id":"a","name":"Fetch","credentials":{"httpHeaderAuth":{"id":"7","name":"Prod key"}},"futureField":{"keep":true},"webhookId":"w"}],
+          "connections":{},"pinData":{"Fetch":[{"json":{"p":1}}]},"settings":{"executionOrder":"v1"},"meta":{"templateId":"42"},"versionId":"abc"}"#;
+        let preview = preview_import(bytes, &Catalog::default())?;
+        assert_eq!((preview.nodes, preview.unresolved.len()), (1, 1));
+        assert_eq!(preview.unknown_fields, 3);
+        assert_eq!(preview.summary(), "1 nodes, 1 unresolved, 3 unknown fields preserved");
+        let path = import_n8n(root.path(), profile, bytes)?;
+        let Document::N8n(file) = read_document(&fs::read(&path)?)? else {
+            anyhow::bail!("stored file is not n8n");
+        };
+        let graph = n8n::to_graph(&file, profile)?;
+        let exported: serde_json::Value = serde_json::from_slice(&export_n8n(&graph)?)?;
+        let original: serde_json::Value = serde_json::from_slice(bytes)?;
+        assert!(exported.get("wu").is_none());
+        assert_eq!(exported["pinData"], original["pinData"]);
+        assert_eq!(exported["meta"], original["meta"]);
+        assert_eq!(exported["versionId"], original["versionId"]);
+        assert_eq!(exported["nodes"][0]["futureField"], original["nodes"][0]["futureField"]);
+        assert_eq!(exported["nodes"][0]["position"], serde_json::json!([10, 20]));
+        assert!(exported["nodes"][0].get("credentials").is_none());
+        let text = String::from_utf8(export_n8n(&graph)?)?;
+        assert!(!text.contains("Prod key") && !text.contains("httpHeaderAuth"));
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_import_refuses_garbage_and_never_overwrites() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        for bytes in [&b"not json"[..], br#"{"version":2,"name":"x"}"#, br#"{"nodes":[],"connections":{}}"#] {
+            assert!(import_n8n(root.path(), profile, bytes).is_err());
+        }
+        assert_eq!(fs::read_dir(root.path())?.count(), 0);
+        let id = Uuid::new_v4();
+        let with_id = format!(
+            r#"{{"name":"W","nodes":[{{"parameters":{{}},"type":"community.a","typeVersion":1,"position":[0,0],"id":"n"}}],"connections":{{}},"wu":{{"id":"{id}","profile":"{profile}","coordinator":"local","revision":3}}}}"#
+        );
+        let path = import_n8n(root.path(), profile, with_id.as_bytes())?;
+        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(format!("{id}.json").as_str()));
+        let stored = fs::read(&path)?;
+        let error = import_n8n(root.path(), profile, with_id.as_bytes()).expect_err("duplicate id");
+        assert!(error.to_string().contains("already exists"));
+        assert_eq!(fs::read(&path)?, stored);
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_unresolved_and_blocked_agree_with_the_plan() -> Result<()> {
+        let catalog = workflow_runtime::worker::runtime_catalog()?;
+        let file = n8n::read(br#"{"name":"W","nodes":[
+          {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t"},
+          {"parameters":{},"type":"community.unknown","typeVersion":1,"position":[1,0],"id":"u"},
+          {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[2,0],"id":"d"},
+          {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[3,0],"id":"free"}],
+          "connections":{"t":{"main":[[{"node":"u","type":"main","index":0}]]},"u":{"main":[[{"node":"d","type":"main","index":0}]]}}}"#)?;
+        let graph = n8n::to_graph(&file, Uuid::new_v4())?;
+        let plan = validate(&graph, &catalog)?;
+        let mut unresolved = n8n::unresolved(&graph, &catalog);
+        unresolved.sort();
+        let mut blocked: Vec<String> = plan.blocked.iter().cloned().collect();
+        blocked.sort();
+        assert_eq!(unresolved, blocked);
+        assert_eq!(unresolved, vec!["u".to_string()]);
+        assert_eq!(ImportReport::of(&graph, &catalog)?, ImportReport::Blocked(vec!["d".into()]));
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_upgrade_backs_up_each_format_and_rolls_back_on_failure() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+
+        let legacy = WorkflowGraph::template_agents_skill_loop();
+        let legacy_path = save_workflow(root.path(), &legacy)?;
+        let legacy_bytes = fs::read(&legacy_path)?;
+        let preview_error = preview_upgrade_n8n(&legacy_path, profile);
+        // The agent template carries Wu-only edges, so it must be refused, not lossily written.
+        assert!(preview_error.is_err());
+        assert_eq!(fs::read(&legacy_path)?, legacy_bytes);
+        assert!(!legacy_path.with_extension("v1.bak").exists());
+
+        let mut simple = WorkflowGraph::template_agents_skill_loop();
+        simple.id = Uuid::new_v4();
+        simple.edges.clear();
+        simple.nodes.truncate(1);
+        let simple_path = save_workflow(root.path(), &simple)?;
+        let simple_bytes = fs::read(&simple_path)?;
+        upgrade_to_n8n(&simple_path, profile)?;
+        assert_eq!(fs::read(simple_path.with_extension("v1.bak"))?, simple_bytes);
+        assert!(matches!(read_document(&fs::read(&simple_path)?)?, Document::N8n(_)));
+
+        let v2 = WorkflowGraph::template_db_to_ai_graph().to_v2(profile)?;
+        let v2_path = root.path().join(format!("{}.json", v2.id));
+        let v2_bytes = serde_json::to_vec_pretty(&v2)?;
+        fs::write(&v2_path, &v2_bytes)?;
+        let mut v2_simple = v2.clone();
+        v2_simple.edges.clear();
+        v2_simple.nodes.truncate(1);
+        let v2_bytes = serde_json::to_vec_pretty(&v2_simple)?;
+        fs::write(&v2_path, &v2_bytes)?;
+        let preview = preview_upgrade_n8n(&v2_path, profile)?;
+        assert_eq!(fs::read(&v2_path)?, v2_bytes, "preview writes nothing");
+        assert!(!v2_path.with_extension("v2.bak").exists());
+        let failure = preview.confirm_with(|path, _| {
+            fs::write(path, b"{")?;
+            anyhow::bail!("disk full")
+        });
+        assert!(failure.is_err());
+        assert_eq!(fs::read(&v2_path)?, v2_bytes);
+        assert!(!v2_path.with_extension("v2.bak").exists(), "failed upgrade leaves no backup");
+        upgrade_to_n8n(&v2_path, profile)?;
+        assert_eq!(fs::read(v2_path.with_extension("v2.bak"))?, v2_bytes);
+        let upgraded = fs::read(&v2_path)?;
+        assert!(upgrade_to_n8n(&v2_path, profile).is_err(), "second upgrade must not clobber the backup");
+        assert_eq!(fs::read(&v2_path)?, upgraded);
+        assert_eq!(fs::read(v2_path.with_extension("v2.bak"))?, v2_bytes);
+        Ok(())
     }
 }

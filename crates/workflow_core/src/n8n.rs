@@ -6,34 +6,11 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::{
-    CoordinatorRef, Edge, EdgeBranch, EdgeKind, Endpoint, ExecutionPolicy, GraphV2, Node, OnError,
+    Catalog, CoordinatorRef, Edge, EdgeBranch, EdgeKind, Endpoint, ExecutionPolicy, GraphV2, Node, OnError,
     Port, PortDirection, PortType,
 };
 
 pub const WU_KEY: &str = "wu";
-
-/// Node types Wu can run; anything else stays unresolved after import.
-// shortcut: KNOWN_NODES is hardcoded, delegate to Task 6's catalog when it exists.
-const KNOWN_NODES: [&str; 18] = [
-    "n8n-nodes-base.manualTrigger",
-    "n8n-nodes-base.scheduleTrigger",
-    "n8n-nodes-base.webhook",
-    "n8n-nodes-base.noOp",
-    "n8n-nodes-base.set",
-    "n8n-nodes-base.if",
-    "n8n-nodes-base.switch",
-    "n8n-nodes-base.merge",
-    "n8n-nodes-base.splitInBatches",
-    "n8n-nodes-base.code",
-    "n8n-nodes-base.httpRequest",
-    "n8n-nodes-base.executeWorkflow",
-    "n8n-nodes-base.filter",
-    "context_file",
-    "skill",
-    "harness_step",
-    "db_query",
-    "condition_loop",
-];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WuMeta {
@@ -534,11 +511,12 @@ fn input_index(port: &str) -> Option<usize> {
     }
 }
 
-pub fn unresolved(graph: &GraphV2) -> Vec<String> {
+/// Same predicate as `ExecutionPlan::blocked`, so the badge and the run agree.
+pub fn unresolved(graph: &GraphV2, catalog: &Catalog) -> Vec<String> {
     graph
         .nodes
         .iter()
-        .filter(|node| !KNOWN_NODES.contains(&node.node_type.as_str()))
+        .filter(|node| !catalog.resolves(node))
         .map(|node| node.id.clone())
         .collect()
 }
@@ -641,14 +619,32 @@ mod tests {
         {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[400,0],"id":"n"}],
       "connections":{"t":{"main":[[{"node":"u","type":"main","index":0}]]},
         "u":{"main":[[{"node":"n","type":"main","index":0}]]}}}"#)?;
-        let graph = to_graph(&file, Uuid::new_v4())?;
+        let mut graph = to_graph(&file, Uuid::new_v4())?;
         assert_eq!(graph.nodes.len(), 3);
         let unknown = graph.nodes.iter().find(|n| n.id == "u").expect("node");
         assert_eq!(unknown.type_version, 3.0);
         assert_eq!(unknown.parameters["weird"]["x"], serde_json::json!(1));
         assert_eq!(graph.edges.len(), 2);
         assert!(graph.edges.iter().all(|e| e.kind == EdgeKind::Flow));
-        assert_eq!(unresolved(&graph), vec!["u".to_string()]);
+        let mut catalog = Catalog::default();
+        for node_type in ["n8n-nodes-base.manualTrigger", "n8n-nodes-base.noOp"] {
+            catalog.register_node(crate::validation::NodeSchema {
+                node_type: node_type.into(),
+                versions: 1..=1,
+                ports: n8n_ports(node_type, 1),
+                credentials: Vec::new(),
+                error_output: false,
+                variable_ports: true,
+            })?;
+        }
+        assert_eq!(unresolved(&graph, &catalog), vec!["u".to_string()]);
+        assert_eq!(
+            crate::validate(&graph, &catalog)?.blocked,
+            HashSet::from(["u".to_string()])
+        );
+        graph.nodes[0].type_version = 2.0;
+        assert_eq!(unresolved(&graph, &catalog), vec!["t".to_string(), "u".to_string()]);
+        assert!(crate::validate(&graph, &catalog).is_err());
         Ok(())
     }
 

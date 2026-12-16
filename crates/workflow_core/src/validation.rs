@@ -149,6 +149,14 @@ impl Catalog {
         self.nodes.contains_key(node_type) || self.schemas.contains_key(node_type)
     }
 
+    /// Whether the catalog can run this node. A known type outside its
+    /// `typeVersion` range is unresolved for display but still fails
+    /// validation instead of being blocked.
+    pub fn resolves(&self, node: &Node) -> bool {
+        self.known(&node.node_type)
+            && (!self.nodes.contains_key(&node.node_type) || self.schema(node).is_some())
+    }
+
     fn check(&self, node: &Node) -> Result<()> {
         let (schema, error_output, variable): (&[Port], bool, bool) = match self
             .nodes
