@@ -207,8 +207,8 @@ git commit -m "Convert between n8n files and the runtime graph"
   - `pub enum OutputMode { Paired, All }`
   - `pub struct NodeOutput { pub port: String, pub items: Items }`
   - `pub fn item(json: serde_json::Value) -> Item`
-  - `pub fn paired_item(inputs: &Items, index: usize, produced: &Item) -> Item` — sets `paired_item` to `index`, or reuses the last input when `index` exceeds the input length (n8n behaviour).
-  - `pub fn split_by_paired(inputs: &Items, mode: OutputMode) -> Vec<Items>`.
+  - `pub fn paired_item(inputs: &[Item], index: usize, produced: &Item) -> Item` — sets `paired_item` to `index`, or reuses the last input when `index` exceeds the input length (n8n behaviour).
+  - `pub fn split_by_paired(inputs: &[Item], mode: OutputMode) -> Vec<Items>`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -327,7 +327,7 @@ git commit -m "Compile and evaluate n8n-style expressions"
 - Produces:
   - `pub struct RunContext { pub now_ms: i64, pub execution_id: String, pub workflow_name: String, pub iteration: u32 }`
   - `pub enum Failure { Stop(anyhow::Error), Continue(anyhow::Error) }`
-  - `pub fn run(node_type: &str, parameters: &serde_json::Value, inputs: &Items, context: &RunContext) -> Result<Vec<NodeOutput>>`
+  - `pub fn run(node_type: &str, parameters: &serde_json::Value, inputs: &std::collections::BTreeMap<String, Items>, context: &RunContext) -> Result<Vec<NodeOutput>>` — inputs keyed by input port name (`in`, `in1`, `in2`…); a missing key is an empty input.
   - Handled types: `n8n-nodes-base.noOp`, `set`, `if`, `switch`, `merge`, `splitInBatches`, `manualTrigger`, `scheduleTrigger`, `webhook`, `stickyNote`, `executeWorkflow` (rejected with "nested workflows are not supported"), and Wu's own `context_file`, `db_query`, `harness_step`, `skill` markers (returned unchanged as pass-through for the runtime to execute).
 - `if`/`switch`/`filter` return two or more outputs; `merge` returns one merged output; `splitInBatches` returns `done` and `loop` outputs.
 
