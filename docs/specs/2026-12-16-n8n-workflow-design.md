@@ -96,3 +96,7 @@ Profiles, coordinator pinning, recovery/reconciliation, approvals, run isolation
 ## What's left to the builder
 
 Crate-internal module layout, the shim's exact covered API list derived from the selected fixture packages, broker transport encoding, package installation mechanics inside the existing extension system, profile directory layout, evaluation cache implementation and profiling-driven canvas optimisations. Named fixture community-node packages must be chosen before Task 1 of the community runtime; recommendations in the plan, final list recorded there.
+
+## Prototype
+
+[Interactive prototype](2026-12-16-n8n-workflow.html): pending user approval.

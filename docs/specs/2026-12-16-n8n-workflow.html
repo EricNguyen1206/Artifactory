@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wu · n8n-layout workflow prototype</title>
+<style>
+/* Tokens sampled from assets/themes/wu/wu.json (Wu Dark / Wu Light). Spacing follows UiDensity Base8: 4 / 8 / 10 px. */
+:root{
+  color-scheme:dark;
+  --bg:#181a21;--surface:#1e2028;--elevated:#22252e;--editor:#181a21;
+  --border:#2c2f3a;--border-variant:#23262f;--focus:#7aa2f7;
+  --text:#f0eef4;--muted:#aaa8b7;--placeholder:#727080;--accent:#7aa2f7;
+  --element:#2a2d37;--hover:#ffffff1c;--selected:#7aa2f72e;
+  --success:#34d399;--success-bg:#34d3991a;--error:#f87171;--error-bg:#f871711a;
+  --warning:#facc15;--warning-bg:#facc151a;--info:#60a5fa;--info-bg:#60a5fa1a;
+  --u:8px;--font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:light){
+  :root:not([data-theme=dark]){
+    color-scheme:light;
+    --bg:#dcdcdd;--surface:#ebebec;--elevated:#ebebec;--editor:#fafafa;
+    --border:#c9c9ca;--border-variant:#dfdfe0;--focus:#7d82e8;
+    --text:#242529;--muted:#58585a;--placeholder:#7e8086;--accent:#5c78e2;
+    --element:#ebebec;--hover:#dfdfe0;--selected:#cacacacc;
+    --success:#669f59;--success-bg:#dfeadb;--error:#d36151;--error-bg:#fbdfd9;
+    --warning:#a48819;--warning-bg:#faf2e6;--info:#5c78e2;--info-bg:#e2e2fa;
+  }
+}
+:root[data-theme=light]{
+  color-scheme:light;
+  --bg:#dcdcdd;--surface:#ebebec;--elevated:#ebebec;--editor:#fafafa;
+  --border:#c9c9ca;--border-variant:#dfdfe0;--focus:#7d82e8;
+  --text:#242529;--muted:#58585a;--placeholder:#7e8086;--accent:#5c78e2;
+  --element:#ebebec;--hover:#dfdfe0;--selected:#cacacacc;
+  --success:#669f59;--success-bg:#dfeadb;--error:#d36151;--error-bg:#fbdfd9;
+  --warning:#a48819;--warning-bg:#faf2e6;--info:#5c78e2;--info-bg:#e2e2fa;
+}
+:root[data-density=compact]{--u:4px}
+:root[data-density=comfortable]{--u:10px}
+:root[data-text=large]{font-size:20px}
+:root[data-motion=reduce] *,:root[data-motion=reduce] *::before{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media (prefers-reduced-motion:reduce){:root:not([data-motion=full]) *{animation:none!important;transition:none!important}}
+
+*{box-sizing:border-box}
+html{font-size:14px}
+body{margin:0;height:100vh;display:grid;grid-template-rows:auto 1fr;background:var(--bg);color:var(--text);font:1rem/1.4 var(--font)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--element);border:1px solid var(--border);border-radius:6px;padding:calc(var(--u)*.6) calc(var(--u)*1.2);cursor:pointer}
+button:hover{background:var(--hover)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#101218}
+button.danger{border-color:var(--error);color:var(--error)}
+button:disabled{opacity:.5;cursor:not-allowed}
+input,select,textarea{background:var(--editor);border:1px solid var(--border);border-radius:6px;padding:calc(var(--u)*.6) var(--u);width:100%}
+input[type=checkbox],input[type=radio]{width:auto}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+label{display:block;color:var(--muted);font-size:.85rem}
+.field{margin-bottom:calc(var(--u)*1.5)}
+.row{display:flex;gap:var(--u);align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+.muted{color:var(--muted)}
+code,pre,.mono{font-family:var(--mono);font-size:.85rem}
+pre{margin:0;white-space:pre-wrap;word-break:break-word}
+.chip{display:inline-block;border:1px solid var(--border);border-radius:999px;padding:0 calc(var(--u)*1);font-size:.75rem;background:var(--element)}
+.sr{position:absolute;left:-9999px}
+
+/* top bar */
+#topbar{display:flex;gap:var(--u);align-items:center;padding:var(--u) calc(var(--u)*1.5);background:var(--surface);border-bottom:1px solid var(--border);flex-wrap:wrap}
+#wfname{width:16rem;font-weight:600}
+.switch{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.switch button{border:0;border-radius:0;background:transparent}
+.switch button[aria-selected=true]{background:var(--selected);color:var(--accent)}
+.tools{display:flex;gap:calc(var(--u)*.5);align-items:center;flex-wrap:wrap}
+.tools label{display:flex;gap:4px;align-items:center;font-size:.75rem}
+
+/* shell */
+#shell{display:grid;grid-template-columns:auto 1fr auto;min-height:0}
+#palette{width:17rem;background:var(--surface);border-right:1px solid var(--border);padding:calc(var(--u)*1.5);overflow:auto}
+#palette h3{margin:calc(var(--u)*1.5) 0 var(--u);font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.pitem{display:flex;width:100%;gap:var(--u);align-items:center;text-align:left;margin-bottom:calc(var(--u)*.5)}
+.pitem small{color:var(--muted);margin-left:auto}
+#canvaswrap{position:relative;min-width:0;min-height:0;display:flex;flex-direction:column}
+#canvasview,#execview{flex:1;min-height:0}
+#viewport{position:relative;overflow:auto;height:100%;background:var(--editor);background-image:radial-gradient(var(--border) 1px,transparent 1px);background-size:20px 20px}
+#world{position:relative;width:1300px;height:480px;transform-origin:0 0}
+#wires{position:absolute;inset:0;pointer-events:none}
+.wire{fill:none;stroke:var(--muted);stroke-width:2}
+.wire.blocked{stroke:var(--warning);stroke-dasharray:5 4}
+.wire.err{stroke:var(--error)}
+.wire.live{stroke:var(--accent);stroke-dasharray:6 4;animation:flow 1s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-20}}
+.node{position:absolute;width:168px;background:var(--elevated);border:2px solid var(--border);border-radius:10px;padding:6px 10px 6px 12px;text-align:left;display:flex;flex-direction:column;justify-content:center}
+.node .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node .s{font-size:.7rem;color:var(--muted)}
+.node.sel{outline:2px solid var(--focus);outline-offset:2px}
+.node[data-state=running]{border-color:var(--accent);animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 4px var(--selected)}}
+.node[data-state=waiting]{border-color:var(--info)}
+.node[data-state=success]{border-color:var(--success)}
+.node[data-state=failed]{border-color:var(--error);background:var(--error-bg)}
+.node[data-state=skipped]{opacity:.55;border-style:dotted}
+.node[data-state=blocked]{border-color:var(--warning);border-style:dashed;background:var(--warning-bg)}
+.node.unresolved{border-style:dashed;border-color:var(--warning)}
+.badge{position:absolute;top:-9px;right:6px;display:flex;gap:4px}
+.badge span{font-size:.65rem;border-radius:999px;padding:0 6px;background:var(--surface);border:1px solid var(--border)}
+.port{position:absolute;width:12px;height:12px;border-radius:50%;background:var(--muted);border:2px solid var(--editor)}
+.port.in{left:-8px}.port.out{right:-8px}.port.error{background:var(--error)}
+.plabel{position:absolute;right:10px;font-size:.65rem;color:var(--muted)}
+.plabel.error{color:var(--error)}
+.sticky{position:absolute;width:230px;min-height:90px;padding:var(--u);background:var(--warning-bg);border:1px solid var(--warning);border-radius:6px;font-size:.85rem}
+#canvasctl{position:absolute;left:var(--u);bottom:var(--u);display:flex;gap:4px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:4px}
+#minimap{position:absolute;right:var(--u);bottom:var(--u);width:150px;height:90px;border:1px dashed var(--border);border-radius:6px;background:var(--surface);color:var(--muted);font-size:.7rem;display:grid;place-items:center}
+#runbar{position:absolute;top:var(--u);left:50%;transform:translateX(-50%);display:flex;gap:var(--u);align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:var(--u);z-index:2}
+#banner{background:var(--warning-bg);border-bottom:1px solid var(--warning);padding:calc(var(--u)*.7) calc(var(--u)*1.5);font-size:.85rem}
+#legend{display:flex;gap:calc(var(--u)*.7);padding:var(--u);background:var(--surface);border-top:1px solid var(--border);flex-wrap:wrap;font-size:.75rem;align-items:center}
+.lg{display:inline-flex;gap:4px;align-items:center;border:2px solid var(--border);border-radius:6px;padding:0 6px}
+.lg[data-state=running]{border-color:var(--accent)}.lg[data-state=waiting]{border-color:var(--info)}.lg[data-state=success]{border-color:var(--success)}.lg[data-state=failed]{border-color:var(--error)}.lg[data-state=skipped]{border-style:dotted;opacity:.6}.lg[data-state=blocked]{border-color:var(--warning);border-style:dashed}
+
+/* NDV */
+#ndv{width:26rem;max-width:45vw;background:var(--surface);border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+#ndv[hidden]{display:none}
+#ndv header{padding:calc(var(--u)*1.5);border-bottom:1px solid var(--border)}
+#ndv .body{padding:calc(var(--u)*1.5);overflow:auto;flex:1}
+[role=tablist]{display:flex;border-bottom:1px solid var(--border);padding:0 var(--u)}
+[role=tab]{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;padding:var(--u) calc(var(--u)*1.5)}
+[role=tab][aria-selected=true]{border-bottom-color:var(--accent);color:var(--accent)}
+details{border:1px solid var(--border);border-radius:8px;margin-top:calc(var(--u)*1.5);padding:var(--u)}
+summary{cursor:pointer;font-weight:600}
+.reason{background:var(--warning-bg);border:1px solid var(--warning);border-radius:6px;padding:var(--u);margin-bottom:var(--u);font-size:.85rem}
+table{border-collapse:collapse;width:100%;font-size:.85rem}
+th,td{border:1px solid var(--border);padding:3px 6px;text-align:left}
+th{background:var(--element)}
+
+/* executions */
+#execview{display:grid;grid-template-columns:16rem 15rem 1fr;min-height:0}
+#execview>*{overflow:auto;padding:calc(var(--u)*1.5);border-right:1px solid var(--border);background:var(--surface)}
+#execview>:last-child{border:0;background:var(--editor)}
+.li{display:block;width:100%;text-align:left;margin-bottom:calc(var(--u)*.7)}
+.li[aria-current=true]{border-color:var(--accent);background:var(--selected)}
+.st{font-weight:600}.st.success{color:var(--success)}.st.failed{color:var(--error)}.st.cancelled,.st.skipped,.st.blocked{color:var(--warning)}
+
+dialog{background:var(--elevated);color:var(--text);border:1px solid var(--border);border-radius:12px;width:min(40rem,92vw);padding:calc(var(--u)*2);max-height:90vh}
+dialog::backdrop{background:#0009}
+dialog h2{margin-top:0}
+.drop{border:2px dashed var(--border);border-radius:8px;padding:calc(var(--u)*1.5);text-align:center;color:var(--muted);margin-bottom:var(--u)}
+.drop.over{border-color:var(--accent);color:var(--accent)}
+#toast{position:fixed;bottom:var(--u);left:50%;transform:translateX(-50%);background:var(--elevated);border:1px solid var(--border);border-radius:8px;padding:var(--u) calc(var(--u)*2);z-index:5}
+#toast:empty{display:none}
+@media (max-width:900px){#palette{width:12rem}#execview{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<header id="topbar">
+  <input id="wfname" value="Lead scoring pipeline" aria-label="Workflow name">
+  <button id="save" aria-label="Save workflow">Save</button>
+  <button id="run" class="primary" aria-label="Test workflow (Ctrl+Enter)">Test workflow</button>
+  <div class="switch" role="tablist" aria-label="Editor or Executions">
+    <button role="tab" id="tab-editor" aria-selected="true" aria-controls="canvasview">Editor</button>
+    <button role="tab" id="tab-exec" aria-selected="false" aria-controls="execview" tabindex="-1">Executions</button>
+  </div>
+  <span class="chip" title="Webhook payload is supplied when you launch a run; nothing listens for requests.">Run is manual: payload supplied at launch</span>
+  <span class="grow"></span>
+  <button id="btn-cred" aria-label="Open credential editor">Credentials</button>
+  <button id="btn-io" aria-label="Open import and export">Import / Export</button>
+  <div class="tools" role="group" aria-label="Display options">
+    <label>Theme
+      <select id="opt-theme" aria-label="Theme"><option value="auto">Auto</option><option value="dark">Wu Dark</option><option value="light">Wu Light</option></select></label>
+    <label>Density
+      <select id="opt-density" aria-label="Density"><option value="compact">Compact</option><option value="default" selected>Default</option><option value="comfortable">Comfortable</option></select></label>
+    <label><input type="checkbox" id="opt-text" aria-label="Enlarged text"> Large text</label>
+    <label><input type="checkbox" id="opt-motion" aria-label="Reduce motion"> Reduce motion</label>
+  </div>
+</header>
+
+<div id="shell">
+  <aside id="palette" aria-label="Add node palette">
+    <label for="psearch">Add node <span class="chip">/</span></label>
+    <input id="psearch" type="search" placeholder="Search nodes" aria-label="Search nodes">
+    <div id="plist"></div>
+    <p id="pnone" class="muted" hidden>No nodes match.</p>
+  </aside>
+
+  <main id="canvaswrap">
+    <div id="canvasview">
+      <div id="banner" role="status">Community and Code nodes need the Docker-isolated Bun sandbox. Docker was not found: those nodes are blocked, everything else still runs.</div>
+      <div style="position:relative;height:calc(100% - 2rem)">
+        <div id="runbar" role="status" aria-live="polite" hidden>
+          <span id="runtext">Running</span>
+          <button id="cancel" class="danger" aria-label="Cancel run (S)">Cancel</button>
+        </div>
+        <div id="viewport"><div id="world"><svg id="wires" width="1300" height="480" aria-hidden="true"></svg></div></div>
+        <div id="canvasctl" role="group" aria-label="Zoom controls">
+          <button id="zout" aria-label="Zoom out">-</button><span id="zlabel" class="mono">100%</span>
+          <button id="zin" aria-label="Zoom in">+</button><button id="zfit" aria-label="Fit to view">Fit</button>
+        </div>
+        <div id="minimap" aria-label="Minimap placeholder">minimap</div>
+      </div>
+    </div>
+    <div id="execview" hidden>
+      <section aria-label="Execution list"><h3 style="margin-top:0">Executions</h3><div id="exlist"></div></section>
+      <section aria-label="Execution nodes"><h3 style="margin-top:0">Nodes</h3><div id="exnodes"></div></section>
+      <section aria-label="Node data"><div id="exdata" class="muted">Select an execution, then a node.</div></section>
+    </div>
+    <div id="legend" aria-label="Node states"></div>
+  </main>
+
+  <aside id="ndv" aria-label="Node details" hidden>
+    <header>
+      <div class="row"><strong id="ndv-title" class="grow"></strong><button id="ndv-close" aria-label="Close node details (Esc)">Close</button></div>
+      <div class="muted" id="ndv-sub"></div>
+    </header>
+    <div role="tablist" aria-label="Node detail sections">
+      <button role="tab" id="nt-params" aria-selected="true" aria-controls="ndv-body">Parameters</button>
+      <button role="tab" id="nt-input" aria-selected="false" tabindex="-1" aria-controls="ndv-body">Input</button>
+      <button role="tab" id="nt-output" aria-selected="false" tabindex="-1" aria-controls="ndv-body">Output</button>
+    </div>
+    <div class="body" id="ndv-body" role="tabpanel"></div>
+  </aside>
+</div>
+
+<dialog id="dlg-cred" aria-labelledby="cred-h">
+  <h2 id="cred-h">Credential</h2>
+  <div class="field"><label for="cred-kind">Kind (generated from the credential schema)</label>
+    <select id="cred-kind"><option value="header">Header auth</option><option value="bearer">Bearer token</option><option value="basic">Basic auth</option><option value="query">Query auth</option></select></div>
+  <form id="cred-form" autocomplete="off"></form>
+  <p id="cred-note" class="muted">Secret values live in host storage. They are never written to the workflow, logs, exports or the sandbox, and are not shown again after saving.</p>
+  <div class="row"><button id="cred-save" class="primary">Save credential</button><button class="dlg-close" aria-label="Close dialog (Esc)">Close</button></div>
+</dialog>
+
+<dialog id="dlg-io" aria-labelledby="io-h">
+  <h2 id="io-h">Import / Export</h2>
+  <div role="tablist" aria-label="Import or export">
+    <button role="tab" id="io-t-import" aria-selected="true" aria-controls="io-import">Import</button>
+    <button role="tab" id="io-t-export" aria-selected="false" tabindex="-1" aria-controls="io-export">Export</button>
+  </div>
+  <div id="io-import" role="tabpanel" style="padding-top:var(--u)">
+    <div class="drop" id="drop">Drop an n8n .json file here or paste below</div>
+    <label for="io-text" class="sr">n8n workflow JSON</label>
+    <textarea id="io-text" rows="9" class="mono" aria-label="n8n workflow JSON"></textarea>
+    <div class="row" style="margin-top:var(--u)"><button id="io-preview">Preview</button><button id="io-apply" disabled>Import</button></div>
+    <p id="io-result" role="status" class="mono"></p>
+  </div>
+  <div id="io-export" role="tabpanel" hidden style="padding-top:var(--u)">
+    <p class="muted">Export strips Wu metadata and credentials. Unknown fields and unresolved nodes are written back unchanged.</p>
+    <textarea id="io-out" rows="12" class="mono" readonly aria-label="Exported n8n JSON"></textarea>
+  </div>
+  <div class="row" style="margin-top:var(--u)"><button class="dlg-close" aria-label="Close dialog (Esc)">Close</button></div>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const root = document.documentElement;
+const NW = 168, GAP = 14;
+
+// ---- sample data -------------------------------------------------------
+const ITEMS = [
+  {id: 1, name: "Ada", score: 0.92, tags: ["vip", "eu"]},
+  {id: 2, name: "Linus", score: 0.41, tags: ["new"]},
+  {id: 3, name: "Grace", score: 0.77, tags: []},
+];
+const CATALOG = [
+  ["Triggers", [["Manual Trigger", "trigger"], ["Webhook", "payload at launch"], ["Execute Workflow Trigger", "trigger"]]],
+  ["Core", [["HTTP Request", "core"], ["Set", "core"], ["IF", "2 outputs"], ["Switch", "n outputs"], ["Merge", "2 inputs"], ["Wait", "core"], ["Sticky Note", "note"]]],
+  ["Wu nodes", [["Run Agent", "wu"], ["Read Project File", "wu"], ["Approve Write", "wu"]]],
+  ["Community", [["pdf-extract", "sandbox"], ["acme.crm", "sandbox"]]],
+  ["AI / Media", [["ComfyUI Image", "media"], ["Text to Speech", "media"]]],
+];
+const KNOWN = new Set(["n8n-nodes-base.manualTrigger", "n8n-nodes-base.httpRequest", "n8n-nodes-base.set", "n8n-nodes-base.if", "n8n-nodes-base.switch", "n8n-nodes-base.merge", "n8n-nodes-base.wait", "n8n-nodes-base.stickyNote"]);
+
+// n: id, title, kind, x, y, inputs, outs (labels), state, params
+let nodes = [
+  {id: "trig", title: "Manual Trigger", type: "n8n-nodes-base.manualTrigger", x: 30, y: 150, ins: 0, outs: ["main"], state: "success", pinned: true, params: {}},
+  {id: "http", title: "HTTP Request", type: "n8n-nodes-base.httpRequest", x: 230, y: 150, ins: 1, outs: ["main", "error"], state: "success", onError: "error", params: {method: "GET", url: "https://api.example.test/leads", authentication: "Credential: Bearer"}},
+  {id: "if", title: "IF score > 0.5", type: "n8n-nodes-base.if", x: 430, y: 110, ins: 1, outs: ["true", "false"], state: "success", params: {condition: "{{ $json.score }} > 0.5"}},
+  {id: "sw", title: "Switch region", type: "n8n-nodes-base.switch", x: 630, y: 20, ins: 1, outs: ["eu", "us", "other"], state: "success", params: {value: "{{ $json.tags[0] }}", rules: "3 rules + fallback"}},
+  {id: "crm", title: "Acme CRM", type: "n8n-nodes-acme.crm", x: 630, y: 250, ins: 1, outs: ["main"], state: "idle", unresolved: true, params: {resource: "lead", operation: "upsert", crmId: "{{ $json.id }}"}, reason: "Node type n8n-nodes-acme.crm v2 is not installed. Parameters are kept and exported unchanged."},
+  {id: "set", title: "Set tier", type: "n8n-nodes-base.set", x: 830, y: 250, ins: 1, outs: ["main"], state: "blocked", params: {assign: "tier = high"}, reason: "Blocked: upstream node Acme CRM is unresolved."},
+  {id: "merge", title: "Merge", type: "n8n-nodes-base.merge", x: 830, y: 40, ins: 2, outs: ["main"], state: "success", params: {mode: "append"}},
+  {id: "pdf", title: "pdf-extract", type: "n8n-nodes-community.pdfExtract", x: 830, y: 150, ins: 1, outs: ["main"], state: "blocked", community: true, params: {binaryProperty: "data"}, reason: "Blocked: sandbox unavailable. Docker image missing or Bun not found; this node cannot run."},
+  {id: "wait", title: "Wait 5 min", type: "n8n-nodes-base.wait", x: 1030, y: 40, ins: 1, outs: ["main"], state: "waiting", params: {amount: "5", unit: "minutes"}},
+  {id: "notify", title: "Notify on error", type: "n8n-nodes-base.set", x: 230, y: 330, ins: 1, outs: ["main"], state: "skipped", params: {message: "HTTP failed"}},
+];
+// wires: [from, outIndex, to, inIndex]
+let wires = [["trig", 0, "http", 0], ["http", 0, "if", 0], ["http", 1, "notify", 0], ["if", 0, "sw", 0], ["if", 1, "crm", 0], ["sw", 0, "merge", 0], ["sw", 1, "merge", 1], ["sw", 2, "pdf", 0], ["crm", 0, "set", 0], ["merge", 0, "wait", 0]];
+const sticky = {x: 30, y: 300, text: "Sticky note: scoring thresholds come from the sales playbook. Keep the IF in sync."};
+
+const EXECUTIONS = [
+  {id: "#128", status: "failed", when: "09:41", dur: "2.1 s", nodes: [["Manual Trigger", "success", 1], ["HTTP Request", "failed", 0, "401 Unauthorized: credential Bearer was rejected (3 items sent, retry 2/3 exhausted)"], ["IF score > 0.5", "skipped"], ["Notify on error", "success", 1]]},
+  {id: "#127", status: "success", when: "09:12", dur: "1.4 s", nodes: [["Manual Trigger", "success", 3], ["HTTP Request", "success", 3], ["IF score > 0.5", "success", 3], ["Merge", "success", 3]]},
+  {id: "#126", status: "cancelled", when: "08:50", dur: "0.9 s", nodes: [["Manual Trigger", "success", 3], ["HTTP Request", "cancelled", 0, "Cancelled by user. Container stopped; a late result was discarded and authorised no writes."]]},
+];
+
+// ---- helpers -----------------------------------------------------------
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids);
+  return e;
+}
+function toast(msg) { const t = $("toast"); t.textContent = msg; setTimeout(() => { if (t.textContent === msg) t.textContent = ""; }, 3000); }
+const nodeH = (n) => Math.max(60, 26 * Math.max(n.outs.length, n.ins) + 14);
+const byId = (id) => nodes.find((n) => n.id === id);
+const portY = (n, i, count) => n.y + nodeH(n) * (i + 1) / (count + 1);
+const STATES = ["idle", "running", "waiting", "success", "failed", "skipped", "blocked"];
+
+// ---- display options ---------------------------------------------------
+$("opt-theme").onchange = (e) => e.target.value === "auto" ? root.removeAttribute("data-theme") : root.setAttribute("data-theme", e.target.value);
+$("opt-density").onchange = (e) => root.setAttribute("data-density", e.target.value);
+$("opt-text").onchange = (e) => e.target.checked ? root.setAttribute("data-text", "large") : root.removeAttribute("data-text");
+$("opt-motion").checked = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function applyMotion() { root.setAttribute("data-motion", $("opt-motion").checked ? "reduce" : "full"); }
+$("opt-motion").onchange = applyMotion; applyMotion();
+
+// ---- canvas ------------------------------------------------------------
+let selected = null, zoom = 1;
+function renderCanvas() {
+  const world = $("world");
+  world.querySelectorAll(".node,.sticky").forEach((n) => n.remove());
+  for (const n of nodes) {
+    const outs = n.outs.map((o, i) => {
+      const y = nodeH(n) * (i + 1) / (n.outs.length + 1) - 6;
+      const label = n.outs.length > 1 || o === "error" ? el("span", {class: "plabel" + (o === "error" ? " error" : ""), style: `top:${y - 2}px`, text: o}) : null;
+      return [el("span", {class: "port out" + (o === "error" ? " error" : ""), style: `top:${y}px`, "data-port": `${n.id}:${o}`}), label];
+    }).flat().filter(Boolean);
+    const ins = Array.from({length: n.ins}, (_, i) => el("span", {class: "port in", style: `top:${nodeH(n) * (i + 1) / (n.ins + 1) - 6}px`}));
+    const badges = el("span", {class: "badge"});
+    if (n.pinned) badges.append(el("span", {text: "pinned", title: "Pinned data is used instead of running this node"}));
+    if (n.unresolved) badges.append(el("span", {text: "unresolved"}));
+    if (n.community) badges.append(el("span", {text: "community"}));
+    if (n.outs.includes("error")) badges.append(el("span", {text: "error output"}));
+    const card = el("button", {
+      class: "node" + (n.unresolved ? " unresolved" : "") + (selected === n.id ? " sel" : ""),
+      style: `left:${n.x}px;top:${n.y}px;height:${nodeH(n)}px`,
+      "data-id": n.id, "data-state": n.state,
+      "aria-label": `${n.title}, ${n.state}${n.unresolved ? ", unresolved" : ""}${n.pinned ? ", pinned data" : ""}`,
+      onclick: () => openNode(n.id),
+    }, badges, ...ins, ...outs, el("span", {class: "t", text: n.title}), el("span", {class: "s", text: n.state + (n.reason && n.state === "blocked" ? ": " + n.reason.slice(9, 40) : "")}));
+    world.append(card);
+  }
+  world.append(el("div", {class: "sticky", id: "sticky", style: `left:${sticky.x}px;top:${sticky.y}px`, role: "note", text: sticky.text}));
+  renderWires();
+}
+function renderWires() {
+  const svg = $("wires");
+  svg.replaceChildren();
+  const run = $("runbar").hidden === false;
+  for (const [from, oi, to, ii] of wires) {
+    const a = byId(from), b = byId(to);
+    if (!a || !b) continue;
+    const x1 = a.x + NW, y1 = portY(a, oi, a.outs.length), x2 = b.x, y2 = portY(b, ii, b.ins);
+    const dx = Math.max(40, (x2 - x1) / 2);
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    const cls = ["wire"];
+    if (b.state === "blocked" || b.unresolved) cls.push("blocked");
+    if (a.outs[oi] === "error") cls.push("err");
+    if (run && a.state === "running") cls.push("live");
+    p.setAttribute("class", cls.join(" "));
+    p.setAttribute("d", `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`);
+    svg.append(p);
+  }
+}
+function setZoom(z) { zoom = Math.min(1.6, Math.max(0.4, z)); $("world").style.transform = `scale(${zoom})`; $("zlabel").textContent = Math.round(zoom * 100) + "%"; }
+$("zin").onclick = () => setZoom(zoom + 0.1);
+$("zout").onclick = () => setZoom(zoom - 0.1);
+$("zfit").onclick = () => setZoom(Math.min(1, $("viewport").clientWidth / 1250));
+
+$("legend").append(el("span", {class: "muted", text: "States:"}), ...STATES.map((s) => el("span", {class: "lg", "data-state": s, text: s})), el("span", {class: "lg", text: "pinned data"}), el("span", {class: "lg", style: "border-color:var(--error)", text: "error port"}));
+
+// ---- run / cancel ------------------------------------------------------
+let runTimer = null, baseline = null;
+function startRun() {
+  if (runTimer) return;
+  baseline = nodes.map((n) => n.state);
+  const order = ["trig", "http", "if", "sw", "merge", "wait"];
+  nodes.forEach((n) => { if (!n.unresolved && n.state !== "blocked") n.state = "idle"; });
+  $("runbar").hidden = false; $("run").disabled = true;
+  let i = 0;
+  const step = () => {
+    if (i > 0) byId(order[i - 1]).state = order[i - 1] === "wait" ? "waiting" : "success";
+    if (i === order.length) return finishRun("Run finished. Blocked and unresolved branches were skipped over; the rest completed.");
+    byId(order[i]).state = "running";
+    $("runtext").textContent = `Running ${byId(order[i]).title} (${i + 1}/${order.length})`;
+    i++; renderCanvas();
+    runTimer = setTimeout(step, 900);
+  };
+  step();
+}
+function cancelRun() {
+  if (!runTimer) return;
+  nodes.forEach((n) => { if (n.state === "running") n.state = "failed"; else if (n.state === "idle") n.state = "skipped"; });
+  finishRun("Cancelled. The running node's container was stopped; a late result will be discarded.");
+}
+function finishRun(msg) {
+  clearTimeout(runTimer); runTimer = null;
+  $("runbar").hidden = true; $("run").disabled = false;
+  renderCanvas(); toast(msg);
+}
+$("run").onclick = startRun;
+$("cancel").onclick = cancelRun;
+$("save").onclick = () => toast("Saved to the profile store (prototype).");
+
+// ---- palette -----------------------------------------------------------
+function renderPalette() {
+  const q = $("psearch").value.trim().toLowerCase();
+  const list = $("plist"); list.replaceChildren();
+  let shown = 0;
+  for (const [cat, items] of CATALOG) {
+    const hits = items.filter(([name, tag]) => !q || (name + " " + tag + " " + cat).toLowerCase().includes(q));
+    if (!hits.length) continue;
+    shown += hits.length;
+    list.append(el("h3", {text: cat}), ...hits.map(([name, tag]) => el("button", {class: "pitem", "aria-label": `Add ${name}`, onclick: () => addNode(name, cat)}, el("span", {text: name}), el("small", {text: tag}))));
+  }
+  $("pnone").hidden = shown > 0;
+}
+let added = 0;
+function addNode(name, cat) {
+  if (name === "Sticky Note") { toast("Sticky note added (prototype keeps one)."); return; }
+  added++;
+  const community = cat === "Community";
+  nodes.push({id: "add" + added, title: name, type: "added", x: 60 + (added % 6) * 40, y: 400 + (added % 3) * 4, ins: cat === "Triggers" ? 0 : 1, outs: name === "IF" ? ["true", "false"] : ["main"], state: community ? "blocked" : "idle", community, reason: community ? "Blocked: sandbox unavailable. Docker image missing or Bun not found; this node cannot run." : undefined, params: {}});
+  renderCanvas(); toast(`Added ${name}.`);
+}
+$("psearch").oninput = renderPalette;
+
+// ---- data views --------------------------------------------------------
+function dataView(items, mode) {
+  const box = el("div");
+  if (mode === "json") box.append(el("pre", {text: JSON.stringify(items, null, 2)}));
+  else if (mode === "schema") {
+    const keys = {};
+    items.forEach((it) => Object.entries(it).forEach(([k, v]) => { keys[k] = Array.isArray(v) ? "array" : typeof v; }));
+    box.append(el("table", {}, ...Object.entries(keys).map(([k, t]) => el("tr", {}, el("th", {text: k}), el("td", {text: t})))));
+  } else {
+    const cols = [...new Set(items.flatMap(Object.keys))];
+    box.append(el("table", {}, el("tr", {}, ...cols.map((c) => el("th", {text: c}))), ...items.map((it) => el("tr", {}, ...cols.map((c) => el("td", {text: typeof it[c] === "object" ? JSON.stringify(it[c]) : String(it[c])}))))));
+  }
+  return box;
+}
+function dataPanel(items, label) {
+  const wrap = el("div");
+  const out = el("div");
+  const sw = el("div", {class: "row", role: "group", "aria-label": "Data view"});
+  let mode = "table";
+  const draw = () => { out.replaceChildren(dataView(items, mode)); sw.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.m === mode)); };
+  for (const m of ["table", "json", "schema"]) sw.append(el("button", {"data-m": m, text: m[0].toUpperCase() + m.slice(1), onclick: () => { mode = m; draw(); }}));
+  wrap.append(el("div", {class: "muted", text: `${label}: ${items.length} item${items.length === 1 ? "" : "s"}`}), sw, el("div", {style: "height:8px"}), out);
+  draw(); return wrap;
+}
+
+// ---- NDV ---------------------------------------------------------------
+let ndvTab = "params";
+function openNode(id) {
+  selected = id; ndvTab = "params"; $("ndv").hidden = false;
+  renderCanvas(); renderNdv();
+  $("ndv-title").focus?.();
+}
+function closeNdv() { $("ndv").hidden = true; const prev = selected; selected = null; renderCanvas(); document.querySelector(`[data-id="${prev}"]`)?.focus(); }
+$("ndv-close").onclick = closeNdv;
+function renderNdv() {
+  const n = byId(selected); if (!n) return;
+  $("ndv-title").textContent = n.title;
+  $("ndv-sub").textContent = `${n.type} · state: ${n.state}`;
+  ["params", "input", "output"].forEach((t) => { const b = $("nt-" + t); b.setAttribute("aria-selected", t === ndvTab); b.tabIndex = t === ndvTab ? 0 : -1; });
+  const body = $("ndv-body"); body.replaceChildren();
+  body.setAttribute("aria-labelledby", "nt-" + ndvTab);
+  if (ndvTab === "params") {
+    if (n.reason) body.append(el("div", {class: "reason", text: n.reason}));
+    if (n.unresolved) body.append(el("div", {class: "reason", text: "Downstream branch (Set tier) is blocked; other branches run normally."}));
+    for (const [k, v] of Object.entries(n.params)) {
+      const id = `p-${k}`;
+      body.append(el("div", {class: "field"}, el("label", {for: id, text: k}), el("input", {id, value: v, ...(n.unresolved ? {readonly: ""} : {})})));
+    }
+    if (n.unresolved) body.append(el("p", {class: "muted", text: "Parameters are read only and preserved verbatim."}));
+    body.append(settings(n));
+  } else if (ndvTab === "input") {
+    body.append(n.ins === 0 ? el("p", {class: "muted", text: "Triggers have no input."}) : dataPanel(ITEMS, "Input"));
+  } else {
+    body.append(n.state === "blocked" || n.state === "idle" ? el("p", {class: "muted", text: "No output: node has not run."}) : dataPanel(ITEMS.slice(0, n.outs.length > 1 ? 2 : 3), "Output" + (n.pinned ? " (pinned)" : "")));
+    if (n.pinned) body.append(el("button", {text: "Unpin data", onclick: () => { n.pinned = false; renderCanvas(); renderNdv(); }}));
+  }
+}
+function settings(n) {
+  const d = el("details", {open: ""}, el("summary", {text: "Settings"}));
+  const check = (label, key) => el("div", {class: "field"}, el("label", {}, el("input", {type: "checkbox", ...(n[key] ? {checked: ""} : {}), onchange: (e) => { n[key] = e.target.checked; }}), " " + label));
+  const onError = el("select", {id: "onerror", "aria-label": "On error"}, ...[["stop", "Stop workflow"], ["continue", "Continue"], ["error", "Continue (using error output)"]].map(([v, t]) => el("option", {value: v, text: t, ...((n.onError || "stop") === v ? {selected: ""} : {})})));
+  onError.onchange = () => {
+    n.onError = onError.value;
+    const has = n.outs.includes("error");
+    if (n.onError === "error" && !has) n.outs.push("error");
+    if (n.onError !== "error" && has) { wires = wires.filter(([f, oi]) => !(f === n.id && n.outs[oi] === "error")); n.outs = n.outs.filter((o) => o !== "error"); }
+    if (n.onError === "error" && n.id === "http" && !wires.some(([f, oi]) => f === "http" && n.outs[oi] === "error")) wires.push(["http", n.outs.indexOf("error"), "notify", 0]);
+    renderCanvas();
+  };
+  d.append(
+    check("Retry on fail", "retry"),
+    el("div", {class: "field"}, el("label", {for: "tries", text: "Max tries / wait between (ms)"}), el("input", {id: "tries", value: "3 / 1000"})),
+    check("Always output data", "always"),
+    el("div", {class: "field"}, el("label", {for: "onerror", text: "On error"}), onError),
+    el("div", {class: "field"}, el("label", {for: "notes", text: "Notes"}), el("textarea", {id: "notes", rows: "2"})),
+    el("div", {class: "muted", text: `typeVersion: ${n.unresolved ? "2 (not installed)" : "1"}`})
+  );
+  return d;
+}
+
+// tab keyboard (roving, arrow keys)
+function tabKeys(listEl, onSelect) {
+  listEl.addEventListener("keydown", (e) => {
+    const tabs = [...listEl.querySelectorAll('[role=tab]')];
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0 || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const next = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : (i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[next].focus(); onSelect(tabs[next]);
+  });
+  listEl.addEventListener("click", (e) => { const t = e.target.closest("[role=tab]"); if (t) onSelect(t); });
+}
+tabKeys(document.querySelector("#ndv [role=tablist]"), (t) => { ndvTab = t.id.slice(3); renderNdv(); });
+
+// ---- editor / executions ----------------------------------------------
+function showView(exec) {
+  $("canvasview").hidden = exec; $("execview").hidden = !exec; $("legend").hidden = exec;
+  $("tab-editor").setAttribute("aria-selected", !exec); $("tab-exec").setAttribute("aria-selected", exec);
+  $("tab-editor").tabIndex = exec ? -1 : 0; $("tab-exec").tabIndex = exec ? 0 : -1;
+  if (exec) { $("ndv").hidden = true; renderExecutions(); }
+}
+tabKeys(document.querySelector(".switch"), (t) => showView(t.id === "tab-exec"));
+function renderExecutions() {
+  const list = $("exlist"); list.replaceChildren();
+  EXECUTIONS.forEach((ex) => list.append(el("button", {class: "li", "data-ex": ex.id, onclick: () => selectExec(ex)}, el("span", {class: "st " + ex.status, text: ex.status}), el("span", {text: ` ${ex.id}`}), el("div", {class: "muted", text: `${ex.when} · ${ex.dur}`}))));
+}
+function selectExec(ex) {
+  $("exlist").querySelectorAll(".li").forEach((b) => b.setAttribute("aria-current", b.dataset.ex === ex.id));
+  const box = $("exnodes"); box.replaceChildren();
+  ex.nodes.forEach(([name, status, count, error]) => box.append(el("button", {class: "li", "data-exnode": name, onclick: () => selectExecNode(ex, name, status, count, error)}, el("div", {text: name}), el("span", {class: "st " + status, text: status}))));
+  $("exdata").textContent = "Select a node to inspect its input and output.";
+}
+function selectExecNode(ex, name, status, count, error) {
+  $("exnodes").querySelectorAll(".li").forEach((b) => b.setAttribute("aria-current", b.dataset.exnode === name));
+  const d = $("exdata"); d.replaceChildren(el("h3", {style: "margin-top:0", text: `${name} (${ex.id})`}));
+  if (error) d.append(el("div", {class: "reason", role: "alert", text: error}));
+  d.append(el("h4", {text: "Input"}), dataPanel(ITEMS, "Input"), el("h4", {text: "Output"}), count ? dataPanel(ITEMS.slice(0, count), "Output") : el("p", {class: "muted", text: "No output."}));
+}
+
+// ---- credential editor -------------------------------------------------
+const CRED_SCHEMA = {
+  header: [["name", "Header name", false, "Authorization"], ["value", "Header value", true]],
+  bearer: [["token", "Token", true]],
+  basic: [["user", "User", false], ["password", "Password", true]],
+  query: [["name", "Query parameter", false, "api_key"], ["value", "Value", true]],
+};
+let savedCred = false;
+function renderCred() {
+  const f = $("cred-form"); f.replaceChildren();
+  f.append(el("div", {class: "field"}, el("label", {for: "cred-name", text: "Credential name"}), el("input", {id: "cred-name", value: "Leads API"})));
+  for (const [key, label, secret, def] of CRED_SCHEMA[$("cred-kind").value]) {
+    f.append(el("div", {class: "field"}, el("label", {for: "cf-" + key, text: label + (secret ? " (secret)" : "")}),
+      el("input", {id: "cf-" + key, name: key, type: secret ? "password" : "text", autocomplete: "off", value: def || "", ...(secret && savedCred ? {placeholder: "••••••••  stored, cannot be revealed"} : {})})));
+  }
+}
+$("cred-kind").onchange = () => { savedCred = false; renderCred(); };
+$("cred-save").onclick = () => {
+  savedCred = true; renderCred();
+  $("cred-note").textContent = "Saved. The secret was sent to host storage and cleared from this form; it is never shown again. Re-enter it to replace it.";
+};
+$("btn-cred").onclick = () => { renderCred(); $("dlg-cred").showModal(); };
+
+// ---- import / export ---------------------------------------------------
+const SAMPLE = JSON.stringify({
+  name: "Imported lead flow",
+  nodes: [
+    {id: "1", name: "Manual", type: "n8n-nodes-base.manualTrigger", typeVersion: 1, position: [0, 0], parameters: {}},
+    {id: "2", name: "Fetch", type: "n8n-nodes-base.httpRequest", typeVersion: 4, position: [200, 0], parameters: {url: "https://api.example.test"}, futureField: {keep: true}},
+    {id: "3", name: "Ship", type: "n8n-nodes-vendor.shipper", typeVersion: 1, position: [400, 0], parameters: {x: 1}},
+  ],
+  connections: {Manual: {main: [[{node: "Fetch", type: "main", index: 0}]]}},
+  pinData: {}, settings: {executionOrder: "v1"}, meta: {templateId: "42"},
+}, null, 2);
+$("io-text").value = SAMPLE;
+const KNOWN_NODE_KEYS = new Set(["id", "name", "type", "typeVersion", "position", "parameters", "credentials", "disabled", "notes"]);
+const KNOWN_TOP_KEYS = new Set(["name", "nodes", "connections", "settings", "pinData", "staticData"]);
+function preview() {
+  const r = $("io-result"); $("io-apply").disabled = true;
+  try {
+    const wf = JSON.parse($("io-text").value);
+    if (!Array.isArray(wf.nodes)) throw new Error("missing nodes array");
+    const unresolved = wf.nodes.filter((n) => !KNOWN.has(n.type)).length;
+    let unknown = Object.keys(wf).filter((k) => !KNOWN_TOP_KEYS.has(k)).length;
+    wf.nodes.forEach((n) => { unknown += Object.keys(n).filter((k) => !KNOWN_NODE_KEYS.has(k)).length; });
+    r.textContent = `${wf.nodes.length} nodes, ${unresolved} unresolved, ${unknown} unknown fields preserved`;
+    r.style.color = "var(--success)"; $("io-apply").disabled = false;
+  } catch (e) { r.textContent = "Cannot import: " + e.message; r.style.color = "var(--error)"; }
+}
+$("io-preview").onclick = preview;
+$("io-apply").onclick = () => { toast("Imported (prototype: graph not replaced)."); $("dlg-io").close(); };
+const drop = $("drop");
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", async (e) => {
+  e.preventDefault(); drop.classList.remove("over");
+  const file = e.dataTransfer.files[0]; if (file) { $("io-text").value = await file.text(); preview(); }
+});
+function exportJson() {
+  const out = {
+    name: $("wfname").value,
+    nodes: nodes.map((n) => ({id: n.id, name: n.title, type: n.type, typeVersion: n.unresolved ? 2 : 1, position: [n.x, n.y], parameters: n.params})),
+    connections: wires.reduce((acc, [f, oi, t]) => { const fn = byId(f).title; (acc[fn] ??= {main: []}).main[oi] = [{node: byId(t).title, type: "main", index: 0}]; return acc; }, {}),
+    settings: {executionOrder: "v1"},
+  };
+  return JSON.stringify(out, null, 2);
+}
+tabKeys(document.querySelector("#dlg-io [role=tablist]"), (t) => {
+  const exp = t.id === "io-t-export";
+  $("io-t-import").setAttribute("aria-selected", !exp); $("io-t-export").setAttribute("aria-selected", exp);
+  $("io-t-import").tabIndex = exp ? -1 : 0; $("io-t-export").tabIndex = exp ? 0 : -1;
+  $("io-import").hidden = exp; $("io-export").hidden = !exp;
+  if (exp) $("io-out").value = exportJson();
+});
+$("btn-io").onclick = () => $("dlg-io").showModal();
+document.querySelectorAll(".dlg-close").forEach((b) => b.onclick = () => b.closest("dialog").close());
+
+// ---- global keys -------------------------------------------------------
+document.addEventListener("keydown", (e) => {
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (e.key === "/" && !typing) { e.preventDefault(); $("psearch").focus(); }
+  else if (e.key === "Escape" && !document.querySelector("dialog[open]") && !$("ndv").hidden) closeNdv();
+  else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) startRun();
+  else if ((e.key === "s" || e.key === "S") && !typing && !e.ctrlKey && !e.metaKey) cancelRun();
+});
+
+renderPalette(); renderCanvas(); setZoom(1);
+</script>
+</body>
+</html>
