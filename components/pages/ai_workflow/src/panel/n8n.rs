@@ -1,10 +1,15 @@
+use std::collections::{BTreeMap, HashMap};
+
+use editor::{Editor, EditorEvent};
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
-    KeyContext, KeyDownEvent, ParentElement, Render, SharedString, Styled, Window, actions, div,
-    prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyBinding, KeyContext, ParentElement, Render, SharedString, Styled, Subscription, Window,
+    actions, div, prelude::*, px,
 };
 use ui::{Button, ButtonStyle, LabelSize, Typography, prelude::*};
-use workflow_core::Catalog;
+use uuid::Uuid;
+use workflow_core::validation::CredentialType;
+use workflow_core::{Catalog, Item, Node};
 
 use crate::{RunWorkflow, TogglePalette};
 
@@ -30,6 +35,10 @@ actions!(
     ]
 );
 
+mod ndv;
+pub use ndv::*;
+use ndv::{CELL_LIMIT, ITEM_WINDOW, NodeEditors, item_json_blocks, item_table, item_window, credential_form_rows};
+
 const SHELL_CONTEXT: &str = "AiWorkflowShell";
 
 pub fn bind_keys(cx: &mut App) {
@@ -46,6 +55,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("home", FitView, idle),
         KeyBinding::new("tab", CycleNode, idle),
         KeyBinding::new("escape", Dismiss, Some("AiWorkflowShell && !Editor")),
+        KeyBinding::new("escape", Dismiss, palette),
         KeyBinding::new(run_key, RunWorkflow, Some("AiWorkflowShell")),
         KeyBinding::new("up", MoveUp, palette),
         KeyBinding::new("down", MoveDown, palette),
@@ -76,10 +86,12 @@ impl NdvTab {
     ];
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ShellEvent {
     AddNode(String),
     FitView,
+    /// A node was edited in the detail panel. The panel owns persistence.
+    NodeChanged(Box<Node>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -155,9 +167,23 @@ pub struct WorkflowShell {
     pub palette_query: String,
     pub selected: Option<String>,
     pub ndv_tab: NdvTab,
+    pub item_view: ItemView,
+    pub expanded_run: Option<Uuid>,
     palette_highlight: usize,
     entries: Vec<PaletteEntry>,
     nodes: Vec<String>,
+    catalog: Catalog,
+    supplied_models: Vec<Node>,
+    models: BTreeMap<String, Node>,
+    runs: Vec<RunRecord>,
+    node_outputs: HashMap<String, Vec<Item>>,
+    credentials: Vec<CredentialChoice>,
+    credential_types: Vec<CredentialType>,
+    edit_error: Option<SharedString>,
+    palette_editor: Option<Entity<Editor>>,
+    focus_palette: bool,
+    node_editors: Option<NodeEditors>,
+    _subscriptions: Vec<Subscription>,
     focus_handle: FocusHandle,
 }
 
@@ -184,9 +210,23 @@ impl WorkflowShell {
             palette_query: String::new(),
             selected: None,
             ndv_tab: NdvTab::Parameters,
+            item_view: ItemView::Json,
+            expanded_run: None,
             palette_highlight: 0,
             entries,
             nodes: Vec::new(),
+            catalog: catalog.clone(),
+            supplied_models: Vec::new(),
+            models: BTreeMap::new(),
+            runs: Vec::new(),
+            node_outputs: HashMap::new(),
+            credentials: Vec::new(),
+            credential_types: Vec::new(),
+            edit_error: None,
+            palette_editor: None,
+            focus_palette: false,
+            node_editors: None,
+            _subscriptions: Vec::new(),
             focus_handle: cx.focus_handle(),
         }
     }
@@ -206,6 +246,7 @@ impl WorkflowShell {
 
     pub fn open_palette(&mut self, cx: &mut Context<Self>) {
         self.palette_open = true;
+        self.focus_palette = true;
         self.palette_query.clear();
         self.palette_highlight = 0;
         cx.notify();
@@ -271,31 +312,18 @@ impl WorkflowShell {
         cx.emit(ShellEvent::AddNode(node_type));
     }
 
-    // Typing is routed here, not to a shortcut, so letters like A and S extend the query.
-    pub fn type_into_palette(&mut self, text: &str, cx: &mut Context<Self>) {
-        if !self.palette_open {
-            return;
-        }
-        let mut query = self.palette_query.clone();
-        query.push_str(text);
-        self.set_palette_query(&query, cx);
-    }
-
-    fn backspace_palette(&mut self, cx: &mut Context<Self>) {
-        let mut query = self.palette_query.clone();
-        if query.pop().is_some() {
-            self.set_palette_query(&query, cx);
-        }
-    }
-
     pub fn select(&mut self, node_id: String, cx: &mut Context<Self>) {
         self.selected = Some(node_id);
         self.ndv_tab = NdvTab::Parameters;
+        self.node_editors = None;
+        self.edit_error = None;
         cx.notify();
     }
 
     pub fn deselect(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
+        self.node_editors = None;
+        self.edit_error = None;
         cx.notify();
     }
 
@@ -341,6 +369,55 @@ impl WorkflowShell {
         }
     }
 
+    fn single_line_editor(
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_text(text.to_string(), window, cx);
+            editor
+        })
+    }
+
+    /// Editors need a window, so they are created from render rather than in `new`.
+    fn ensure_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            let editor = match self.palette_editor.clone() {
+                Some(editor) => editor,
+                None => {
+                    let editor = Self::single_line_editor("", window, cx);
+                    editor.update(cx, |editor, cx| {
+                        editor.set_placeholder_text("Search nodes", window, cx)
+                    });
+                    let subscription = cx.subscribe(&editor, |shell, editor, event: &EditorEvent, cx| {
+                        if matches!(event, EditorEvent::BufferEdited) {
+                            let text = editor.read(cx).text(cx);
+                            if text != shell.palette_query {
+                                shell.palette_query = text;
+                                shell.palette_highlight = 0;
+                                cx.notify();
+                            }
+                        }
+                    });
+                    self._subscriptions.push(subscription);
+                    self.palette_editor = Some(editor.clone());
+                    editor
+                }
+            };
+            if editor.read(cx).text(cx) != self.palette_query {
+                let query = self.palette_query.clone();
+                editor.update(cx, |editor, cx| editor.set_text(query, window, cx));
+            }
+            if std::mem::take(&mut self.focus_palette) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        }
+
+        self.ensure_node_editors(window, cx);
+    }
+
     fn key_context(&self) -> KeyContext {
         let mut context = KeyContext::new_with_defaults();
         context.add(SHELL_CONTEXT);
@@ -353,6 +430,7 @@ impl WorkflowShell {
 
 impl Render for WorkflowShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_editors(window, cx);
         render_shell(self, window, cx)
     }
 }
@@ -385,24 +463,6 @@ pub fn render_shell(
         .on_action(cx.listener(|shell, _: &Dismiss, _, cx| shell.dismiss(cx)))
         .on_action(cx.listener(|shell, _: &CycleNode, _, cx| shell.cycle_node(cx)))
         .on_action(cx.listener(|_, _: &FitView, _, cx| cx.emit(ShellEvent::FitView)))
-        .on_key_down(cx.listener(|shell, event: &KeyDownEvent, _, cx| {
-            if !shell.palette_open {
-                cx.propagate();
-                return;
-            }
-            let keystroke = &event.keystroke;
-            if keystroke.key == "backspace" {
-                shell.backspace_palette(cx);
-            } else if let Some(text) = keystroke
-                .key_char
-                .as_ref()
-                .filter(|_| !keystroke.modifiers.control && !keystroke.modifiers.platform)
-            {
-                shell.type_into_palette(text, cx);
-            } else {
-                cx.propagate();
-            }
-        }))
         .child(render_top_bar(shell, cx))
         .child(
             h_flex()
@@ -413,7 +473,7 @@ pub fn render_shell(
                 })
                 .child(match shell.tab {
                     Tab::Editor => render_canvas_slot(shell, cx),
-                    Tab::Executions => render_executions(cx),
+                    Tab::Executions => render_executions(shell, cx),
                 })
                 .when(shell.selected.is_some(), |this| {
                     this.child(render_ndv(shell, cx))
@@ -462,11 +522,6 @@ fn render_top_bar(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
 fn render_palette(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> impl IntoElement {
     let colors = cx.theme().colors();
     let matches: Vec<&PaletteEntry> = shell.matching_entries().collect();
-    let query_label: SharedString = if shell.palette_query.is_empty() {
-        "Search nodes".into()
-    } else {
-        shell.palette_query.clone().into()
-    };
     v_flex()
         .w(px(220.0))
         .h_full()
@@ -475,14 +530,16 @@ fn render_palette(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
         .border_r_1()
         .border_color(colors.border)
         .child(Typography::new("Add node").size(LabelSize::Small))
-        .child(
-            div()
-                .px_2()
-                .py_1()
-                .border_1()
-                .border_color(colors.border_focused)
-                .child(Typography::new(query_label).size(LabelSize::Small)),
-        )
+        .when_some(shell.palette_editor.clone(), |this, editor| {
+            this.child(
+                div()
+                    .h(px(30.0))
+                    .px_2()
+                    .border_1()
+                    .border_color(colors.border_focused)
+                    .child(editor),
+            )
+        })
         .children(matches.iter().enumerate().map(|(index, entry)| {
             let node_type = entry.node_type.clone();
             let starts_group = index == 0 || matches[index - 1].category != entry.category;
@@ -547,69 +604,10 @@ fn render_canvas_slot(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) ->
         .into_any_element()
 }
 
-fn render_executions(_cx: &mut Context<WorkflowShell>) -> AnyElement {
-    v_flex()
-        .flex_1()
-        .h_full()
-        .p_2()
-        .gap_2()
-        .child(Typography::new("Executions").size(LabelSize::Small))
-        .child(
-            Typography::new("Execution history is not available in this panel yet.")
-                .size(LabelSize::XSmall)
-                .color(Color::Muted),
-        )
-        .into_any_element()
-}
-
-fn render_ndv(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> impl IntoElement {
-    let colors = cx.theme().colors();
-    let title: SharedString = shell.selected.clone().unwrap_or_default().into();
-    v_flex()
-        .w(px(280.0))
-        .h_full()
-        .p_2()
-        .gap_2()
-        .border_l_1()
-        .border_color(colors.border)
-        .child(
-            h_flex()
-                .justify_between()
-                .child(Typography::new(title).size(LabelSize::Small))
-                .child(
-                    Button::new("ndv-close", "Close")
-                        .on_click(cx.listener(|shell, _, _, cx| shell.deselect(cx))),
-                ),
-        )
-        .child(
-            h_flex()
-                .gap_1()
-                .children(NdvTab::ALL.into_iter().map(|(tab, label)| {
-                    Button::new(("ndv-tab", tab as usize), label)
-                        .style(if shell.ndv_tab == tab {
-                            ButtonStyle::Filled
-                        } else {
-                            ButtonStyle::Subtle
-                        })
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.set_ndv_tab(tab, cx)))
-                })),
-        )
-        .child(
-            Typography::new(format!(
-                "{} content arrives with the node detail view.",
-                NdvTab::ALL
-                    .iter()
-                    .find(|(tab, _)| *tab == shell.ndv_tab)
-                    .map_or("", |(_, label)| label)
-            ))
-            .size(LabelSize::XSmall)
-            .color(Color::Muted),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -635,6 +633,11 @@ mod tests {
             cx.set_global(settings);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
         });
+        let catalog = test_catalog();
+        cx.update(|cx| cx.new(|cx| WorkflowShell::new(&catalog, cx)))
+    }
+
+    fn test_catalog() -> Catalog {
         // The runtime catalog does not register the HTTP node yet, so the fixture adds it.
         let mut catalog = workflow_runtime::worker::runtime_catalog().expect("catalog");
         catalog
@@ -647,7 +650,7 @@ mod tests {
                 variable_ports: false,
             })
             .expect("http node");
-        cx.update(|cx| cx.new(|cx| WorkflowShell::new(&catalog, cx)))
+        catalog
     }
 
     #[gpui::test]
@@ -801,19 +804,257 @@ mod tests {
         );
     }
 
+    fn node(id: &str, node_type: &str, version: f64, parameters: serde_json::Value) -> workflow_core::Node {
+        workflow_core::Node {
+            id: id.into(),
+            label: id.into(),
+            node_type: node_type.into(),
+            version: 1,
+            type_version: version,
+            parameters,
+            on_error: workflow_core::OnError::Stop,
+            retry_on_fail: false,
+            always_output_data: false,
+            credential: None,
+            configuration: serde_json::json!({}),
+            x: 0.0,
+            y: 0.0,
+            ports: Vec::new(),
+            bindings: BTreeMap::new(),
+            worker: None,
+            policy: workflow_core::ExecutionPolicy::Automatic,
+            source: None,
+        }
+    }
+
+    fn http_node(parameters: serde_json::Value) -> workflow_core::Node {
+        node("http", "n8n-nodes-base.httpRequest", 4.0, parameters)
+    }
+
+    fn collect_events(
+        shell: &gpui::Entity<WorkflowShell>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Arc<std::sync::Mutex<Vec<ShellEvent>>>, gpui::Subscription) {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscription = cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(shell, move |_, event: &ShellEvent, _| {
+                if let Ok(mut events) = events.lock() {
+                    events.push(event.clone());
+                }
+            })
+        });
+        (events, subscription)
+    }
+
     #[gpui::test]
-    async fn typing_shortcut_letters_extends_palette_query(cx: &mut gpui::TestAppContext) {
+    async fn ndv_shows_unresolved_node_and_input_output(cx: &mut gpui::TestAppContext) {
         let shell = init_shell(cx);
         shell.update(cx, |shell, cx| {
-            shell.type_into_palette("a", cx);
-            assert!(shell.palette_query.is_empty());
+            shell.select("unknown".into(), cx);
+            let state = shell.ndv_state().expect("ndv");
+            assert!(state.error.is_some());
+            assert!(shell.ndv_input_is_available("unknown"));
+            shell.set_node_output("unknown", vec![workflow_core::item(json!({"ok":true}))], cx);
+            assert_eq!(shell.ndv_output("unknown").unwrap()[0].json["ok"], json!(true));
+        });
+    }
+
+    #[gpui::test]
+    async fn unresolved_node_is_read_only_with_raw_parameters(cx: &mut gpui::TestAppContext) {
+        let shell = init_shell(cx);
+        let (events, _subscription) = collect_events(&shell, cx);
+        shell.update(cx, |shell, cx| {
+            let params = json!({"mystery": {"deep": [1, 2]}});
+            shell.set_node_models(vec![node("x", "acme.unheard", 1.0, params.clone())], cx);
+            shell.select("x".into(), cx);
+            let state = shell.ndv_state().expect("ndv");
+            assert!(state.form.read_only);
+            assert!(state.form.fields.is_empty());
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(state.form.raw.as_deref().expect("raw"))
+                    .expect("json"),
+                params
+            );
+            assert!(state.error.expect("reason").contains("acme.unheard"));
+            assert!(shell.edit_parameter("x", "mystery", json!("changed"), cx).is_err());
+            assert_eq!(shell.node_model("x").expect("node").parameters, params);
+        });
+        cx.run_until_parked();
+        assert!(events.lock().expect("events").is_empty());
+    }
+
+    #[gpui::test]
+    async fn parameter_edit_preserves_unknown_keys(cx: &mut gpui::TestAppContext) {
+        let shell = init_shell(cx);
+        let (events, _subscription) = collect_events(&shell, cx);
+        shell.update(cx, |shell, cx| {
+            shell.set_node_models(
+                vec![http_node(json!({"url": "a", "retries": 2, "flag": true, "x-unknown": {"k": [1]}}))],
+                cx,
+            );
+            shell.select("http".into(), cx);
+            let state = shell.ndv_state().expect("ndv");
+            assert!(state.error.is_none() && !state.form.read_only);
+            let kinds: Vec<_> = state.form.fields.iter().map(|field| (field.key.as_str(), field.kind)).collect();
+            assert!(kinds.contains(&("url", ParameterKind::Text)));
+            assert!(kinds.contains(&("retries", ParameterKind::Number)));
+            assert!(kinds.contains(&("flag", ParameterKind::Toggle)));
+            assert!(kinds.contains(&("x-unknown", ParameterKind::Json)));
+            shell.edit_parameter_text("http", "url", "https://example.com", cx);
+            shell.edit_parameter_text("http", "retries", "5", cx);
+            shell.edit_parameter_text("http", "retries", "five", cx);
+            assert!(shell.edit_error.is_some());
+            let parameters = shell.node_model("http").expect("node").parameters.clone();
+            assert_eq!(
+                parameters,
+                json!({"url": "https://example.com", "retries": 5, "flag": true, "x-unknown": {"k": [1]}})
+            );
+        });
+        cx.run_until_parked();
+        assert!(!events.lock().expect("events").is_empty());
+    }
+
+    #[gpui::test]
+    async fn settings_edit_updates_node_fields_and_emits(cx: &mut gpui::TestAppContext) {
+        let shell = init_shell(cx);
+        let (events, _subscription) = collect_events(&shell, cx);
+        let credential = uuid::Uuid::new_v4();
+        shell.update(cx, |shell, cx| {
+            shell.set_node_models(vec![http_node(json!({}))], cx);
+            shell.set_on_error("http", workflow_core::OnError::ErrorOutput, cx);
+            shell.set_retry_on_fail("http", true, cx);
+            shell.set_always_output_data("http", true, cx);
+            shell.set_credential("http", Some(credential), cx);
+            shell.set_notes("http", "remember", cx);
+            let node = shell.node_model("http").expect("node");
+            assert_eq!(node.on_error, workflow_core::OnError::ErrorOutput);
+            assert!(node.retry_on_fail && node.always_output_data);
+            assert_eq!(node.credential, Some(credential));
+            assert_eq!(node.source.as_ref().expect("source")["notes"], json!("remember"));
+        });
+        cx.run_until_parked();
+        let events = events.lock().expect("events");
+        assert_eq!(events.len(), 5);
+        assert!(events.iter().all(|event| matches!(event, ShellEvent::NodeChanged(_))));
+    }
+
+    #[test]
+    fn binary_items_show_only_name_and_mime() {
+        let secret_artifact = uuid::Uuid::new_v4();
+        let mut with_binary = workflow_core::item(json!({"id": 1}));
+        with_binary.binary = Some(BTreeMap::from([(
+            "photo".to_string(),
+            workflow_core::BinaryRef { mime_type: "image/png".into(), artifact: secret_artifact },
+        )]));
+        let blocks = item_json_blocks(&[with_binary.clone()]);
+        assert!(blocks[0].contains("photo") && blocks[0].contains("image/png"));
+        assert!(!blocks[0].contains(&secret_artifact.to_string()));
+        let table = item_table(&[with_binary]);
+        assert!(table.rows[0].iter().any(|cell| cell == "photo (image/png)"));
+    }
+
+    #[test]
+    fn item_lists_are_windowed_and_values_clipped() {
+        let items: Vec<_> = (0..ITEM_WINDOW + 7).map(|index| workflow_core::item(json!({"n": index}))).collect();
+        let (shown, hidden) = item_window(&items);
+        assert_eq!((shown.len(), hidden), (ITEM_WINDOW, 7));
+        let huge = workflow_core::item(json!({"text": "x".repeat(100_000)}));
+        let table = item_table(&[huge.clone()]);
+        assert!(table.rows[0][0].chars().count() <= CELL_LIMIT + 1);
+        assert!(item_json_blocks(&[huge])[0].len() < 2 * CELL_LIMIT + 100);
+    }
+
+    #[test]
+    fn credential_form_masks_secret_fields_and_holds_no_values() {
+        use workflow_core::validation::{CredentialField, CredentialFieldKind, CredentialType, Injection};
+        let kind = CredentialType {
+            name: "httpHeaderAuth".into(),
+            fields: vec![
+                CredentialField { name: "name".into(), kind: CredentialFieldKind::Text, required: true },
+                CredentialField { name: "token".into(), kind: CredentialFieldKind::Secret, required: true },
+            ],
+            inject: Injection::Bearer,
+        };
+        let rows = credential_form_rows(&kind);
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].masked);
+        assert!(rows[1].masked && rows[1].display == "\u{2022}".repeat(8));
+        assert!(rows.iter().all(|row| row.display.is_empty() || row.masked));
+    }
+
+    fn seeded_runs() -> (uuid::Uuid, uuid::Uuid, Vec<RunRecord>) {
+        let (old, new) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let step = |label: &str, status, input: i64| NodeStep {
+            node: label.into(),
+            label: label.into(),
+            status,
+            input: Some(vec![workflow_core::item(json!({"in": input}))]),
+            output: Some(vec![workflow_core::item(json!({"out": input + 1}))]),
+        };
+        let runs = vec![
+            RunRecord { id: old, status: workflow_core::RunStatus::Succeeded, started_ms: 1_000, finished_ms: 1_450, error: None, steps: vec![step("A", workflow_core::RunStatus::Succeeded, 1)] },
+            RunRecord { id: new, status: workflow_core::RunStatus::Failed, started_ms: 5_000, finished_ms: 5_200, error: Some("boom".into()), steps: vec![step("A", workflow_core::RunStatus::Succeeded, 2), step("B", workflow_core::RunStatus::Failed, 3)] },
+        ];
+        (old, new, runs)
+    }
+
+    #[gpui::test]
+    async fn executions_list_shows_status_and_node_items(cx: &mut gpui::TestAppContext) {
+        let shell = init_shell(cx);
+        let (old, new, runs) = seeded_runs();
+        shell.update(cx, |shell, cx| {
+            shell.set_runs(runs, cx);
+            let rows = shell.execution_rows();
+            assert_eq!(rows.iter().map(|row| row.run).collect::<Vec<_>>(), vec![new, old]);
+            assert_eq!(rows[0].status, workflow_core::RunStatus::Failed);
+            assert_eq!((rows[0].duration_ms, rows[1].duration_ms), (200, 450));
+            let steps = shell.node_steps(new);
+            assert_eq!(steps.len(), 2);
+            assert_eq!(steps[1].0, "B");
+            assert_eq!(steps[1].1, workflow_core::RunStatus::Failed);
+            assert_eq!(steps[1].2.as_ref().expect("input")[0].json["in"], json!(3));
+            assert_eq!(steps[1].3.as_ref().expect("output")[0].json["out"], json!(4));
+            assert!(shell.node_steps(uuid::Uuid::new_v4()).is_empty());
+            shell.set_node_models(vec![http_node(json!({}))], cx);
+            assert!(input_items(shell, "B").is_some());
+            assert_eq!(output_items(shell, "B").expect("out")[0].json["out"], json!(4));
+        });
+    }
+
+    #[gpui::test]
+    async fn palette_editor_filters_and_blocks_shortcuts(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            bind_keys(cx);
+        });
+        let catalog = test_catalog();
+        let (shell, cx) = cx.add_window_view(|_, cx| WorkflowShell::new(&catalog, cx));
+        shell.update(cx, |shell, cx| {
+            shell.set_node_models(vec![http_node(json!({"url": "u"}))], cx);
             shell.open_palette(cx);
-            shell.type_into_palette("s", cx);
-            shell.type_into_palette("e", cx);
-            assert_eq!(shell.palette_query, "se");
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("s e t");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.palette_query, "set");
             assert!(shell.palette_open);
-            shell.backspace_palette(cx);
-            assert_eq!(shell.palette_query, "s");
+            assert!(!shell.palette_matches().is_empty());
+            assert!(shell.palette_matches().iter().all(|node| node.to_lowercase().contains("set")));
+        });
+        shell.update(cx, |shell, cx| shell.dismiss(cx));
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| shell.select("http".into(), cx));
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        let field = shell.read_with(cx, |shell, cx| shell.parameter_editor("url").expect("url editor").focus_handle(cx));
+        cx.update(|window, cx| window.focus(&field, cx));
+        cx.simulate_keystrokes("a");
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.palette_open);
+            assert_eq!(shell.node_model("http").expect("node").parameters["url"], json!("ua"));
         });
     }
 

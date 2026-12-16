@@ -1087,6 +1087,8 @@ impl WorkflowPanel {
                     cx.notify();
                 }
                 n8n::ShellEvent::FitView => {}
+                // The n8n document is not persisted from this panel yet (Task 16 owns graph editing).
+                n8n::ShellEvent::NodeChanged(_) => {}
             }
         });
         let mut panel = Self {
@@ -1411,8 +1413,16 @@ impl WorkflowPanel {
             .as_ref()
             .map(|graph| graph.nodes.iter().map(|node| node.id.clone()).collect())
             .unwrap_or_default();
-        self.shell
-            .update(cx, |shell, cx| shell.set_nodes(nodes, cx));
+        let models = self
+            .builder
+            .document
+            .as_ref()
+            .map(|graph| graph.nodes.clone())
+            .unwrap_or_default();
+        self.shell.update(cx, |shell, cx| {
+            shell.set_nodes(nodes, cx);
+            shell.set_node_models(models, cx);
+        });
         v_flex()
             .key_context(WORKFLOW_PANEL_KEY)
             .track_focus(&self.focus_handle)
