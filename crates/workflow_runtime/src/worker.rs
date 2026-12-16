@@ -8,6 +8,7 @@ mod bun;
 pub mod media;
 use crate::{
     Effect, Store, StoreError,
+    community::InstalledNode,
     artifacts::{ArtifactRef, Artifacts, Scope, scoped_file},
     broker::Broker,
     harness,
@@ -15,7 +16,7 @@ use crate::{
 };
 use agent_harness::{AgentEvent, CancellationToken, DoneStatus, Harness, PermissionMode, SkillRef};
 use anyhow::{Context, Result, ensure};
-pub(crate) use bun::is_normalizer;
+pub(crate) use bun::{is_normalizer, is_sandboxed};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -87,6 +88,40 @@ pub fn runtime_catalog() -> Result<workflow_core::Catalog> {
         catalog.register(kind, 1, adapters::ports(kind))?;
     }
     Ok(catalog)
+}
+
+fn apply_always_output_data(node: &Node, outputs: &mut Vec<NodeOutput>) {
+    if node.always_output_data && outputs.iter().all(|output| output.items.is_empty()) {
+        let empty = item(serde_json::json!({}));
+        match outputs.first_mut() {
+            Some(first) => first.items.push(empty),
+            None => outputs.push(NodeOutput {
+                port: "out".into(),
+                items: vec![empty],
+            }),
+        }
+    }
+}
+
+/// Builds the sandbox service for a community or Code node: resolves the installed
+/// package (digest-verified) and registers only its declared credential types with the broker.
+pub(crate) fn community_service(root: &Path, profile: Uuid, node: &Node) -> Result<Service> {
+    let mut broker = Broker::new(root, profile)?;
+    let installed = if node.node_type == bun::CODE_NODE {
+        None
+    } else {
+        let installed = crate::community::resolve(root, profile, &node.node_type)
+            .map_err(|_| WorkerError::Denied)?;
+        for credential_type in &installed.credentials {
+            broker.register_type(credential_type.clone());
+        }
+        Some(installed)
+    };
+    Ok(Service::Community {
+        broker,
+        docker: bun::docker_path()?.to_path_buf(),
+        installed,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
@@ -162,6 +197,8 @@ impl Grant {
                 && is_normalizer(&self.node)
                 && self.credential.is_none()
                 && self.endpoint.is_none()
+        } else if is_sandboxed(&self.node) {
+            self.trust == Trust::RequiresIsolation && self.endpoint.is_none()
         } else {
             self.trust == Trust::Trusted
         }
@@ -173,6 +210,7 @@ enum Adapter {
     Bun,
     External,
     Core,
+    Community,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -254,6 +292,13 @@ pub enum Service {
         static_data: StaticData,
         now_ms: i64,
     },
+    /// The Docker-isolated Bun sandbox for community and Code nodes. `docker` is the
+    /// launcher binary (production: `docker_path()`); `installed` is `None` for the Code node.
+    Community {
+        broker: Broker,
+        docker: PathBuf,
+        installed: Option<InstalledNode>,
+    },
 }
 
 impl Service {
@@ -320,6 +365,26 @@ impl Worker {
         if grant.node.node_type == "bun" {
             ensure!(matches!(self.service, Service::None), WorkerError::Denied);
             return Ok(Adapter::Bun);
+        }
+        if is_sandboxed(&grant.node) {
+            let Service::Community {
+                docker, installed, ..
+            } = &self.service
+            else {
+                return Err(WorkerError::Denied.into());
+            };
+            ensure!(
+                grant.trust == Trust::RequiresIsolation
+                    && grant.endpoint.is_none()
+                    && grant.credential == grant.node.credential
+                    && match installed {
+                        Some(installed) => installed.kind == grant.node.node_type,
+                        None => grant.node.node_type == bun::CODE_NODE,
+                    },
+                WorkerError::Denied
+            );
+            ensure!(docker.is_file(), WorkerError::IsolationUnavailable);
+            return Ok(Adapter::Community);
         }
         if adapters::supports(&grant.node.node_type) {
             self.authorize_adapter()?;
@@ -658,6 +723,9 @@ impl Worker {
         if matches!(adapter, Adapter::Core) {
             return self.run_core_job(execution).await;
         }
+        if matches!(adapter, Adapter::Community) {
+            return self.run_community_job(execution, cancel).await;
+        }
         let Adapter::Native(kind) = adapter else {
             execution.claim(Effect::Idempotent).await?;
             return self.normalize(execution.job, cancel).await;
@@ -815,24 +883,12 @@ impl Worker {
         };
         let mut outputs =
             workflow_core::nodes::run(&node.node_type, &node.parameters, inputs, &context)?;
-        if node.always_output_data && outputs.iter().all(|output| output.items.is_empty()) {
-            let empty = item(serde_json::json!({}));
-            match outputs.first_mut() {
-                Some(first) => first.items.push(empty),
-                None => outputs.push(NodeOutput {
-                    port: "out".into(),
-                    items: vec![empty],
-                }),
-            }
-        }
+        apply_always_output_data(node, &mut outputs);
         Ok(outputs)
     }
 
-    async fn run_core_job(&self, execution: &mut Execution<'_>) -> Result<Vec<ArtifactRef>> {
-        execution.claim(Effect::Idempotent).await?;
-        let job = execution.job;
-        let limit = self.grant.quota;
-        let mut remaining = limit;
+    async fn item_inputs(&self, job: &Job) -> Result<BTreeMap<String, Items>> {
+        let mut remaining = self.grant.quota;
         let mut inputs = BTreeMap::new();
         for (port, _, artifact) in &job.inputs {
             ensure!(
@@ -845,6 +901,13 @@ impl Worker {
                 serde_json::from_slice(&bytes).map_err(|_| WorkerError::InputUnavailable)?;
             inputs.insert(port.clone(), payload.items);
         }
+        Ok(inputs)
+    }
+
+    async fn run_core_job(&self, execution: &mut Execution<'_>) -> Result<Vec<ArtifactRef>> {
+        execution.claim(Effect::Idempotent).await?;
+        let job = execution.job;
+        let inputs = self.item_inputs(job).await?;
         let (outputs, error) = match self.run_core(&job.attempt, &inputs, &job.workflow) {
             Ok(outputs) => (outputs, false),
             Err(failure) if self.grant.node.on_error != OnError::Stop => (
@@ -856,6 +919,16 @@ impl Worker {
             ),
             Err(failure) => return Err(failure),
         };
+        self.write_item_outputs(execution, outputs, error).await
+    }
+
+    async fn write_item_outputs(
+        &self,
+        execution: &mut Execution<'_>,
+        outputs: Vec<NodeOutput>,
+        error: bool,
+    ) -> Result<Vec<ArtifactRef>> {
+        let limit = self.grant.quota;
         let mut artifacts = Vec::new();
         let mut ports = Vec::new();
         // An empty port stays unreported so the scheduler does not activate its branch.

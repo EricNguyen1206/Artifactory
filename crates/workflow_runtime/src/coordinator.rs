@@ -861,6 +861,11 @@ async fn dispatch(
             let (service, receiver) = Service::database(grant.endpoint.ok_or(WorkerError::Denied)?);
             (service, Some(receiver), None)
         }
+        _ if crate::worker::is_sandboxed(&grant.node) => (
+            crate::worker::community_service(root, profile, &grant.node)?,
+            None,
+            None,
+        ),
         _ if crate::worker::is_core_node(&grant.node) => {
             let service = Service::Core {
                 broker: Broker::new(root, profile)?,
