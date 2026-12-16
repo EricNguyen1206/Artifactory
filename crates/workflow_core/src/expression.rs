@@ -69,7 +69,10 @@ pub fn compile(raw: &Value) -> Result<Compiled> {
         });
         rest = &after[end + 2..];
     }
-    ensure!(!rest.contains("}}"), "Unbalanced `}}}}` in expression `{text}`");
+    ensure!(
+        !rest.contains("}}"),
+        "Unbalanced `}}}}` in expression `{text}`"
+    );
     if segments.is_empty() {
         return Ok(Compiled::Value(raw.clone()));
     }
@@ -134,9 +137,9 @@ pub fn render(compiled: &Compiled, scope: &Scope, script_results: &[Value]) -> R
             Segment::Text(text) => rendered.push_str(text),
             Segment::Path(steps) => rendered.push_str(&as_text(&resolve(steps, scope)?)),
             Segment::Script(source) => {
-                let result = script_results.get(script_index).ok_or_else(|| {
-                    anyhow::anyhow!("No script result for expression `{source}`")
-                })?;
+                let result = script_results
+                    .get(script_index)
+                    .ok_or_else(|| anyhow::anyhow!("No script result for expression `{source}`"))?;
                 rendered.push_str(&as_text(result));
                 script_index += 1;
             }
@@ -150,7 +153,12 @@ fn resolve(steps: &[PathStep], scope: &Scope) -> Result<Value> {
     let null = Value::Null;
     let (mut current, consumed) = match steps {
         [PathStep::Key(root), ..] if root == "$json" => (scope.json.unwrap_or(&null), 1),
-        [PathStep::Key(root), PathStep::Key(name), PathStep::Key(_), ..] if root == "$node" => {
+        [
+            PathStep::Key(root),
+            PathStep::Key(name),
+            PathStep::Key(_),
+            ..,
+        ] if root == "$node" => {
             let json = scope
                 .nodes
                 .get(name)
@@ -278,10 +286,29 @@ mod tests {
     fn expressions_resolve_paths_and_defer_scripts() -> Result<()> {
         let read = vec![item(json!({"rows":[{"id":7}]}))];
         let nodes = BTreeMap::from([("Read".to_string(), &read)]);
-        let scope = Scope { json: Some(&json!({"a":{"b":[1,2]}})), nodes: &nodes, parameters: &json!({}), now_ms: 0, execution_id: "e", workflow_name: "W" };
-        assert_eq!(evaluate(&compile(&json!("{{ $json.a.b[1] }}"))?, &scope)?, Outcome::Value(json!(2)));
-        assert_eq!(evaluate(&compile(&json!("x={{ $node[\"Read\"].json.rows[0].id }}"))?, &scope)?, Outcome::Value(json!("x=7")));
-        assert_eq!(evaluate(&compile(&json!("{{ $now.toISO() }}"))?, &scope)?, Outcome::NeedsScript(vec!["$now.toISO()".into()]));
+        let scope = Scope {
+            json: Some(&json!({"a":{"b":[1,2]}})),
+            nodes: &nodes,
+            parameters: &json!({}),
+            now_ms: 0,
+            execution_id: "e",
+            workflow_name: "W",
+        };
+        assert_eq!(
+            evaluate(&compile(&json!("{{ $json.a.b[1] }}"))?, &scope)?,
+            Outcome::Value(json!(2))
+        );
+        assert_eq!(
+            evaluate(
+                &compile(&json!("x={{ $node[\"Read\"].json.rows[0].id }}"))?,
+                &scope
+            )?,
+            Outcome::Value(json!("x=7"))
+        );
+        assert_eq!(
+            evaluate(&compile(&json!("{{ $now.toISO() }}"))?, &scope)?,
+            Outcome::NeedsScript(vec!["$now.toISO()".into()])
+        );
         assert!(compile(&json!("{{ unterminated ")).is_err());
         Ok(())
     }
@@ -290,16 +317,35 @@ mod tests {
     fn render_substitutes_script_results_in_order() -> Result<()> {
         let compiled = compile(&json!("{{ $now }} and {{ $today }}"))?;
         let nodes = BTreeMap::new();
-        let scope = Scope { json: None, nodes: &nodes, parameters: &json!({}), now_ms: 0, execution_id: "e", workflow_name: "W" };
-        assert_eq!(render(&compiled, &scope, &[json!(1), json!(2)])?, json!("1 and 2"));
+        let scope = Scope {
+            json: None,
+            nodes: &nodes,
+            parameters: &json!({}),
+            now_ms: 0,
+            execution_id: "e",
+            workflow_name: "W",
+        };
+        assert_eq!(
+            render(&compiled, &scope, &[json!(1), json!(2)])?,
+            json!("1 and 2")
+        );
         Ok(())
     }
 
     #[test]
     fn errors_name_the_expression() -> Result<()> {
         let nodes = BTreeMap::new();
-        let scope = Scope { json: Some(&json!({"a":1})), nodes: &nodes, parameters: &json!({}), now_ms: 0, execution_id: "e", workflow_name: "W" };
-        let message = evaluate(&compile(&json!("{{ $json.a[0] }}"))?, &scope).err().map(|error| error.to_string());
+        let scope = Scope {
+            json: Some(&json!({"a":1})),
+            nodes: &nodes,
+            parameters: &json!({}),
+            now_ms: 0,
+            execution_id: "e",
+            workflow_name: "W",
+        };
+        let message = evaluate(&compile(&json!("{{ $json.a[0] }}"))?, &scope)
+            .err()
+            .map(|error| error.to_string());
         assert!(message.is_some_and(|message| message.contains("$json.a[0]")));
         assert!(compile(&json!("{{ }}")).is_err());
         assert!(compile(&json!("a }} b")).is_err());
@@ -312,8 +358,18 @@ mod tests {
         let compiled = compile(&json!("{{ $json.a }} and {{ $now }} on {{ $json.b }}"))?;
         let nodes = BTreeMap::new();
         let json = json!({"a":1,"b":2});
-        let scope = Scope { json: Some(&json), nodes: &nodes, parameters: &json!({}), now_ms: 0, execution_id: "e", workflow_name: "W" };
-        assert_eq!(render(&compiled, &scope, &[json!(42)])?, json!("1 and 42 on 2"));
+        let scope = Scope {
+            json: Some(&json),
+            nodes: &nodes,
+            parameters: &json!({}),
+            now_ms: 0,
+            execution_id: "e",
+            workflow_name: "W",
+        };
+        assert_eq!(
+            render(&compiled, &scope, &[json!(42)])?,
+            json!("1 and 42 on 2")
+        );
         Ok(())
     }
 }

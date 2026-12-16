@@ -137,7 +137,7 @@ pub fn port_branch(port: &str) -> Option<u32> {
 
 /// n8n edges route by port name. Legacy Wu flow edges carry no produced port,
 /// so an attempt that reports none keeps the condition-based routing.
-fn port_taken(port: &str, outputs: &[OutputRef], errored: bool) -> bool {
+fn port_taken(port: &str, outputs: &[OutputRef], declared: &[String], errored: bool) -> bool {
     if port == "error" {
         return errored;
     }
@@ -151,7 +151,10 @@ fn port_taken(port: &str, outputs: &[OutputRef], errored: bool) -> bool {
         .iter()
         .filter_map(|output| port_branch(&output.port))
         .collect::<BTreeSet<_>>();
-    produced.is_empty() || produced.contains(&index)
+    // Migrated Wu nodes always declare `out` beside a text `output`, so `out`
+    // alone cannot tell them from n8n nodes; only they may omit output refs.
+    let legacy = declared.iter().any(|name| name == "output");
+    produced.contains(&index) || (produced.is_empty() && legacy)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -680,7 +683,9 @@ impl Scheduler {
                 error,
             } => {
                 let step = self.running(attempt)?;
-                if error && step.on_error == OnError::Stop {
+                if error && step.retry_on_fail && step.attempt.number < MAX_ATTEMPTS {
+                    self.retry(attempt)?;
+                } else if error && step.on_error == OnError::Stop {
                     if let Some(stop) = self.fail(attempt)? {
                         return Ok(stop);
                     }
@@ -729,6 +734,15 @@ impl Scheduler {
             return Ok(None);
         }
         let step = self.running(id)?;
+        if step.on_error != OnError::Stop {
+            step.state = State::Done {
+                condition: None,
+                outputs: vec![],
+                error: true,
+            };
+            self.resolve(id);
+            return Ok(None);
+        }
         step.state = State::Failed;
         let independent = step.attempt.async_parents.is_empty();
         self.resolve(id);
@@ -1109,7 +1123,13 @@ impl Scheduler {
                             EdgeBranch::OnTrue => condition == Some(true),
                             EdgeBranch::OnFalse => condition == Some(false),
                             EdgeBranch::Always => {
-                                condition != Some(false) && port_taken(port, outputs, error)
+                                condition != Some(false)
+                                    && port_taken(
+                                        port,
+                                        outputs,
+                                        &source.attempt.output_ports,
+                                        error,
+                                    )
                             }
                         }
                     {
@@ -1260,6 +1280,14 @@ mod schedule_branches {
     }
 
     fn error_plan(on_error: OnError, error_edge: bool) -> Result<ExecutionPlan> {
+        error_plan_with_retry(on_error, error_edge, false)
+    }
+
+    fn error_plan_with_retry(
+        on_error: OnError,
+        error_edge: bool,
+        retry_on_fail: bool,
+    ) -> Result<ExecutionPlan> {
         let mut graph = graph(
             &["http", "success", "recover"],
             &[("http", "success", Always)],
@@ -1267,6 +1295,7 @@ mod schedule_branches {
         let http = graph.nodes.first_mut().context("http")?;
         http.node_type = "http".into();
         http.on_error = on_error;
+        http.retry_on_fail = retry_on_fail;
         http.ports = crate::n8n::n8n_ports("http", 1);
         if error_edge {
             graph.edges.push(crate::Edge {
@@ -1464,6 +1493,176 @@ mod schedule_branches {
         assert!(!commands.iter().any(
             |command| matches!(command, Command::Dispatch(attempt) if attempt.node == "recover")
         ));
+        Ok(())
+    }
+
+    fn dispatched_nodes(commands: &[Command]) -> Vec<&str> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Dispatch(attempt) => Some(attempt.node.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn output_on(port: &str) -> OutputRef {
+        OutputRef {
+            id: Uuid::new_v4(),
+            port: port.into(),
+            revision: 1,
+        }
+    }
+
+    #[test]
+    fn error_output_retry_succeeds_on_second_attempt() -> Result<()> {
+        let plan = error_plan_with_retry(OnError::ErrorOutput, true, true)?;
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan)?;
+        let first = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        let commands = scheduler.advance(failed_attempt(first), 4)?;
+        assert_eq!(attempt_number(&commands)?, 2);
+        assert_eq!(dispatched_nodes(&commands), ["http"]);
+        let second = dispatch(&commands, "http")?;
+        let commands = scheduler.advance(
+            RunEvent::Succeeded {
+                attempt: second,
+                condition: None,
+                outputs: vec![output_on("out")],
+                error: false,
+            },
+            4,
+        )?;
+        assert_eq!(dispatched_nodes(&commands), ["success"]);
+        Ok(())
+    }
+
+    #[test]
+    fn error_output_retry_exhausted_routes_to_error_port() -> Result<()> {
+        let plan = error_plan_with_retry(OnError::ErrorOutput, true, true)?;
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan)?;
+        let mut attempt = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        for expected in 2..=3 {
+            let commands = scheduler.advance(failed_attempt(attempt), 4)?;
+            assert_eq!(attempt_number(&commands)?, expected);
+            attempt = dispatch(&commands, "http")?;
+        }
+        let commands = scheduler.advance(failed_attempt(attempt), 4)?;
+        assert_eq!(dispatched_nodes(&commands), ["recover"]);
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, Command::Finish(RunStatus::Failed)))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn error_output_failed_event_routes_to_error_port() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_error_output()?)?;
+        let first = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        let commands = scheduler.advance(RunEvent::Failed(first), 4)?;
+        assert_eq!(dispatched_nodes(&commands), ["recover"]);
+        Ok(())
+    }
+
+    #[test]
+    fn stop_with_retry_exhausted_still_fails() -> Result<()> {
+        let plan = error_plan_with_retry(OnError::Stop, false, true)?;
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan)?;
+        let mut attempt = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        for _ in 2..=3 {
+            attempt = dispatch(&scheduler.advance(failed_attempt(attempt), 4)?, "http")?;
+        }
+        let commands = scheduler.advance(failed_attempt(attempt), 4)?;
+        assert_eq!(commands.last(), Some(&Command::Finish(RunStatus::Failed)));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_node_without_ports_activates_out_edge() -> Result<()> {
+        let graph = graph(&["legacy", "next"], &[("legacy", "next", Always)])?;
+        let plan = validate(&graph, &Catalog::default())?;
+        let mut run = Scheduler::new(Uuid::new_v4(), plan)?;
+        let first = dispatch(&run.advance(RunEvent::Start, 4)?, "legacy")?;
+        let commands = run.advance(success(first), 4)?;
+        assert_eq!(dispatched_nodes(&commands), ["next"]);
+        Ok(())
+    }
+
+    #[test]
+    fn declared_ports_without_output_activate_no_branch() -> Result<()> {
+        let mut graph = graph(
+            &["branch", "left", "right"],
+            &[("branch", "left", Always), ("branch", "right", Always)],
+        )?;
+        graph.edges[1].from.port = "out1".into();
+        let branch = graph.nodes.first_mut().context("branch")?;
+        branch.node_type = "branch".into();
+        branch.ports = crate::n8n::n8n_ports("branch", 2);
+        let mut catalog = Catalog::default();
+        catalog.register_node(crate::validation::NodeSchema {
+            node_type: "branch".into(),
+            versions: 1..=1,
+            ports: crate::n8n::n8n_ports("branch", 2),
+            credentials: vec![],
+            error_output: false,
+        })?;
+        let mut run = Scheduler::new(Uuid::new_v4(), validate(&graph, &catalog)?)?;
+        let first = dispatch(&run.advance(RunEvent::Start, 4)?, "branch")?;
+        let commands = run.advance(success(first), 4)?;
+        assert!(dispatched_nodes(&commands).is_empty());
+        Ok(())
+    }
+
+    fn cycle_graph(resolved: bool) -> Result<GraphV2> {
+        let mut graph = graph(
+            &["first", "second", "third"],
+            &[
+                ("first", "second", Always),
+                ("second", "third", Always),
+                ("third", "first", Always),
+            ],
+        )?;
+        if !resolved {
+            graph.nodes.first_mut().context("first")?.node_type = "unresolved".into();
+        }
+        Ok(graph)
+    }
+
+    #[test]
+    fn cycle_through_blocked_node_finishes_blocked() -> Result<()> {
+        let plan = validate(&cycle_graph(false)?, &Catalog::default())?;
+        assert!(plan.loop_edges.is_empty());
+        let mut run = Scheduler::new(Uuid::new_v4(), plan)?;
+        let commands = run.advance(RunEvent::Start, 4)?;
+        assert_eq!(commands.last(), Some(&Command::Finish(RunStatus::Blocked)));
+        Ok(())
+    }
+
+    #[test]
+    fn cycle_without_blocked_node_is_rejected() -> Result<()> {
+        let error = validate(&cycle_graph(true)?, &Catalog::default())
+            .expect_err("cycle")
+            .to_string();
+        assert!(error.contains("circular dependency"));
+        Ok(())
+    }
+
+    #[test]
+    fn loop_edges_agree_with_graph_edges_beside_blocked_cycle() -> Result<()> {
+        let mut graph = graph(
+            &["gate", "body", "unknown", "other"],
+            &[("gate", "body", OnTrue), ("body", "gate", Always)],
+        )?;
+        graph.nodes.get_mut(2).context("unknown")?.node_type = "unresolved".into();
+        let plan = validate(&graph, &Catalog::default())?;
+        assert!(plan.blocked.contains("unknown"));
+        assert!(!plan.loop_edges.is_empty());
+        assert!(
+            plan.loop_edges
+                .iter()
+                .all(|id| plan.graph.edges.iter().any(|edge| &edge.id == id))
+        );
         Ok(())
     }
 

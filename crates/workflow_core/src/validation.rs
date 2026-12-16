@@ -178,7 +178,11 @@ impl Catalog {
             .iter()
             .any(|port| port.name == "error" && port.direction == PortDirection::Output);
         if error_output && node.on_error == OnError::ErrorOutput {
-            ensure!(has_error, "{}.error: keep the declared error output", node.id);
+            ensure!(
+                has_error,
+                "{}.error: keep the declared error output",
+                node.id
+            );
         }
         // An imported error port on a schema without error support stays as
         // user data instead of failing validation.
@@ -440,7 +444,7 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
     }
     // Cycle detection runs over the full edge set so loop_edges always agrees
     // with plan.graph.edges, including back-edges behind a blocked node.
-    let loop_edges = check_cycles(&nodes, &graph.edges, &producers)?;
+    let loop_edges = check_cycles(&nodes, &graph.edges, &producers, &blocked)?;
     Ok(ExecutionPlan {
         graph,
         producers,
@@ -471,6 +475,7 @@ fn check_cycles(
     nodes: &Nodes<'_>,
     edges: &[Edge],
     producers: &[(Endpoint, Endpoint)],
+    blocked: &HashSet<String>,
 ) -> Result<HashSet<String>> {
     let mut flow = Links::new();
     for edge in edges.iter().filter(|edge| edge.kind == EdgeKind::Flow) {
@@ -524,6 +529,13 @@ fn check_cycles(
             .get(source.node.as_str())
             .is_some_and(|count| *count > 0)
             && reachable(&links, &target.node, &source.node)
+            // A cycle through an unresolved node can never run; the run
+            // finishes Blocked instead of the whole graph failing to validate.
+            && !links.keys().any(|node| {
+                blocked.contains(*node)
+                    && reachable(&links, &target.node, node)
+                    && reachable(&links, node, &source.node)
+            })
     }) {
         anyhow::bail!(
             "{}.{}: remove the circular dependency on {}.{} or route feedback through a bounded loop gate",
@@ -825,10 +837,7 @@ mod tests {
         assert!(plan.blocked.is_empty());
         assert_eq!(
             plan.producers,
-            vec![(
-                endpoint("source", "output"),
-                endpoint("target", "in")
-            )]
+            vec![(endpoint("source", "output"), endpoint("target", "in"))]
         );
         Ok(())
     }

@@ -91,12 +91,7 @@ fn ports(inputs: &BTreeMap<String, Items>) -> Vec<(usize, &Items)> {
 
 /// Core nodes run in the coordinator, so a JS expression cannot be evaluated
 /// here and must be rejected instead of silently yielding nothing.
-fn resolve(
-    raw: &Value,
-    item: &Item,
-    parameters: &Value,
-    context: &RunContext,
-) -> Result<Value> {
+fn resolve(raw: &Value, item: &Item, parameters: &Value, context: &RunContext) -> Result<Value> {
     let nodes: BTreeMap<String, &Items> = BTreeMap::new();
     let scope = Scope {
         json: Some(&item.json),
@@ -146,7 +141,10 @@ fn set(parameters: &Value, inputs: &[Item], context: &RunContext) -> Result<Vec<
             input.json.clone()
         };
         for field in &fields {
-            let value = coerce(resolve(&field.value, input, parameters, context)?, field.kind)?;
+            let value = coerce(
+                resolve(&field.value, input, parameters, context)?,
+                field.kind,
+            )?;
             set_path(&mut json, &field.name, value)?;
         }
         outputs.push(Item {
@@ -245,7 +243,9 @@ fn coerce(value: Value, kind: FieldKind) -> Result<Value> {
         },
         FieldKind::Boolean => match &value {
             Value::Bool(_) => Ok(value),
-            Value::String(text) if text == "true" || text == "false" => Ok(Value::Bool(text == "true")),
+            Value::String(text) if text == "true" || text == "false" => {
+                Ok(Value::Bool(text == "true"))
+            }
             other => bail!("Set node value `{other}` is not a boolean"),
         },
         FieldKind::Literal => Ok(value),
@@ -255,8 +255,13 @@ fn coerce(value: Value, kind: FieldKind) -> Result<Value> {
 fn set_path(json: &mut Value, path: &str, value: Value) -> Result<()> {
     ensure!(!path.is_empty(), "Set node field has an empty name");
     let mut parts: Vec<&str> = path.split('.').collect();
-    let last = parts.pop().with_context(|| format!("Set node field `{path}` is empty"))?;
-    ensure!(!last.is_empty(), "Set node field `{path}` ends with an empty segment");
+    let last = parts
+        .pop()
+        .with_context(|| format!("Set node field `{path}` is empty"))?;
+    ensure!(
+        !last.is_empty(),
+        "Set node field `{path}` ends with an empty segment"
+    );
     if !json.is_object() {
         *json = Value::Object(Default::default());
     }
@@ -269,7 +274,9 @@ fn set_path(json: &mut Value, path: &str, value: Value) -> Result<()> {
         let object = cursor
             .as_object_mut()
             .with_context(|| format!("Set node field `{path}` is not an object"))?;
-        cursor = object.entry(part).or_insert_with(|| Value::Object(Default::default()));
+        cursor = object
+            .entry(part)
+            .or_insert_with(|| Value::Object(Default::default()));
         if !cursor.is_object() {
             *cursor = Value::Object(Default::default());
         }
@@ -350,10 +357,7 @@ fn fallback(parameters: &Value) -> Fallback {
         .or_else(|| parameters.get("fallbackOutput"));
     match raw {
         Some(Value::String(text)) if text == "none" => Fallback::Drop,
-        Some(Value::String(text)) => text
-            .trim()
-            .parse()
-            .map_or(Fallback::Last, Fallback::Port),
+        Some(Value::String(text)) => text.trim().parse().map_or(Fallback::Last, Fallback::Port),
         Some(Value::Number(number)) => number
             .as_u64()
             .and_then(|index| usize::try_from(index).ok())
@@ -364,7 +368,10 @@ fn fallback(parameters: &Value) -> Fallback {
 
 fn switch_rules(parameters: &Value) -> Vec<(usize, Vec<Check>, Combinator)> {
     let mut rules = Vec::new();
-    if let Some(entries) = parameters.pointer("/rules/values").and_then(Value::as_array) {
+    if let Some(entries) = parameters
+        .pointer("/rules/values")
+        .and_then(Value::as_array)
+    {
         for (index, entry) in entries.iter().enumerate() {
             let (checks, combinator) = checks(entry);
             rules.push((index, checks, combinator));
@@ -441,7 +448,12 @@ fn merge_by_fields(parameters: &Value, ports: &[(usize, &Items)]) -> Result<Item
     for input in ports.iter().flat_map(|(_, items)| items.iter()) {
         let key: Vec<String> = fields
             .iter()
-            .map(|field| input.json.get(*field).map_or(String::new(), Value::to_string))
+            .map(|field| {
+                input
+                    .json
+                    .get(*field)
+                    .map_or(String::new(), Value::to_string)
+            })
             .collect();
         match merged.iter_mut().find(|(existing, _)| *existing == key) {
             Some((_, target)) => merge_objects(&mut target.json, &input.json),
@@ -454,7 +466,11 @@ fn merge_by_fields(parameters: &Value, ports: &[(usize, &Items)]) -> Result<Item
 /// Zip the ports by index; a port with fewer items contributes nothing at the
 /// positions it lacks.
 fn combine_by_position(ports: &[(usize, &Items)]) -> Items {
-    let longest = ports.iter().map(|(_, items)| items.len()).max().unwrap_or(0);
+    let longest = ports
+        .iter()
+        .map(|(_, items)| items.len())
+        .max()
+        .unwrap_or(0);
     (0..longest)
         .map(|index| {
             let mut json = Value::Object(Default::default());
@@ -533,7 +549,11 @@ fn split_in_batches(
         .unwrap_or(usize::MAX)
         .saturating_mul(size);
     let batch: Items = inputs.iter().skip(start).take(size).cloned().collect();
-    let remaining: Items = inputs.iter().skip(start.saturating_add(size)).cloned().collect();
+    let remaining: Items = inputs
+        .iter()
+        .skip(start.saturating_add(size))
+        .cloned()
+        .collect();
     Ok(vec![output("done", remaining), output("loop", batch)])
 }
 
@@ -649,8 +669,12 @@ fn loose_eq(left: &Value, right: &Value) -> bool {
 fn ordering(left: &Value, right: &Value) -> Option<Ordering> {
     match (left, right) {
         (Value::Number(left), Value::Number(right)) => left.as_f64()?.partial_cmp(&right.as_f64()?),
-        (Value::Number(left), Value::String(right)) => left.as_f64()?.partial_cmp(&number_of(right)?),
-        (Value::String(left), Value::Number(right)) => number_of(left)?.partial_cmp(&right.as_f64()?),
+        (Value::Number(left), Value::String(right)) => {
+            left.as_f64()?.partial_cmp(&number_of(right)?)
+        }
+        (Value::String(left), Value::Number(right)) => {
+            number_of(left)?.partial_cmp(&right.as_f64()?)
+        }
         (Value::String(left), Value::String(right)) => Some(left.cmp(right)),
         _ => None,
     }
@@ -687,20 +711,48 @@ mod tests {
 
     #[test]
     fn core_nodes_transform_items() -> Result<()> {
-        let context = RunContext { now_ms: 0, execution_id: "e".into(), workflow_name: "W".into(), iteration: 0 };
+        let context = RunContext {
+            now_ms: 0,
+            execution_id: "e".into(),
+            workflow_name: "W".into(),
+            iteration: 0,
+        };
         let inputs = one(vec![item(json!({"a":1})), item(json!({"a":5}))]);
-        let set = run("n8n-nodes-base.set", &json!({"values":{"string":[{"name":"b","value":"x"}]}}), &inputs, &context)?;
+        let set = run(
+            "n8n-nodes-base.set",
+            &json!({"values":{"string":[{"name":"b","value":"x"}]}}),
+            &inputs,
+            &context,
+        )?;
         assert_eq!(set[0].items[0].json["b"], json!("x"));
-        let branch = run("n8n-nodes-base.if", &json!({"conditions":{"number":[{"value1":"={{ $json.a }}","operator":{"operation":"gt"},"value2":2}]}}), &inputs, &context)?;
+        let branch = run(
+            "n8n-nodes-base.if",
+            &json!({"conditions":{"number":[{"value1":"={{ $json.a }}","operator":{"operation":"gt"},"value2":2}]}}),
+            &inputs,
+            &context,
+        )?;
         assert_eq!(branch[0].items.len(), 1);
         assert_eq!(branch[1].items.len(), 1);
         assert_eq!(branch[0].port, "out");
         assert_eq!(branch[1].port, "out1");
-        let merged = run("n8n-nodes-base.merge", &json!({"mode":"append"}), &inputs, &context)?;
+        let merged = run(
+            "n8n-nodes-base.merge",
+            &json!({"mode":"append"}),
+            &inputs,
+            &context,
+        )?;
         assert_eq!(merged[0].items.len(), 2);
         let noop = run("n8n-nodes-base.noOp", &json!({}), &inputs, &context)?;
         assert_eq!(noop[0].items.len(), 2);
-        assert!(run("n8n-nodes-base.executeWorkflow", &json!({}), &inputs, &context).is_err());
+        assert!(
+            run(
+                "n8n-nodes-base.executeWorkflow",
+                &json!({}),
+                &inputs,
+                &context
+            )
+            .is_err()
+        );
         Ok(())
     }
 
@@ -715,7 +767,10 @@ mod tests {
             "options":{"keepOnlySet":true}
         });
         let outputs = run("n8n-nodes-base.set", &parameters, &inputs, &context())?;
-        assert_eq!(outputs[0].items[0].json, json!({"nested":{"count":1},"ok":true}));
+        assert_eq!(
+            outputs[0].items[0].json,
+            json!({"nested":{"count":1},"ok":true})
+        );
         Ok(())
     }
 
@@ -749,7 +804,11 @@ mod tests {
 
     #[test]
     fn switch_routes_to_rule_and_fallback_ports() -> Result<()> {
-        let inputs = one(vec![item(json!({"a":1})), item(json!({"a":9})), item(json!({"a":3}))]);
+        let inputs = one(vec![
+            item(json!({"a":1})),
+            item(json!({"a":9})),
+            item(json!({"a":3})),
+        ]);
         let parameters = json!({"rules":{"values":[
             {"conditions":{"conditions":[{"leftValue":"={{ $json.a }}","rightValue":2,"operator":{"operation":"lt"}}]}},
             {"conditions":{"conditions":[{"leftValue":"={{ $json.a }}","rightValue":5,"operator":{"operation":"gt"}}]}}
@@ -790,7 +849,12 @@ mod tests {
             ("in", vec![item(json!({"p":1}))]),
             ("in1", vec![item(json!({"p":2}))]),
         ]);
-        let outputs = run("n8n-nodes-base.merge", &json!({"mode":"append"}), &inputs, &context())?;
+        let outputs = run(
+            "n8n-nodes-base.merge",
+            &json!({"mode":"append"}),
+            &inputs,
+            &context(),
+        )?;
         assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].items[0].json, json!({"p":1}));
         assert_eq!(outputs[0].items[1].json, json!({"p":2}));
@@ -800,10 +864,14 @@ mod tests {
     #[test]
     fn merge_by_fields_combines_matching_items_across_ports() -> Result<()> {
         let inputs = ports(vec![
-            ("in", vec![item(json!({"id":1,"a":"x"})), item(json!({"id":2}))]),
+            (
+                "in",
+                vec![item(json!({"id":1,"a":"x"})), item(json!({"id":2}))],
+            ),
             ("in1", vec![item(json!({"id":1,"b":"y"}))]),
         ]);
-        let parameters = json!({"mode":"combine","combineBy":"combineByFields","fieldsToMatchString":"id"});
+        let parameters =
+            json!({"mode":"combine","combineBy":"combineByFields","fieldsToMatchString":"id"});
         let outputs = run("n8n-nodes-base.merge", &parameters, &inputs, &context())?;
         assert_eq!(outputs[0].items.len(), 2);
         assert_eq!(outputs[0].items[0].json, json!({"id":1,"a":"x","b":"y"}));
@@ -919,15 +987,36 @@ mod tests {
     fn split_in_batches_advances_with_iteration() -> Result<()> {
         let inputs = one((0..5).map(|index| item(json!({"i":index}))).collect());
         let parameters = json!({"batchSize":2});
-        let first = run("n8n-nodes-base.splitInBatches", &parameters, &inputs, &context())?;
+        let first = run(
+            "n8n-nodes-base.splitInBatches",
+            &parameters,
+            &inputs,
+            &context(),
+        )?;
         assert_eq!(first[0].port, "done");
         assert_eq!(first[1].port, "loop");
         assert_eq!(first[1].items.len(), 2);
         assert_eq!(first[0].items.len(), 3);
-        let second = run("n8n-nodes-base.splitInBatches", &parameters, &inputs, &RunContext { iteration: 1, ..context() })?;
+        let second = run(
+            "n8n-nodes-base.splitInBatches",
+            &parameters,
+            &inputs,
+            &RunContext {
+                iteration: 1,
+                ..context()
+            },
+        )?;
         assert_eq!(second[1].items[0].json, json!({"i":2}));
         assert_eq!(second[0].items.len(), 1);
-        let last = run("n8n-nodes-base.splitInBatches", &parameters, &inputs, &RunContext { iteration: 2, ..context() })?;
+        let last = run(
+            "n8n-nodes-base.splitInBatches",
+            &parameters,
+            &inputs,
+            &RunContext {
+                iteration: 2,
+                ..context()
+            },
+        )?;
         assert_eq!(last[1].items.len(), 1);
         assert!(last[0].items.is_empty());
         Ok(())
@@ -941,7 +1030,12 @@ mod tests {
 
     #[test]
     fn missing_input_port_is_empty() -> Result<()> {
-        let outputs = run("n8n-nodes-base.noOp", &json!({}), &BTreeMap::new(), &context())?;
+        let outputs = run(
+            "n8n-nodes-base.noOp",
+            &json!({}),
+            &BTreeMap::new(),
+            &context(),
+        )?;
         assert!(outputs[0].items.is_empty());
         Ok(())
     }
@@ -950,17 +1044,97 @@ mod tests {
     fn adversarial_parameters_error_instead_of_panicking() {
         let inputs = one(vec![item(json!({"a":1}))]);
         let context = context();
-        assert!(run("n8n-nodes-base.set", &json!({"values":{"number":[{"name":"n","value":"abc"}]}}), &inputs, &context).is_err());
-        assert!(run("n8n-nodes-base.set", &json!({"values":"oops","options":7}), &inputs, &context).is_ok());
-        assert!(run("n8n-nodes-base.set", &json!({"values":{"string":[{"value":"x"}]}}), &inputs, &context).is_err());
-        assert!(run("n8n-nodes-base.if", &json!({"conditions":"oops"}), &inputs, &context).is_ok());
+        assert!(
+            run(
+                "n8n-nodes-base.set",
+                &json!({"values":{"number":[{"name":"n","value":"abc"}]}}),
+                &inputs,
+                &context
+            )
+            .is_err()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.set",
+                &json!({"values":"oops","options":7}),
+                &inputs,
+                &context
+            )
+            .is_ok()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.set",
+                &json!({"values":{"string":[{"value":"x"}]}}),
+                &inputs,
+                &context
+            )
+            .is_err()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.if",
+                &json!({"conditions":"oops"}),
+                &inputs,
+                &context
+            )
+            .is_ok()
+        );
         assert!(run("n8n-nodes-base.if", &json!({"conditions":{"number":[{"value1":"={{ $json.a }}","operator":{"operation":"wat"},"value2":1}]}}), &inputs, &context).is_err());
-        assert!(run("n8n-nodes-base.if", &json!({"conditions":{"conditions":[{"leftValue":"={{ $json.a[0] }}"}]}}), &inputs, &context).is_err());
-        assert!(run("n8n-nodes-base.switch", &json!({"rules":7}), &inputs, &context).is_ok());
-        assert!(run("n8n-nodes-base.switch", &json!({"options":{"fallbackOutput":true}}), &inputs, &context).is_ok());
-        assert!(run("n8n-nodes-base.merge", &json!({"mode":"nonsense"}), &inputs, &context).is_err());
-        assert!(run("n8n-nodes-base.merge", &json!({"mode":"combine","combineBy":"nonsense"}), &inputs, &context).is_err());
-        assert!(run("n8n-nodes-base.splitInBatches", &json!({"batchSize":"x"}), &inputs, &context).is_ok());
+        assert!(
+            run(
+                "n8n-nodes-base.if",
+                &json!({"conditions":{"conditions":[{"leftValue":"={{ $json.a[0] }}"}]}}),
+                &inputs,
+                &context
+            )
+            .is_err()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.switch",
+                &json!({"rules":7}),
+                &inputs,
+                &context
+            )
+            .is_ok()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.switch",
+                &json!({"options":{"fallbackOutput":true}}),
+                &inputs,
+                &context
+            )
+            .is_ok()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.merge",
+                &json!({"mode":"nonsense"}),
+                &inputs,
+                &context
+            )
+            .is_err()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.merge",
+                &json!({"mode":"combine","combineBy":"nonsense"}),
+                &inputs,
+                &context
+            )
+            .is_err()
+        );
+        assert!(
+            run(
+                "n8n-nodes-base.splitInBatches",
+                &json!({"batchSize":"x"}),
+                &inputs,
+                &context
+            )
+            .is_ok()
+        );
         assert!(run("n8n-nodes-base.stickyNote", &json!(null), &inputs, &context).is_ok());
         assert!(run("n8n-nodes-base.unheardOf", &json!({}), &inputs, &context).is_err());
     }
