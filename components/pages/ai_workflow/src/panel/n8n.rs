@@ -671,19 +671,7 @@ mod tests {
     }
 
     fn test_catalog() -> Catalog {
-        // The runtime catalog does not register the HTTP node yet, so the fixture adds it.
-        let mut catalog = workflow_runtime::worker::runtime_catalog().expect("catalog");
-        catalog
-            .register_node(workflow_core::validation::NodeSchema {
-                node_type: "n8n-nodes-base.httpRequest".into(),
-                versions: 1..=4,
-                ports: workflow_core::n8n::n8n_ports("httpRequest", 1),
-                credentials: Vec::new(),
-                error_output: true,
-                variable_ports: false,
-            })
-            .expect("http node");
-        catalog
+        workflow_runtime::worker::runtime_catalog().expect("catalog")
     }
 
     #[gpui::test]

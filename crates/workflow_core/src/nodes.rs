@@ -91,7 +91,7 @@ fn ports(inputs: &BTreeMap<String, Items>) -> Vec<(usize, &Items)> {
 
 /// Core nodes run in the coordinator, so a JS expression cannot be evaluated
 /// here and must be rejected instead of silently yielding nothing.
-fn resolve(raw: &Value, item: &Item, parameters: &Value, context: &RunContext) -> Result<Value> {
+pub fn resolve(raw: &Value, item: &Item, parameters: &Value, context: &RunContext) -> Result<Value> {
     let nodes: BTreeMap<String, &Items> = BTreeMap::new();
     let scope = Scope {
         json: Some(&item.json),

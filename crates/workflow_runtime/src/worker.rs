@@ -66,8 +66,19 @@ fn register_core_nodes(catalog: &mut workflow_core::Catalog) -> Result<()> {
             variable_ports,
         })?;
     }
+    // Executed by `run_http_request` through the broker, not by `nodes::run`.
+    catalog.register_node(NodeSchema {
+        node_type: HTTP_REQUEST.into(),
+        versions: 1..=4,
+        ports: workflow_core::n8n::n8n_ports(HTTP_REQUEST, 1),
+        credentials: Vec::new(),
+        error_output: true,
+        variable_ports: false,
+    })?;
     Ok(())
 }
+
+const HTTP_REQUEST: &str = "n8n-nodes-base.httpRequest";
 
 pub(crate) fn is_core_node(node: &Node) -> bool {
     let mut catalog = workflow_core::Catalog::default();
@@ -861,17 +872,11 @@ impl Worker {
 
     /// Runs the node's transform and applies `always_output_data`; error
     /// routing and artifact writing belong to `run_core_job`.
-    pub(crate) fn run_core(
-        &self,
-        attempt: &Attempt,
-        inputs: &BTreeMap<String, Items>,
-        workflow_name: &str,
-    ) -> Result<Vec<NodeOutput>> {
+    fn core_context(&self, attempt: &Attempt, workflow_name: &str) -> Result<RunContext> {
         let Service::Core { now_ms, .. } = &self.service else {
             return Err(WorkerError::Denied.into());
         };
-        let node = &self.grant.node;
-        let context = RunContext {
+        Ok(RunContext {
             now_ms: *now_ms,
             execution_id: self.grant.run.to_string(),
             workflow_name: workflow_name.to_owned(),
@@ -880,7 +885,105 @@ impl Worker {
                 .get(&attempt.node)
                 .copied()
                 .unwrap_or_default(),
+        })
+    }
+
+    /// One request per input item, all through the profile-scoped broker (allowlist,
+    /// credential injection, size and time caps). Error messages never carry a response body.
+    async fn run_http_request(
+        &self,
+        attempt: &Attempt,
+        inputs: &BTreeMap<String, Items>,
+        workflow_name: &str,
+    ) -> Result<Vec<NodeOutput>> {
+        let Service::Core { broker, .. } = &self.service else {
+            return Err(WorkerError::Denied.into());
         };
+        let context = self.core_context(attempt, workflow_name)?;
+        let node = &self.grant.node;
+        let parameters = &node.parameters;
+        let scope = crate::broker::Scope {
+            profile: self.grant.scope.profile,
+            workspace: self.grant.scope.workspace,
+        };
+        let text = |name: &str, default: &str, entry: &workflow_core::items::Item| -> Result<String> {
+            match parameters.get(name) {
+                None | Some(serde_json::Value::Null) => Ok(default.to_owned()),
+                Some(raw) => match workflow_core::nodes::resolve(raw, entry, parameters, &context)? {
+                    serde_json::Value::String(text) => Ok(text),
+                    other => Ok(other.to_string()),
+                },
+            }
+        };
+        let mut produced = Items::new();
+        for entry in inputs.get("in").map(Vec::as_slice).unwrap_or_default() {
+            let mut headers = Vec::new();
+            for header in parameters["headerParameters"]["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let resolve = |key: &str| -> Result<String> {
+                    let value = workflow_core::nodes::resolve(&header[key], entry, parameters, &context)?;
+                    Ok(value.as_str().map_or_else(|| value.to_string(), str::to_owned))
+                };
+                headers.push((resolve("name")?, resolve("value")?));
+            }
+            let body = match parameters.get("body") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(_)) => Some(text("body", "", entry)?.into_bytes()),
+                Some(structured) => {
+                    headers.push(("content-type".into(), "application/json".into()));
+                    Some(serde_json::to_vec(structured)?)
+                }
+            };
+            let response = broker
+                .request(
+                    crate::broker::BrokerRequest {
+                        method: text("method", "GET", entry)?,
+                        url: text("url", "", entry)?,
+                        headers,
+                        body,
+                        credential: node.credential,
+                    },
+                    scope,
+                )
+                .await?;
+            ensure!(
+                (200..300).contains(&response.status),
+                "HTTP request failed with status {}",
+                response.status
+            );
+            let body = String::from_utf8(response.body)
+                .map_err(|_| anyhow::anyhow!("HTTP response body is not text"))?;
+            let json = if text("responseFormat", "json", entry)? == "text" {
+                serde_json::json!({"data": body})
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&body)
+                    .map_err(|_| anyhow::anyhow!("HTTP response is not JSON"))?
+                {
+                    object @ serde_json::Value::Object(_) => object,
+                    other => serde_json::json!({"data": other}),
+                }
+            };
+            produced.push(item(json));
+        }
+        let mut outputs = vec![NodeOutput {
+            port: "out".into(),
+            items: produced,
+        }];
+        apply_always_output_data(node, &mut outputs);
+        Ok(outputs)
+    }
+
+    pub(crate) fn run_core(
+        &self,
+        attempt: &Attempt,
+        inputs: &BTreeMap<String, Items>,
+        workflow_name: &str,
+    ) -> Result<Vec<NodeOutput>> {
+        let context = self.core_context(attempt, workflow_name)?;
+        let node = &self.grant.node;
         let mut outputs =
             workflow_core::nodes::run(&node.node_type, &node.parameters, inputs, &context)?;
         apply_always_output_data(node, &mut outputs);
@@ -908,7 +1011,13 @@ impl Worker {
         execution.claim(Effect::Idempotent).await?;
         let job = execution.job;
         let inputs = self.item_inputs(job).await?;
-        let (outputs, error) = match self.run_core(&job.attempt, &inputs, &job.workflow) {
+        let produced = if self.grant.node.node_type == HTTP_REQUEST {
+            self.run_http_request(&job.attempt, &inputs, &job.workflow)
+                .await
+        } else {
+            self.run_core(&job.attempt, &inputs, &job.workflow)
+        };
+        let (outputs, error) = match produced {
             Ok(outputs) => (outputs, false),
             Err(failure) if self.grant.node.on_error != OnError::Stop => (
                 vec![NodeOutput {
@@ -1722,6 +1831,15 @@ mod core_nodes {
         }
 
         fn with_service(directory: tempfile::TempDir, node: Node, service: Service) -> Result<Self> {
+            Self::with_profile(directory, node, Uuid::new_v4(), service)
+        }
+
+        fn with_profile(
+            directory: tempfile::TempDir,
+            node: Node,
+            profile: Uuid,
+            service: Service,
+        ) -> Result<Self> {
             let attempt = Attempt {
                 id: Uuid::new_v4(),
                 node: node.id.clone(),
@@ -1740,7 +1858,7 @@ mod core_nodes {
                 id: Uuid::new_v4(),
                 run: Uuid::new_v4(),
                 scope: Scope {
-                    profile: Uuid::new_v4(),
+                    profile,
                     workspace: Uuid::new_v4(),
                 },
                 worker: Uuid::new_v4(),
@@ -1990,6 +2108,166 @@ mod core_nodes {
         let mut unsupported = set.clone();
         unsupported.node_type = "n8n-nodes-base.executeWorkflow".into();
         assert!(catalog.schema(&unsupported).is_none());
+        Ok(())
+    }
+
+    struct Server {
+        port: u16,
+        task: tokio::task::JoinHandle<Vec<String>>,
+    }
+
+    /// Answers `count` connections with `status` and `body`, returning each request head.
+    async fn serve(count: usize, status: &'static str, body: &'static str) -> Result<Server> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut seen = Vec::new();
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut received = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => received.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&received).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let payload = body.replace("PATH", &path);
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                            payload.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .ok();
+                stream.shutdown().await.ok();
+                seen.push(head);
+            }
+            seen
+        });
+        Ok(Server { port, task })
+    }
+
+    async fn http_core(parameters: Value, on_error: OnError, port: Option<u16>) -> Result<Core> {
+        let directory = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let mut broker = Broker::with_secrets(directory.path(), profile, SecretStore::memory())?;
+        if let Some(port) = port {
+            broker.allow(crate::broker::AllowedEndpoint {
+                scheme: "http".into(),
+                host: "127.0.0.1".into(),
+                port,
+            });
+        }
+        let store = Store::open(&directory.path().join("db")).await?;
+        let service = Service::Core {
+            broker,
+            static_data: StaticData::open(&store).await?,
+            now_ms: 1_700_000_000_000,
+        };
+        Core::with_profile(
+            directory,
+            node("n8n-nodes-base.httpRequest", parameters, on_error),
+            profile,
+            service,
+        )
+    }
+
+    #[tokio::test]
+    async fn http_request_node_calls_the_broker_once_per_item() -> Result<()> {
+        let server = serve(2, "200 OK", r#"{"path":"PATH"}"#).await?;
+        let core = http_core(
+            json!({
+                "method":"post",
+                "url": format!("=http://127.0.0.1:{}{{{{ $json.path }}}}", server.port),
+                "headerParameters":{"parameters":[{"name":"X-Trace","value":"=t-{{ $json.path }}"}]},
+                "body":{"hello":"world"},
+            }),
+            OnError::Stop,
+            Some(server.port),
+        )
+        .await?;
+        let (produced, error) = core
+            .produced(&[("in", vec![item(json!({"path":"/a"})), item(json!({"path":"/b"}))])])
+            .await?;
+        assert!(!error);
+        assert_eq!(
+            produced["out"].iter().map(|entry| entry.json.clone()).collect::<Vec<_>>(),
+            vec![json!({"path":"/a"}), json!({"path":"/b"})]
+        );
+        let seen = server.task.await?;
+        assert!(seen[0].starts_with("POST /a "));
+        assert!(seen[0].to_ascii_lowercase().contains("x-trace: t-/a"));
+        assert!(seen[1].starts_with("POST /b "));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_request_text_format_wraps_the_body() -> Result<()> {
+        let server = serve(1, "200 OK", "plain PATH").await?;
+        let core = http_core(
+            json!({"url": format!("http://127.0.0.1:{}/t", server.port), "responseFormat":"text"}),
+            OnError::Stop,
+            Some(server.port),
+        )
+        .await?;
+        let (produced, _) = core.produced(&[("in", vec![item(json!({}))])]).await?;
+        assert_eq!(produced["out"][0].json, json!({"data":"plain /t"}));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_request_errors_follow_on_error_and_omit_the_body() -> Result<()> {
+        let server = serve(1, "500 Internal Server Error", "echoed-secret-token").await?;
+        let core = http_core(
+            json!({"url": format!("http://127.0.0.1:{}/x", server.port)}),
+            OnError::ErrorOutput,
+            Some(server.port),
+        )
+        .await?;
+        let (produced, error) = core.produced(&[("in", vec![item(json!({}))])]).await?;
+        assert!(error);
+        let message = produced["error"][0].json["error"].as_str().unwrap_or_default();
+        assert!(message.contains("500"), "{message}");
+        assert!(!message.contains("echoed-secret-token"));
+
+        let stopped = http_core(
+            json!({"url": format!("http://127.0.0.1:{}/x", server.port)}),
+            OnError::Stop,
+            None,
+        )
+        .await?;
+        let (result, _) = stopped.execute(&[("in", vec![item(json!({}))])]).await?;
+        assert!(result.is_err());
+        let blocked = http_core(
+            json!({"url": "http://127.0.0.1:9/x"}),
+            OnError::Continue,
+            None,
+        )
+        .await?;
+        let (produced, error) = blocked.produced(&[("in", vec![item(json!({}))])]).await?;
+        assert!(error);
+        assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("allowlist"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_request_is_registered_as_a_core_node() -> Result<()> {
+        let catalog = runtime_catalog()?;
+        let mut http = node("n8n-nodes-base.httpRequest", json!({}), OnError::Stop);
+        assert!(is_core_node(&http));
+        for (version, resolves) in [(1.0, true), (4.2, true), (5.0, false)] {
+            http.type_version = version;
+            assert_eq!(catalog.schema(&http).is_some(), resolves);
+        }
         Ok(())
     }
 
