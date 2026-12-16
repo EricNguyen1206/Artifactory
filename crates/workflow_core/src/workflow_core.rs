@@ -795,3 +795,6 @@ pub mod items;
 pub use items::{
     BinaryRef, Item, Items, NodeOutput, OutputMode, item, paired_item, split_by_paired,
 };
+
+pub mod expression;
+pub use expression::{Compiled, Outcome, PathStep, Scope, Segment, compile, evaluate, render};
