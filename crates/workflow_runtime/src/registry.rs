@@ -67,3 +67,26 @@ pub(crate) async fn load(service: String, endpoint: Uuid) -> Result<Vec<u8>> {
     let secret = item.secret().await.map_err(|_| WorkerError::Denied)?;
     Ok(secret.to_vec())
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn delete(service: String, endpoint: Uuid) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        security_framework::passwords::delete_generic_password(&service, &endpoint.to_string())
+            .map_err(|_| WorkerError::Denied.into())
+    })
+    .await?
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn delete(service: String, endpoint: Uuid) -> Result<()> {
+    let attributes = [("service", service), ("endpoint", endpoint.to_string())];
+    let items = unlocked_collection()
+        .await?
+        .search_items(&attributes)
+        .await
+        .map_err(|_| WorkerError::Denied)?;
+    for item in items {
+        item.delete(None).await.map_err(|_| WorkerError::Denied)?;
+    }
+    Ok(())
+}

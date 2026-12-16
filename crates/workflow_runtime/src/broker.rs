@@ -1,4 +1,4 @@
-use crate::credentials::{Credential, CredentialType, Injection, Store};
+use crate::credentials::{Credential, CredentialType, Injection, SecretStore, Store};
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, fmt, path::Path, time::Duration};
 use url::Url;
@@ -68,11 +68,15 @@ impl fmt::Debug for Broker {
 
 impl Broker {
     pub fn new(root: &Path, profile: Uuid) -> Result<Self> {
+        Self::with_secrets(root, profile, SecretStore::Keyring)
+    }
+
+    pub fn with_secrets(root: &Path, profile: Uuid, secrets: SecretStore) -> Result<Self> {
         Ok(Self {
             profile,
             allowed: Vec::new(),
             types: BTreeMap::new(),
-            credentials: Store::open_lazy(&root.join("credentials.db")),
+            credentials: Store::open_lazy(&root.join("credentials.db"), secrets)?,
             client: tokio::sync::OnceCell::new(),
         })
     }
@@ -99,6 +103,10 @@ impl Broker {
         ensure!(
             matches!(url.scheme(), "http" | "https"),
             "scheme is not http or https"
+        );
+        ensure!(
+            url.username().is_empty() && url.password().is_none(),
+            "url userinfo is not allowed"
         );
         let host = url.host_str().context("request url has no host")?;
         let port = url
@@ -141,7 +149,15 @@ impl Broker {
         }
         if let Some((Injection::Query(name), credential)) = &injection {
             let value = field(credential, "value")?;
-            url.query_pairs_mut().append_pair(name, value);
+            let kept: Vec<(String, String)> = url
+                .query_pairs()
+                .filter(|(existing, _)| existing != name)
+                .map(|(existing, other)| (existing.into_owned(), other.into_owned()))
+                .collect();
+            url.query_pairs_mut()
+                .clear()
+                .extend_pairs(kept)
+                .append_pair(name, value);
         }
 
         let client = self.client().await?;
@@ -311,7 +327,7 @@ mod tests {
     async fn harness(kind: Injection, response: Vec<u8>) -> Result<(Harness, tempfile::TempDir)> {
         let root = tempfile::tempdir()?;
         let profile = Uuid::new_v4();
-        let mut broker = Broker::new(root.path(), profile)?;
+        let mut broker = Broker::with_secrets(root.path(), profile, SecretStore::memory())?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         broker.allow(AllowedEndpoint {
@@ -409,9 +425,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn query_injection_is_applied_and_failures_do_not_leak_it() -> Result<()> {
+    async fn query_injection_replaces_same_named_pairs() -> Result<()> {
         let (harness, _root) =
             harness(Injection::Query("key".into()), ok_response("", b"")).await?;
+        let mut request = get(&format!(
+            "http://127.0.0.1:{}/x?key=forged&a=1",
+            harness.port
+        ));
+        request.credential = Some(harness.credential);
+        harness.broker.request(request, harness.scope).await?;
+        let seen = harness.server.await?;
+        assert!(
+            seen.starts_with(&format!("GET /x?a=1&key={SECRET} ")),
+            "{seen}"
+        );
+        assert!(!seen.contains("forged"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn transport_failure_after_query_injection_does_not_leak() -> Result<()> {
+        // The server accepts, reads the request and hangs up without replying.
+        let (harness, _root) = harness(Injection::Query("key".into()), Vec::new()).await?;
+        let mut request = get(&format!("http://127.0.0.1:{}/x", harness.port));
+        request.credential = Some(harness.credential);
+        let error = harness
+            .broker
+            .request(request, harness.scope)
+            .await
+            .expect_err("no reply");
+        assert!(harness.server.await?.contains(&format!("key={SECRET}")));
+        assert!(!format!("{error:#}").contains(SECRET));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn basic_and_header_injection_reach_the_server() -> Result<()> {
+        let (harness, _root) = harness(Injection::Basic, ok_response("", b"")).await?;
+        let mut request = get(&format!("http://127.0.0.1:{}/x", harness.port));
+        request.credential = Some(harness.credential);
+        harness.broker.request(request, harness.scope).await?;
+        let encoded = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            format!("user:{SECRET}"),
+        );
+        assert!(
+            harness
+                .server
+                .await?
+                .to_ascii_lowercase()
+                .contains(&format!(
+                    "authorization: basic {}",
+                    encoded.to_ascii_lowercase()
+                ))
+        );
+
+        let (harness, _root) = harness_header().await?;
         let mut request = get(&format!("http://127.0.0.1:{}/x", harness.port));
         request.credential = Some(harness.credential);
         harness.broker.request(request, harness.scope).await?;
@@ -419,29 +488,104 @@ mod tests {
             harness
                 .server
                 .await?
-                .starts_with(&format!("GET /x?key={SECRET} "))
+                .to_ascii_lowercase()
+                .contains(&format!("x-api-key: {SECRET}").to_ascii_lowercase())
         );
+        Ok(())
+    }
 
-        // Nothing listens on the second port, so the failure path embeds the URL in the raw error.
-        let (mut harness, _root) = harness_without_server(Injection::Query("key".into())).await?;
-        harness.broker.allow(AllowedEndpoint {
-            scheme: "http".into(),
-            host: "127.0.0.1".into(),
-            port: 1,
-        });
-        let mut request = get("http://127.0.0.1:1/x");
+    async fn harness_header() -> Result<(Harness, tempfile::TempDir)> {
+        harness(Injection::Header("X-Api-Key".into()), ok_response("", b"")).await
+    }
+
+    #[tokio::test]
+    async fn header_injection_collision_is_rejected() -> Result<()> {
+        let (harness, _root) = harness_header().await?;
+        let mut request = get(&format!("http://127.0.0.1:{}/x", harness.port));
+        request.headers.push(("x-api-key".into(), "forged".into()));
         request.credential = Some(harness.credential);
         let error = harness
             .broker
             .request(request, harness.scope)
             .await
-            .expect_err("refused");
-        assert!(!format!("{error:#}").contains(SECRET));
+            .expect_err("collision");
+        assert!(error.to_string().contains("header"));
         Ok(())
     }
 
-    async fn harness_without_server(kind: Injection) -> Result<(Harness, tempfile::TempDir)> {
-        harness(kind, Vec::new()).await
+    #[tokio::test]
+    async fn redirects_are_returned_not_followed() -> Result<()> {
+        let response = b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/evil\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let (harness, _root) = harness(Injection::Bearer, response).await?;
+        let reply = harness
+            .broker
+            .request(
+                get(&format!("http://127.0.0.1:{}/x", harness.port)),
+                harness.scope,
+            )
+            .await?;
+        assert_eq!(reply.status, 302);
+        assert!(
+            reply
+                .headers
+                .iter()
+                .any(|(name, value)| name == "location" && value.ends_with("/evil"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn response_cap_applies_without_content_length() -> Result<()> {
+        let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        response.extend(vec![b'a'; MAX_BODY + 1]);
+        let (harness, _root) = harness(Injection::Bearer, response).await?;
+        let error = harness
+            .broker
+            .request(
+                get(&format!("http://127.0.0.1:{}/x", harness.port)),
+                harness.scope,
+            )
+            .await
+            .expect_err("cap");
+        assert!(error.to_string().contains("response body"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn userinfo_and_host_case() -> Result<()> {
+        let (mut harness, _root) = harness(Injection::Bearer, ok_response("", b"ok")).await?;
+        let port = harness.port;
+        for url in [
+            format!("http://user:pw@127.0.0.1:{port}/x"),
+            format!("http://user@127.0.0.1:{port}/x"),
+            format!("http://:pw@127.0.0.1:{port}/x"),
+        ] {
+            let error = harness
+                .broker
+                .request(get(&url), harness.scope)
+                .await
+                .expect_err("userinfo");
+            assert!(error.to_string().contains("userinfo"), "{url}");
+            let mut with_credential = get(&url);
+            with_credential.credential = Some(harness.credential);
+            let error = harness
+                .broker
+                .request(with_credential, harness.scope)
+                .await
+                .expect_err("userinfo");
+            assert!(error.to_string().contains("userinfo"));
+        }
+        harness.broker.allow(AllowedEndpoint {
+            scheme: "http".into(),
+            host: "LOCALHOST".into(),
+            port,
+        });
+        let reply = harness
+            .broker
+            .request(get(&format!("http://LocalHost:{port}/x")), harness.scope)
+            .await?;
+        assert_eq!(reply.body, b"ok");
+        Ok(())
     }
 
     #[tokio::test]

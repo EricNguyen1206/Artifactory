@@ -177,7 +177,7 @@ const MAX_ATTEMPTS: u32 = 3;
 
 impl Store {
     pub fn credentials(&self) -> crate::credentials::Store {
-        crate::credentials::Store::new(self.pool.clone())
+        crate::credentials::Store::new(self.pool.clone(), crate::credentials::SecretStore::Keyring)
     }
 
     pub async fn open(path: &Path) -> Result<Self> {

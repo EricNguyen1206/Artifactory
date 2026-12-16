@@ -1,16 +1,22 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     types::Json,
 };
-use std::{collections::BTreeMap, fmt, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use uuid::Uuid;
 pub use workflow_core::validation::{
     CredentialField, CredentialFieldKind, CredentialType, Injection,
 };
 
-/// `values` is a SQL keyword, so every statement quotes it.
+/// `values` is a SQL keyword, so every statement quotes it. The column holds only the
+/// field names; secret values live in the host secret storage.
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS credentials (id BLOB PRIMARY KEY, profile BLOB NOT NULL, kind TEXT NOT NULL, \"values\" TEXT NOT NULL)";
 
 #[derive(Clone, PartialEq, Eq)]
@@ -36,6 +42,83 @@ impl fmt::Debug for Credential {
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    secrets: SecretStore,
+}
+
+const SECRET_SERVICE: &str = "workflow-credentials";
+
+/// Host secret storage for credential values, keyed by credential id.
+#[derive(Clone)]
+pub enum SecretStore {
+    Keyring,
+    Memory(Arc<Mutex<HashMap<Uuid, Vec<u8>>>>),
+}
+
+impl SecretStore {
+    pub fn memory() -> Self {
+        Self::Memory(Arc::default())
+    }
+
+    async fn set(&self, id: Uuid, bytes: Vec<u8>) -> Result<()> {
+        match self {
+            Self::Keyring => keyring_set(id, bytes).await,
+            Self::Memory(map) => {
+                map.lock().map_err(|_| poisoned())?.insert(id, bytes);
+                Ok(())
+            }
+        }
+    }
+
+    async fn get(&self, id: Uuid) -> Result<Vec<u8>> {
+        match self {
+            Self::Keyring => keyring_get(id).await,
+            Self::Memory(map) => map
+                .lock()
+                .map_err(|_| poisoned())?
+                .get(&id)
+                .cloned()
+                .context("credential secret is unavailable"),
+        }
+    }
+
+    async fn remove(&self, id: Uuid) -> Result<()> {
+        match self {
+            Self::Keyring => keyring_delete(id).await,
+            Self::Memory(map) => {
+                map.lock().map_err(|_| poisoned())?.remove(&id);
+                Ok(())
+            }
+        }
+    }
+}
+
+fn poisoned() -> anyhow::Error {
+    anyhow::anyhow!("credential secret storage is unavailable")
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn keyring_set(id: Uuid, bytes: Vec<u8>) -> Result<()> {
+    crate::registry::store(SECRET_SERVICE.into(), id, bytes).await
+}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn keyring_get(id: Uuid) -> Result<Vec<u8>> {
+    crate::registry::load(SECRET_SERVICE.into(), id).await
+}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn keyring_delete(id: Uuid) -> Result<()> {
+    crate::registry::delete(SECRET_SERVICE.into(), id).await
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn keyring_set(_: Uuid, _: Vec<u8>) -> Result<()> {
+    bail!("no host secret storage on this platform")
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn keyring_get(_: Uuid) -> Result<Vec<u8>> {
+    bail!("no host secret storage on this platform")
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn keyring_delete(_: Uuid) -> Result<()> {
+    bail!("no host secret storage on this platform")
 }
 
 impl fmt::Debug for Store {
@@ -47,19 +130,24 @@ impl fmt::Debug for Store {
 }
 
 impl Store {
-    pub(crate) fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub(crate) fn new(pool: SqlitePool, secrets: SecretStore) -> Self {
+        Self { pool, secrets }
     }
 
-    pub(crate) fn open_lazy(path: &Path) -> Self {
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true);
-        Self::new(
+    pub(crate) fn open_lazy(path: &Path, secrets: SecretStore) -> Result<Self> {
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        file.open(path)
+            .context("credential database could not be created")?;
+        let options = SqliteConnectOptions::new().filename(path);
+        Ok(Self::new(
             SqlitePoolOptions::new()
                 .max_connections(1)
                 .connect_lazy_with(options),
-        )
+            secrets,
+        ))
     }
 
     async fn ensure(&self) -> Result<()> {
@@ -69,7 +157,22 @@ impl Store {
 
     pub async fn put(&self, credential: &Credential) -> Result<()> {
         self.ensure().await?;
-        let result = sqlx::query(
+        let owner = sqlx::query_scalar::<_, Uuid>("SELECT profile FROM credentials WHERE id = ?")
+            .bind(credential.id)
+            .fetch_optional(&self.pool)
+            .await?;
+        if owner.is_some_and(|owner| owner != credential.profile) {
+            bail!("credential id belongs to another profile");
+        }
+        let names: Vec<&String> = credential.values.keys().collect();
+        if owner.is_some() {
+            // The keyring never replaces in place, so an update would leave two items.
+            self.secrets.remove(credential.id).await?;
+        }
+        self.secrets
+            .set(credential.id, serde_json::to_vec(&credential.values)?)
+            .await?;
+        let written = sqlx::query(
             "INSERT INTO credentials (id, profile, kind, \"values\") VALUES (?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, \"values\" = excluded.\"values\"
              WHERE credentials.profile = excluded.profile",
@@ -77,49 +180,56 @@ impl Store {
         .bind(credential.id)
         .bind(credential.profile)
         .bind(&credential.kind)
-        .bind(Json(&credential.values))
+        .bind(Json(names))
         .execute(&self.pool)
-        .await?;
-        if result.rows_affected() == 0 {
-            bail!("credential id belongs to another profile");
+        .await;
+        match written {
+            Ok(result) if result.rows_affected() > 0 => Ok(()),
+            outcome => {
+                self.secrets.remove(credential.id).await?;
+                outcome?;
+                bail!("credential id belongs to another profile")
+            }
         }
-        Ok(())
     }
 
     pub async fn get(&self, profile: Uuid, id: Uuid) -> Result<Option<Credential>> {
         self.ensure().await?;
-        let row = sqlx::query_as::<_, (String, Json<BTreeMap<String, String>>)>(
-            "SELECT kind, \"values\" FROM credentials WHERE id = ? AND profile = ?",
+        let row = sqlx::query_scalar::<_, String>(
+            "SELECT kind FROM credentials WHERE id = ? AND profile = ?",
         )
         .bind(id)
         .bind(profile)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|(kind, Json(values))| Credential {
+        let Some(kind) = row else { return Ok(None) };
+        self.assemble(id, profile, kind).await.map(Some)
+    }
+
+    async fn assemble(&self, id: Uuid, profile: Uuid, kind: String) -> Result<Credential> {
+        let bytes = self.secrets.get(id).await?;
+        let values = serde_json::from_slice(&bytes).context("credential secret is unreadable")?;
+        Ok(Credential {
             id,
             profile,
             kind,
             values,
-        }))
+        })
     }
 
     pub async fn list(&self, profile: Uuid) -> Result<Vec<Credential>> {
         self.ensure().await?;
-        let rows = sqlx::query_as::<_, (Uuid, String, Json<BTreeMap<String, String>>)>(
-            "SELECT id, kind, \"values\" FROM credentials WHERE profile = ? ORDER BY id",
+        let rows = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, kind FROM credentials WHERE profile = ? ORDER BY id",
         )
         .bind(profile)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, kind, Json(values))| Credential {
-                id,
-                profile,
-                kind,
-                values,
-            })
-            .collect())
+        let mut credentials = Vec::with_capacity(rows.len());
+        for (id, kind) in rows {
+            credentials.push(self.assemble(id, profile, kind).await?);
+        }
+        Ok(credentials)
     }
 
     pub async fn delete(&self, profile: Uuid, id: Uuid) -> Result<bool> {
@@ -129,7 +239,11 @@ impl Store {
             .bind(profile)
             .execute(&self.pool)
             .await?;
-        Ok(result.rows_affected() > 0)
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        self.secrets.remove(id).await?;
+        Ok(true)
     }
 }
 
@@ -149,7 +263,7 @@ mod tests {
     #[tokio::test]
     async fn round_trip_is_isolated_per_profile() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let store = Store::open_lazy(&root.path().join("c.db"));
+        let store = Store::open_lazy(&root.path().join("c.db"), SecretStore::memory())?;
         let (personal, company) = (Uuid::new_v4(), Uuid::new_v4());
         let mine = credential(personal, "s3cret-value");
         store.put(&mine).await?;
@@ -170,6 +284,41 @@ mod tests {
         assert!(!store.delete(company, mine.id).await?);
         assert!(store.delete(personal, mine.id).await?);
         assert_eq!(store.get(personal, mine.id).await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn secrets_stay_out_of_the_database_and_follow_delete() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("c.db");
+        let secrets = SecretStore::memory();
+        let store = Store::open_lazy(&path, secrets.clone())?;
+        let mine = credential(Uuid::new_v4(), "s3cret-value");
+        store.put(&mine).await?;
+        let stored = sqlx::query_scalar::<_, String>("SELECT \"values\" FROM credentials")
+            .fetch_one(&store.pool)
+            .await?;
+        assert_eq!(stored, "[\"token\"]");
+        assert!(
+            !std::fs::read(&path)?
+                .windows(12)
+                .any(|window| window == b"s3cret-value")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path)?.permissions())
+                & 0o777,
+            0o600
+        );
+
+        let updated = Credential {
+            values: BTreeMap::from([("token".into(), "rotated".into())]),
+            ..mine.clone()
+        };
+        store.put(&updated).await?;
+        assert_eq!(store.get(mine.profile, mine.id).await?, Some(updated));
+        assert!(store.delete(mine.profile, mine.id).await?);
+        assert!(secrets.get(mine.id).await.is_err());
         Ok(())
     }
 
