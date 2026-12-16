@@ -22,10 +22,12 @@ pub enum Failure {
     Continue(anyhow::Error),
 }
 
+/// `inputs` is keyed by input port name (`in`, `in1`, `in2`…); a missing port
+/// is empty input.
 pub fn run(
     node_type: &str,
     parameters: &Value,
-    inputs: &Items,
+    inputs: &BTreeMap<String, Items>,
     context: &RunContext,
 ) -> Result<Vec<NodeOutput>> {
     match node_type {
@@ -37,13 +39,14 @@ pub fn run(
         | "context_file"
         | "db_query"
         | "harness_step"
-        | "skill"
-        | "condition_loop" => Ok(vec![output("out", inputs.clone())]),
-        "n8n-nodes-base.set" => set(parameters, inputs, context),
-        "n8n-nodes-base.if" | "n8n-nodes-base.filter" => branch(parameters, inputs, context),
-        "n8n-nodes-base.switch" => switch(parameters, inputs, context),
+        | "skill" => Ok(vec![output("out", single(inputs).to_vec())]),
+        "n8n-nodes-base.set" => set(parameters, single(inputs), context),
+        "n8n-nodes-base.if" | "n8n-nodes-base.filter" => {
+            branch(parameters, single(inputs), context)
+        }
+        "n8n-nodes-base.switch" => switch(parameters, single(inputs), context),
         "n8n-nodes-base.merge" => merge(parameters, inputs),
-        "n8n-nodes-base.splitInBatches" => split_in_batches(parameters, inputs, context),
+        "n8n-nodes-base.splitInBatches" => split_in_batches(parameters, single(inputs), context),
         "n8n-nodes-base.executeWorkflow" => bail!("nested workflows are not supported"),
         other => bail!("Unsupported node type `{other}`"),
     }
@@ -62,6 +65,28 @@ fn port_name(index: usize) -> String {
     } else {
         format!("out{index}")
     }
+}
+
+fn single(inputs: &BTreeMap<String, Items>) -> &[Item] {
+    inputs.get("in").map_or(&[], Vec::as_slice)
+}
+
+fn port_index(name: &str) -> Option<usize> {
+    let suffix = name.strip_prefix("in")?;
+    if suffix.is_empty() {
+        return Some(0);
+    }
+    suffix.parse().ok()
+}
+
+/// Input ports in declaration order, skipping keys that are not input ports.
+fn ports(inputs: &BTreeMap<String, Items>) -> Vec<(usize, &Items)> {
+    let mut ports: Vec<(usize, &Items)> = inputs
+        .iter()
+        .filter_map(|(name, items)| port_index(name).map(|index| (index, items)))
+        .collect();
+    ports.sort_by_key(|(index, _)| *index);
+    ports
 }
 
 /// Core nodes run in the coordinator, so a JS expression cannot be evaluated
@@ -106,7 +131,7 @@ fn text_of(value: &Value) -> String {
     }
 }
 
-fn set(parameters: &Value, inputs: &Items, context: &RunContext) -> Result<Vec<NodeOutput>> {
+fn set(parameters: &Value, inputs: &[Item], context: &RunContext) -> Result<Vec<NodeOutput>> {
     let keep_only_set = parameters
         .pointer("/options/keepOnlySet")
         .and_then(Value::as_bool)
@@ -138,7 +163,8 @@ enum FieldKind {
     Text,
     Number,
     Boolean,
-    Any,
+    /// `array`, `object` and untyped assignments take the value as written.
+    Literal,
 }
 
 struct SetField {
@@ -156,6 +182,8 @@ fn set_fields(parameters: &Value) -> Result<Vec<SetField>> {
             ("string", FieldKind::Text),
             ("number", FieldKind::Number),
             ("boolean", FieldKind::Boolean),
+            ("array", FieldKind::Literal),
+            ("object", FieldKind::Literal),
         ] {
             let Some(entries) = values.get(bucket).and_then(Value::as_array) else {
                 continue;
@@ -178,7 +206,7 @@ fn set_fields(parameters: &Value) -> Result<Vec<SetField>> {
                 Some("string") => FieldKind::Text,
                 Some("number") => FieldKind::Number,
                 Some("boolean") => FieldKind::Boolean,
-                _ => FieldKind::Any,
+                _ => FieldKind::Literal,
             };
             fields.push(SetField {
                 name: field_name(entry, "assignments")?,
@@ -220,7 +248,7 @@ fn coerce(value: Value, kind: FieldKind) -> Result<Value> {
             Value::String(text) if text == "true" || text == "false" => Ok(Value::Bool(text == "true")),
             other => bail!("Set node value `{other}` is not a boolean"),
         },
-        FieldKind::Any => Ok(value),
+        FieldKind::Literal => Ok(value),
     }
 }
 
@@ -253,7 +281,7 @@ fn set_path(json: &mut Value, path: &str, value: Value) -> Result<()> {
     Ok(())
 }
 
-fn branch(parameters: &Value, inputs: &Items, context: &RunContext) -> Result<Vec<NodeOutput>> {
+fn branch(parameters: &Value, inputs: &[Item], context: &RunContext) -> Result<Vec<NodeOutput>> {
     let (checks, combinator) = checks(parameters);
     let mut truthy = Vec::new();
     let mut falsy = Vec::new();
@@ -267,14 +295,13 @@ fn branch(parameters: &Value, inputs: &Items, context: &RunContext) -> Result<Ve
     Ok(vec![output("out", truthy), output("out1", falsy)])
 }
 
-fn switch(parameters: &Value, inputs: &Items, context: &RunContext) -> Result<Vec<NodeOutput>> {
+fn switch(parameters: &Value, inputs: &[Item], context: &RunContext) -> Result<Vec<NodeOutput>> {
     let rules = switch_rules(parameters);
-    let drop_unmatched = parameters
-        .pointer("/options/fallbackOutput")
-        .or_else(|| parameters.get("fallbackOutput"))
-        .and_then(Value::as_str)
-        == Some("none");
-    let count = rules.iter().map(|(index, ..)| index + 1).max().unwrap_or(0) + 1;
+    let fallback = fallback(parameters);
+    let mut count = rules.iter().map(|(index, ..)| index + 1).max().unwrap_or(0) + 1;
+    if let Fallback::Port(index) = fallback {
+        count = count.max(index.saturating_add(1));
+    }
     let mut ports = vec![Items::new(); count];
     for input in inputs {
         let mut routed = false;
@@ -287,10 +314,16 @@ fn switch(parameters: &Value, inputs: &Items, context: &RunContext) -> Result<Ve
                 break;
             }
         }
-        if !routed && !drop_unmatched {
-            if let Some(slot) = ports.last_mut() {
-                slot.push(input.clone());
-            }
+        if routed {
+            continue;
+        }
+        let target = match fallback {
+            Fallback::Drop => None,
+            Fallback::Port(index) => Some(index),
+            Fallback::Last => count.checked_sub(1),
+        };
+        if let Some(slot) = target.and_then(|index| ports.get_mut(index)) {
+            slot.push(input.clone());
         }
     }
     Ok(ports
@@ -298,6 +331,32 @@ fn switch(parameters: &Value, inputs: &Items, context: &RunContext) -> Result<Ve
         .enumerate()
         .map(|(index, items)| output(&port_name(index), items))
         .collect())
+}
+
+/// Unmatched items go to the last output unless `fallbackOutput` is `none` or
+/// names another output index.
+enum Fallback {
+    Last,
+    Drop,
+    Port(usize),
+}
+
+fn fallback(parameters: &Value) -> Fallback {
+    let raw = parameters
+        .pointer("/options/fallbackOutput")
+        .or_else(|| parameters.get("fallbackOutput"));
+    match raw {
+        Some(Value::String(text)) if text == "none" => Fallback::Drop,
+        Some(Value::String(text)) => text
+            .trim()
+            .parse()
+            .map_or(Fallback::Last, Fallback::Port),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .and_then(|index| usize::try_from(index).ok())
+            .map_or(Fallback::Last, Fallback::Port),
+        _ => Fallback::Last,
+    }
 }
 
 fn switch_rules(parameters: &Value) -> Vec<(usize, Vec<Check>, Combinator)> {
@@ -331,7 +390,7 @@ fn switch_rules(parameters: &Value) -> Vec<(usize, Vec<Check>, Combinator)> {
     rules
 }
 
-fn merge(parameters: &Value, inputs: &Items) -> Result<Vec<NodeOutput>> {
+fn merge(parameters: &Value, inputs: &BTreeMap<String, Items>) -> Result<Vec<NodeOutput>> {
     let mode = parameters
         .get("mode")
         .and_then(Value::as_str)
@@ -340,19 +399,26 @@ fn merge(parameters: &Value, inputs: &Items) -> Result<Vec<NodeOutput>> {
         .get("combineBy")
         .and_then(Value::as_str)
         .unwrap_or("combineByFields");
+    let ports = ports(inputs);
     let items = match mode {
-        "append" | "merge" => inputs.clone(),
-        "combine" if combine_by == "combineByFields" => merge_by_fields(parameters, inputs),
-        // The flat `Items` input cannot tell input 1 from input 2, so pairing by
-        // index or picking one branch would silently mix unrelated items.
-        "combine" => bail!("Merge `{combine_by}` needs separate input ports"),
-        "chooseBranch" => bail!("Merge `chooseBranch` needs separate input ports"),
+        "append" | "merge" => ports
+            .iter()
+            .flat_map(|(_, items)| items.iter().cloned())
+            .collect(),
+        "combine" | "combineByFields" if combine_by == "combineByFields" => {
+            merge_by_fields(parameters, &ports)?
+        }
+        "combine" | "combineByPosition" if combine_by == "combineByPosition" => {
+            combine_by_position(&ports)
+        }
+        "chooseBranch" => choose_branch(parameters, &ports)?,
+        "combine" => bail!("Unsupported merge combineBy `{combine_by}`"),
         other => bail!("Unsupported merge mode `{other}`"),
     };
     Ok(vec![output("out", items)])
 }
 
-fn merge_by_fields(parameters: &Value, inputs: &Items) -> Items {
+fn merge_by_fields(parameters: &Value, ports: &[(usize, &Items)]) -> Result<Items> {
     let fields: Vec<&str> = parameters
         .get("fieldsToMatchString")
         .or_else(|| parameters.get("fieldsToMatch"))
@@ -364,11 +430,12 @@ fn merge_by_fields(parameters: &Value, inputs: &Items) -> Items {
                 .collect()
         })
         .unwrap_or_default();
-    if fields.is_empty() {
-        return inputs.clone();
-    }
+    ensure!(
+        !fields.is_empty(),
+        "Merge combineByFields needs `fieldsToMatchString`"
+    );
     let mut merged: Vec<(Vec<String>, Item)> = Vec::new();
-    for input in inputs {
+    for input in ports.iter().flat_map(|(_, items)| items.iter()) {
         let key: Vec<String> = fields
             .iter()
             .map(|field| input.json.get(*field).map_or(String::new(), Value::to_string))
@@ -378,7 +445,55 @@ fn merge_by_fields(parameters: &Value, inputs: &Items) -> Items {
             None => merged.push((key, input.clone())),
         }
     }
-    merged.into_iter().map(|(_, item)| item).collect()
+    Ok(merged.into_iter().map(|(_, item)| item).collect())
+}
+
+/// Zip the ports by index; a port with fewer items contributes nothing at the
+/// positions it lacks.
+fn combine_by_position(ports: &[(usize, &Items)]) -> Items {
+    let longest = ports.iter().map(|(_, items)| items.len()).max().unwrap_or(0);
+    (0..longest)
+        .map(|index| {
+            let mut json = Value::Object(Default::default());
+            for (_, items) in ports {
+                if let Some(input) = items.get(index) {
+                    merge_objects(&mut json, &input.json);
+                }
+            }
+            Item {
+                json,
+                binary: None,
+                paired_item: None,
+            }
+        })
+        .collect()
+}
+
+/// `source` is n8n's 1-based input number (`input1`) or a port name.
+fn choose_branch(parameters: &Value, ports: &[(usize, &Items)]) -> Result<Items> {
+    let source = parameters
+        .get("source")
+        .context("Merge chooseBranch needs `source`")?;
+    let index = match source {
+        Value::Number(number) => number
+            .as_u64()
+            .and_then(|number| usize::try_from(number).ok())
+            .map(|number| number.saturating_sub(1)),
+        Value::String(text) => {
+            let text = text.trim();
+            port_index(text).or_else(|| {
+                text.strip_prefix("input")
+                    .and_then(|rest| rest.parse::<usize>().ok())
+                    .map(|number| number.saturating_sub(1))
+            })
+        }
+        _ => None,
+    }
+    .context("Merge chooseBranch needs a valid `source`")?;
+    Ok(ports
+        .iter()
+        .find(|(port, _)| *port == index)
+        .map_or_else(Items::new, |(_, items)| items.to_vec()))
 }
 
 fn merge_objects(target: &mut Value, source: &Value) {
@@ -395,7 +510,7 @@ fn merge_objects(target: &mut Value, source: &Value) {
 
 fn split_in_batches(
     parameters: &Value,
-    inputs: &Items,
+    inputs: &[Item],
     context: &RunContext,
 ) -> Result<Vec<NodeOutput>> {
     let size = parameters
@@ -520,6 +635,7 @@ fn loose_eq(left: &Value, right: &Value) -> bool {
 
 /// ISO-8601 strings sort chronologically, so date operators reuse the string
 /// ordering instead of parsing dates.
+// shortcut: non-ISO date strings compare lexicographically, upgrade to real date parsing when a workflow needs locale or offset-aware dates.
 fn ordering(left: &Value, right: &Value) -> Option<Ordering> {
     match (left, right) {
         (Value::Number(left), Value::Number(right)) => left.as_f64()?.partial_cmp(&right.as_f64()?),
@@ -549,10 +665,20 @@ mod tests {
         }
     }
 
+    fn one(items: Vec<Item>) -> BTreeMap<String, Items> {
+        BTreeMap::from([("in".to_string(), items)])
+    }
+
+    fn ports(list: Vec<(&str, Vec<Item>)>) -> BTreeMap<String, Items> {
+        list.into_iter()
+            .map(|(name, items)| (name.to_string(), items))
+            .collect()
+    }
+
     #[test]
     fn core_nodes_transform_items() -> Result<()> {
         let context = RunContext { now_ms: 0, execution_id: "e".into(), workflow_name: "W".into(), iteration: 0 };
-        let inputs = vec![item(json!({"a":1})), item(json!({"a":5}))];
+        let inputs = one(vec![item(json!({"a":1})), item(json!({"a":5}))]);
         let set = run("n8n-nodes-base.set", &json!({"values":{"string":[{"name":"b","value":"x"}]}}), &inputs, &context)?;
         assert_eq!(set[0].items[0].json["b"], json!("x"));
         let branch = run("n8n-nodes-base.if", &json!({"conditions":{"number":[{"value1":"={{ $json.a }}","operator":{"operation":"gt"},"value2":2}]}}), &inputs, &context)?;
@@ -570,7 +696,7 @@ mod tests {
 
     #[test]
     fn set_keeps_only_set_values_and_writes_dot_paths() -> Result<()> {
-        let inputs = vec![item(json!({"a":1,"nested":{"keep":2}}))];
+        let inputs = one(vec![item(json!({"a":1,"nested":{"keep":2}}))]);
         let parameters = json!({
             "values":{
                 "number":[{"name":"nested.count","value":"={{ $json.a }}"}],
@@ -584,8 +710,23 @@ mod tests {
     }
 
     #[test]
+    fn set_assigns_array_and_object_buckets_verbatim() -> Result<()> {
+        let inputs = one(vec![item(json!({"keep":1}))]);
+        let parameters = json!({"values":{
+            "array":[{"name":"list","value":[1,{"a":2}]}],
+            "object":[{"name":"meta","value":{"k":"v"}}]
+        }});
+        let outputs = run("n8n-nodes-base.set", &parameters, &inputs, &context())?;
+        assert_eq!(
+            outputs[0].items[0].json,
+            json!({"keep":1,"list":[1,{"a":2}],"meta":{"k":"v"}})
+        );
+        Ok(())
+    }
+
+    #[test]
     fn if_combines_conditions_with_or() -> Result<()> {
-        let inputs = vec![item(json!({"a":1})), item(json!({"a":9}))];
+        let inputs = one(vec![item(json!({"a":1})), item(json!({"a":9}))]);
         let parameters = json!({"conditions":{"combinator":"or","conditions":[
             {"leftValue":"={{ $json.a }}","rightValue":2,"operator":{"operation":"lt"}},
             {"leftValue":"={{ $json.a }}","rightValue":5,"operator":{"operation":"gt"}}
@@ -598,7 +739,7 @@ mod tests {
 
     #[test]
     fn switch_routes_to_rule_and_fallback_ports() -> Result<()> {
-        let inputs = vec![item(json!({"a":1})), item(json!({"a":9})), item(json!({"a":3}))];
+        let inputs = one(vec![item(json!({"a":1})), item(json!({"a":9})), item(json!({"a":3}))]);
         let parameters = json!({"rules":{"values":[
             {"conditions":{"conditions":[{"leftValue":"={{ $json.a }}","rightValue":2,"operator":{"operation":"lt"}}]}},
             {"conditions":{"conditions":[{"leftValue":"={{ $json.a }}","rightValue":5,"operator":{"operation":"gt"}}]}}
@@ -613,18 +754,93 @@ mod tests {
     }
 
     #[test]
-    fn merge_by_fields_combines_matching_items() -> Result<()> {
-        let inputs = vec![item(json!({"id":1,"a":"x"})), item(json!({"id":2})), item(json!({"id":1,"b":"y"}))];
-        let parameters = json!({"mode":"combine","combineBy":"combineByFields","fieldsToMatchString":"id"});
-        let outputs = run("n8n-nodes-base.merge", &parameters, &inputs, &context())?;
+    fn switch_fallback_output_accepts_an_index_or_none() -> Result<()> {
+        let inputs = one(vec![item(json!({"a":1})), item(json!({"a":3}))]);
+        let rules = json!({"values":[
+            {"conditions":{"conditions":[{"leftValue":"={{ $json.a }}","rightValue":2,"operator":{"operation":"lt"}}]}},
+            {"conditions":{"conditions":[{"leftValue":"={{ $json.a }}","rightValue":9,"operator":{"operation":"gt"}}]}}
+        ]});
+        let mut parameters = json!({"rules":rules, "options":{"fallbackOutput":0}});
+        let outputs = run("n8n-nodes-base.switch", &parameters, &inputs, &context())?;
         assert_eq!(outputs[0].items.len(), 2);
-        assert_eq!(outputs[0].items[0].json, json!({"id":1,"a":"x","b":"y"}));
+        assert!(outputs[1].items.is_empty());
+
+        parameters["options"]["fallbackOutput"] = json!("none");
+        let outputs = run("n8n-nodes-base.switch", &parameters, &inputs, &context())?;
+        assert_eq!(outputs.len(), 3);
+        assert_eq!(outputs[0].items.len(), 1);
+        assert!(outputs[1].items.is_empty());
+        assert!(outputs[2].items.is_empty());
         Ok(())
     }
 
     #[test]
+    fn merge_append_concatenates_ports_in_order() -> Result<()> {
+        let inputs = ports(vec![
+            ("in", vec![item(json!({"p":1}))]),
+            ("in1", vec![item(json!({"p":2}))]),
+        ]);
+        let outputs = run("n8n-nodes-base.merge", &json!({"mode":"append"}), &inputs, &context())?;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].items[0].json, json!({"p":1}));
+        assert_eq!(outputs[0].items[1].json, json!({"p":2}));
+        Ok(())
+    }
+
+    #[test]
+    fn merge_by_fields_combines_matching_items_across_ports() -> Result<()> {
+        let inputs = ports(vec![
+            ("in", vec![item(json!({"id":1,"a":"x"})), item(json!({"id":2}))]),
+            ("in1", vec![item(json!({"id":1,"b":"y"}))]),
+        ]);
+        let parameters = json!({"mode":"combine","combineBy":"combineByFields","fieldsToMatchString":"id"});
+        let outputs = run("n8n-nodes-base.merge", &parameters, &inputs, &context())?;
+        assert_eq!(outputs[0].items.len(), 2);
+        assert_eq!(outputs[0].items[0].json, json!({"id":1,"a":"x","b":"y"}));
+        assert_eq!(outputs[0].items[1].json, json!({"id":2}));
+        Ok(())
+    }
+
+    #[test]
+    fn merge_combines_by_position_and_omits_missing() -> Result<()> {
+        let inputs = ports(vec![
+            ("in", vec![item(json!({"a":1})), item(json!({"a":2}))]),
+            ("in1", vec![item(json!({"b":3}))]),
+        ]);
+        let parameters = json!({"mode":"combine","combineBy":"combineByPosition"});
+        let outputs = run("n8n-nodes-base.merge", &parameters, &inputs, &context())?;
+        assert_eq!(outputs[0].items.len(), 2);
+        assert_eq!(outputs[0].items[0].json, json!({"a":1,"b":3}));
+        assert_eq!(outputs[0].items[1].json, json!({"a":2}));
+        Ok(())
+    }
+
+    #[test]
+    fn merge_choose_branch_picks_the_named_port() -> Result<()> {
+        let inputs = ports(vec![
+            ("in", vec![item(json!({"p":1}))]),
+            ("in1", vec![item(json!({"p":2}))]),
+        ]);
+        let second = json!({"mode":"chooseBranch","source":"input2"});
+        let outputs = run("n8n-nodes-base.merge", &second, &inputs, &context())?;
+        assert_eq!(outputs[0].items, vec![item(json!({"p":2}))]);
+        let missing = json!({"mode":"chooseBranch","source":"input9"});
+        let outputs = run("n8n-nodes-base.merge", &missing, &inputs, &context())?;
+        assert!(outputs[0].items.is_empty());
+        assert!(run("n8n-nodes-base.merge", &json!({"mode":"chooseBranch"}), &inputs, &context()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn merge_without_match_fields_errors() {
+        let inputs = one(vec![item(json!({"id":1}))]);
+        let parameters = json!({"mode":"combine","combineBy":"combineByFields"});
+        assert!(run("n8n-nodes-base.merge", &parameters, &inputs, &context()).is_err());
+    }
+
+    #[test]
     fn split_in_batches_advances_with_iteration() -> Result<()> {
-        let inputs: Items = (0..5).map(|index| item(json!({"i":index}))).collect();
+        let inputs = one((0..5).map(|index| item(json!({"i":index}))).collect());
         let parameters = json!({"batchSize":2});
         let first = run("n8n-nodes-base.splitInBatches", &parameters, &inputs, &context())?;
         assert_eq!(first[0].port, "done");
@@ -641,8 +857,21 @@ mod tests {
     }
 
     #[test]
+    fn condition_loop_is_not_a_native_pass_through() {
+        let inputs = one(vec![item(json!({"a":1}))]);
+        assert!(run("condition_loop", &json!({}), &inputs, &context()).is_err());
+    }
+
+    #[test]
+    fn missing_input_port_is_empty() -> Result<()> {
+        let outputs = run("n8n-nodes-base.noOp", &json!({}), &BTreeMap::new(), &context())?;
+        assert!(outputs[0].items.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn adversarial_parameters_error_instead_of_panicking() {
-        let inputs = vec![item(json!({"a":1}))];
+        let inputs = one(vec![item(json!({"a":1}))]);
         let context = context();
         assert!(run("n8n-nodes-base.set", &json!({"values":{"number":[{"name":"n","value":"abc"}]}}), &inputs, &context).is_err());
         assert!(run("n8n-nodes-base.set", &json!({"values":"oops","options":7}), &inputs, &context).is_ok());
@@ -651,7 +880,9 @@ mod tests {
         assert!(run("n8n-nodes-base.if", &json!({"conditions":{"number":[{"value1":"={{ $json.a }}","operator":{"operation":"wat"},"value2":1}]}}), &inputs, &context).is_err());
         assert!(run("n8n-nodes-base.if", &json!({"conditions":{"conditions":[{"leftValue":"={{ $json.a[0] }}"}]}}), &inputs, &context).is_err());
         assert!(run("n8n-nodes-base.switch", &json!({"rules":7}), &inputs, &context).is_ok());
+        assert!(run("n8n-nodes-base.switch", &json!({"options":{"fallbackOutput":true}}), &inputs, &context).is_ok());
         assert!(run("n8n-nodes-base.merge", &json!({"mode":"nonsense"}), &inputs, &context).is_err());
+        assert!(run("n8n-nodes-base.merge", &json!({"mode":"combine","combineBy":"nonsense"}), &inputs, &context).is_err());
         assert!(run("n8n-nodes-base.splitInBatches", &json!({"batchSize":"x"}), &inputs, &context).is_ok());
         assert!(run("n8n-nodes-base.stickyNote", &json!(null), &inputs, &context).is_ok());
         assert!(run("n8n-nodes-base.unheardOf", &json!({}), &inputs, &context).is_err());
@@ -659,7 +890,7 @@ mod tests {
 
     #[test]
     fn script_expressions_ask_for_the_script_worker() {
-        let inputs = vec![item(json!({}))];
+        let inputs = one(vec![item(json!({}))]);
         let parameters = json!({"values":{"string":[{"name":"b","value":"={{ $now }}"}]}});
         let error = run("n8n-nodes-base.set", &parameters, &inputs, &context()).err();
         assert!(error.is_some_and(|error| error.to_string().contains("script worker")));
