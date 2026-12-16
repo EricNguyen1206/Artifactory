@@ -1,12 +1,55 @@
 use crate::{
-    Binding, Edge, EdgeBranch, EdgeKind, Endpoint, GraphV2, Node, Port, PortDirection, PortType,
+    Binding, Edge, EdgeBranch, EdgeKind, Endpoint, GraphV2, Node, OnError, Port, PortDirection,
+    PortType,
 };
 use anyhow::{Context, Result, ensure};
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredentialFieldKind {
+    Text,
+    Secret,
+    Url,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialField {
+    pub name: String,
+    pub kind: CredentialFieldKind,
+    pub required: bool,
+}
+
+/// How a broker injects a credential into an outbound request. Lives here so
+/// `workflow_core` never depends on runtime transport types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Injection {
+    Header(String),
+    Bearer,
+    Basic,
+    Query(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialType {
+    pub name: String,
+    pub fields: Vec<CredentialField>,
+    pub inject: Injection,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeSchema {
+    pub node_type: String,
+    pub versions: RangeInclusive<u32>,
+    pub ports: Vec<Port>,
+    pub credentials: Vec<String>,
+    pub error_output: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct Catalog {
     schemas: HashMap<String, HashMap<u32, Vec<Port>>>,
+    nodes: HashMap<String, NodeSchema>,
 }
 
 impl Default for Catalog {
@@ -26,24 +69,32 @@ impl Default for Catalog {
             )
         })
         .collect();
-        Self { schemas }
+        Self {
+            schemas,
+            nodes: HashMap::new(),
+        }
     }
+}
+
+fn unique_ports(node_type: &str, ports: &[Port]) -> Result<()> {
+    let mut names = HashSet::new();
+    for port in ports {
+        ensure!(
+            !port.name.trim().is_empty() && names.insert(&port.name),
+            "Give {node_type}.{} a unique port name",
+            port.name
+        );
+    }
+    Ok(())
 }
 
 impl Catalog {
     pub fn register(&mut self, node_type: &str, version: u32, ports: Vec<Port>) -> Result<()> {
-        let mut names = HashSet::new();
         ensure!(
             !node_type.trim().is_empty() && version > 0,
             "Specify a node type and positive version"
         );
-        for port in &ports {
-            ensure!(
-                !port.name.trim().is_empty() && names.insert(&port.name),
-                "Give {node_type}.{} a unique port name",
-                port.name
-            );
-        }
+        unique_ports(node_type, &ports)?;
         let versions = self.schemas.entry(node_type.into()).or_default();
         ensure!(
             !versions.contains_key(&version),
@@ -53,14 +104,63 @@ impl Catalog {
         Ok(())
     }
 
+    pub fn register_node(&mut self, schema: NodeSchema) -> Result<()> {
+        ensure!(
+            !schema.node_type.trim().is_empty()
+                && *schema.versions.start() > 0
+                && schema.versions.start() <= schema.versions.end(),
+            "Specify a node type and a positive version range"
+        );
+        unique_ports(&schema.node_type, &schema.ports)?;
+        ensure!(
+            !self.nodes.contains_key(&schema.node_type),
+            "Choose a new version range for {}",
+            schema.node_type
+        );
+        self.nodes.insert(schema.node_type.clone(), schema);
+        Ok(())
+    }
+
+    pub fn resolve_version(&self, node_type: &str, version: f64) -> Option<&NodeSchema> {
+        self.nodes.get(node_type).filter(|schema| {
+            let start = *schema.versions.start() as f64;
+            let end = *schema.versions.end() as f64;
+            (start..=end).contains(&version)
+        })
+    }
+
+    pub fn schema(&self, node: &Node) -> Option<&NodeSchema> {
+        self.resolve_version(&node.node_type, node.type_version)
+    }
+
+    /// A node type the catalog knows at some version. An unknown type is
+    /// unresolved, not invalid: it is blocked instead of failing the workflow.
+    fn known(&self, node_type: &str) -> bool {
+        self.nodes.contains_key(node_type) || self.schemas.contains_key(node_type)
+    }
+
     fn check(&self, node: &Node) -> Result<()> {
-        let schema = self
-            .schemas
-            .get(&node.node_type)
-            .and_then(|versions| versions.get(&node.version))
-            .with_context(|| {
-                format!("{}: install {} v{}", node.id, node.node_type, node.version)
-            })?;
+        let (schema, error_output): (&[Port], bool) = match self.nodes.get(&node.node_type) {
+            Some(schema) => {
+                let (start, end) = (*schema.versions.start(), *schema.versions.end());
+                ensure!(
+                    (start as f64..=end as f64).contains(&node.type_version),
+                    "{}.{}: set typeVersion to {start}..={end}",
+                    node.id,
+                    node.node_type
+                );
+                (&schema.ports, schema.error_output)
+            }
+            None => (
+                self.schemas
+                    .get(&node.node_type)
+                    .and_then(|versions| versions.get(&node.version))
+                    .with_context(|| {
+                        format!("{}: install {} v{}", node.id, node.node_type, node.version)
+                    })?,
+                false,
+            ),
+        };
         for port in schema {
             ensure!(
                 node.ports.contains(port),
@@ -69,8 +169,17 @@ impl Catalog {
                 port.name
             );
         }
+        let has_error = node
+            .ports
+            .iter()
+            .any(|port| port.name == "error" && port.direction == PortDirection::Output);
+        if error_output && node.on_error == OnError::ErrorOutput {
+            ensure!(has_error, "{}.error: keep the declared error output", node.id);
+        }
+        // An imported error port on a schema without error support stays as
+        // user data instead of failing validation.
         ensure!(
-            node.ports.len() == schema.len(),
+            node.ports.len() == schema.len() + usize::from(has_error),
             "{}: remove undeclared ports",
             node.id
         );
@@ -93,6 +202,8 @@ pub struct ExecutionPlan {
     pub graph: GraphV2,
     pub producers: Vec<(Endpoint, Endpoint)>,
     pub loop_edges: HashSet<String>,
+    /// Node ids whose type and version the catalog cannot resolve.
+    pub blocked: HashSet<String>,
 }
 
 pub fn validate(graph: &GraphV2, catalog: &Catalog) -> Result<ExecutionPlan> {
@@ -139,18 +250,51 @@ fn port<'a>(
 
 fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<ExecutionPlan> {
     ensure!(graph.version == 2, "Open a version 2 workflow");
-    let mut nodes = Nodes::new();
+    let mut graph = graph;
+    let mut blocked = HashSet::new();
+    // The error output belongs to the declared schema; materialize it into the
+    // plan graph once so repeated validation (try_connect) stays idempotent.
+    for node in &mut graph.nodes {
+        let declares_error = catalog
+            .schema(node)
+            .is_some_and(|schema| schema.error_output);
+        let has_error = node
+            .ports
+            .iter()
+            .any(|port| port.name == "error" && port.direction == PortDirection::Output);
+        if node.on_error == OnError::ErrorOutput && declares_error && !has_error {
+            node.ports.push(Port {
+                name: "error".into(),
+                direction: PortDirection::Output,
+                kind: PortType::Flow,
+                required: false,
+            });
+        }
+    }
+    let mut ids = HashSet::new();
     for node in &graph.nodes {
         ensure!(
-            !node.id.trim().is_empty() && nodes.insert(&node.id, node).is_none(),
+            !node.id.trim().is_empty() && ids.insert(node.id.clone()),
             "Give node '{}' a unique ID",
             node.id
         );
-        catalog.check(node)?;
+        if catalog.known(&node.node_type) {
+            catalog.check(node)?;
+        } else {
+            blocked.insert(node.id.clone());
+        }
     }
+    let nodes: Nodes = graph
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
     let mut producers = Vec::new();
     let mut supplied = HashSet::new();
     for node in &graph.nodes {
+        if blocked.contains(&node.id) {
+            continue;
+        }
         for (name, binding) in &node.bindings {
             let target = Endpoint {
                 node: node.id.clone(),
@@ -159,7 +303,9 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
             let kind = port(&nodes, &target, PortDirection::Input)?;
             let compatible = match binding {
                 Binding::Output { source, .. } => {
-                    producers.push((source.clone(), target.clone()));
+                    if !blocked.contains(&source.node) {
+                        producers.push((source.clone(), target.clone()));
+                    }
                     *kind != PortType::Flow && port(&nodes, source, PortDirection::Output)? == kind
                 }
                 Binding::Static(value) => {
@@ -195,6 +341,11 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
             to.node,
             to.port
         );
+        // Edges touching an unresolved node are kept in the graph but left
+        // out of the plan: nothing can verify their ports or drive them.
+        if blocked.contains(&from.node) || blocked.contains(&to.node) {
+            continue;
+        }
         let output = port(&nodes, from, PortDirection::Output)?;
         let input = port(&nodes, to, PortDirection::Input)?;
         ensure!(
@@ -248,6 +399,9 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
     }
     if require_inputs {
         for node in &graph.nodes {
+            if blocked.contains(&node.id) {
+                continue;
+            }
             for input in node
                 .ports
                 .iter()
@@ -265,11 +419,12 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
             }
         }
     }
-    let loop_edges = check_cycles(&nodes, &graph.edges, &producers)?;
+    let loop_edges = check_cycles(&nodes, &graph.edges, &producers, &blocked)?;
     Ok(ExecutionPlan {
         graph,
         producers,
         loop_edges,
+        blocked,
     })
 }
 
@@ -295,7 +450,13 @@ fn check_cycles(
     nodes: &Nodes<'_>,
     edges: &[Edge],
     producers: &[(Endpoint, Endpoint)],
+    blocked: &HashSet<String>,
 ) -> Result<HashSet<String>> {
+    // Edges the plan dropped cannot take part in a cycle.
+    let edges: Vec<&Edge> = edges
+        .iter()
+        .filter(|edge| !blocked.contains(&edge.from.node) && !blocked.contains(&edge.to.node))
+        .collect();
     let mut flow = Links::new();
     for edge in edges.iter().filter(|edge| edge.kind == EdgeKind::Flow) {
         flow.entry(&edge.from.node).or_default().push(&edge.to.node);
@@ -520,6 +681,184 @@ mod tests {
         graph.edges.clear();
         graph.nodes.first_mut().context("source")?.ports.clear();
         assert!(validate(&graph, &catalog).is_err());
+        Ok(())
+    }
+
+    fn graph_with_node(node_type: &str, type_version: f64) -> GraphV2 {
+        GraphV2 {
+            version: 2,
+            id: Uuid::new_v4(),
+            name: "graph".into(),
+            description: String::new(),
+            cwd: None,
+            profile: Uuid::new_v4(),
+            workspace: None,
+            coordinator: crate::CoordinatorRef::Local,
+            revision: 1,
+            nodes: vec![Node {
+                id: node_type.into(),
+                label: node_type.into(),
+                node_type: node_type.into(),
+                version: 1,
+                type_version,
+                parameters: serde_json::json!({}),
+                on_error: OnError::Stop,
+                retry_on_fail: false,
+                always_output_data: false,
+                credential: None,
+                configuration: serde_json::Value::Null,
+                x: 0.0,
+                y: 0.0,
+                ports: crate::n8n::n8n_ports(node_type, 1),
+                bindings: Default::default(),
+                worker: None,
+                policy: crate::ExecutionPolicy::Automatic,
+                source: None,
+            }],
+            edges: Vec::new(),
+            source: None,
+        }
+    }
+
+    fn error_ports(graph: &GraphV2) -> usize {
+        graph
+            .nodes
+            .iter()
+            .flat_map(|node| node.ports.iter())
+            .filter(|port| port.name == "error")
+            .count()
+    }
+
+    #[test]
+    fn validate_versions_and_error_outputs() -> Result<()> {
+        let mut catalog = Catalog::default();
+        catalog.register_node(NodeSchema {
+            node_type: "n8n-nodes-base.httpRequest".into(),
+            versions: 3..=4,
+            ports: crate::n8n::n8n_ports("httpRequest", 1),
+            credentials: vec!["httpHeaderAuth".into()],
+            error_output: true,
+        })?;
+        let mut graph = graph_with_node("n8n-nodes-base.httpRequest", 4.0);
+        graph.nodes[0].on_error = OnError::ErrorOutput;
+        assert!(validate(&graph, &catalog)?.blocked.is_empty());
+        let plan = validate(&graph, &catalog)?;
+        assert!(plan.graph.nodes[0].ports.iter().any(|p| p.name == "error"));
+        graph.nodes[0].type_version = 2.0;
+        let error = validate(&graph, &catalog).expect_err("old version");
+        assert!(error.to_string().contains("httpRequest"));
+        Ok(())
+    }
+
+    #[test]
+    fn validate_resolves_versions_and_blocks_unresolved() -> Result<()> {
+        let mut catalog = Catalog::default();
+        let ports = vec![
+            Port {
+                name: "in".into(),
+                direction: PortDirection::Input,
+                kind: PortType::Json,
+                required: false,
+            },
+            Port {
+                name: "output".into(),
+                direction: PortDirection::Output,
+                kind: PortType::Json,
+                required: false,
+            },
+        ];
+        catalog.register_node(NodeSchema {
+            node_type: "known".into(),
+            versions: 2..=3,
+            ports: ports.clone(),
+            credentials: Vec::new(),
+            error_output: false,
+        })?;
+        assert_eq!(
+            catalog
+                .resolve_version("known", 2.5)
+                .context("inside range")?
+                .versions,
+            2..=3
+        );
+        assert!(catalog.resolve_version("known", 4.0).is_none());
+        assert!(catalog.resolve_version("unknown", 1.0).is_none());
+
+        let mut graph = graph_with_node("unknown", 1.0);
+        graph.nodes[0].id = "source".into();
+        graph.nodes[0].ports = ports.clone();
+        graph.nodes.push(Node {
+            id: "target".into(),
+            label: "target".into(),
+            ..graph.nodes[0].clone()
+        });
+        graph.nodes[1].node_type = "known".into();
+        graph.nodes[1].type_version = 2.0;
+        graph.edges.push(Edge {
+            from: endpoint("source", "output"),
+            to: endpoint("target", "in"),
+            ..edge("source", "target", EdgeKind::Data)
+        });
+        let plan = validate(&graph, &catalog)?;
+        assert_eq!(plan.blocked, HashSet::from(["source".to_string()]));
+        assert!(plan.producers.is_empty());
+        assert_eq!(plan.graph.edges.len(), 1);
+
+        graph.nodes[0].node_type = "known".into();
+        graph.nodes[0].type_version = 3.0;
+        let plan = validate(&graph, &catalog)?;
+        assert!(plan.blocked.is_empty());
+        assert_eq!(
+            plan.producers,
+            vec![(
+                endpoint("source", "output"),
+                endpoint("target", "in")
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_adds_error_output_once() -> Result<()> {
+        let mut catalog = Catalog::default();
+        catalog.register_node(NodeSchema {
+            node_type: "http".into(),
+            versions: 1..=1,
+            ports: crate::n8n::n8n_ports("http", 1),
+            credentials: Vec::new(),
+            error_output: true,
+        })?;
+        let mut graph = graph_with_node("http", 1.0);
+        graph.nodes[0].on_error = OnError::ErrorOutput;
+        let plan = validate(&graph, &catalog)?;
+        assert_eq!(error_ports(&plan.graph), 1);
+        let again = validate(&plan.graph, &catalog)?;
+        assert_eq!(error_ports(&again.graph), 1);
+        let sink_port = Port {
+            name: "in".into(),
+            direction: PortDirection::Input,
+            kind: PortType::Flow,
+            required: false,
+        };
+        catalog.register("sink", 1, vec![sink_port.clone()])?;
+        let mut stored = again.graph.clone();
+        stored.nodes.push(Node {
+            id: "sink".into(),
+            label: "sink".into(),
+            node_type: "sink".into(),
+            ports: vec![sink_port],
+            ..stored.nodes[0].clone()
+        });
+        try_connect(
+            &mut stored,
+            Edge {
+                from: endpoint("http", "error"),
+                to: endpoint("sink", "in"),
+                ..edge("http", "sink", EdgeKind::Flow)
+            },
+            &catalog,
+        )?;
+        assert_eq!(error_ports(&stored), 1);
         Ok(())
     }
 
