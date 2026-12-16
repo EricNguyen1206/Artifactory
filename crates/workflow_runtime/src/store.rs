@@ -180,6 +180,10 @@ impl Store {
         crate::credentials::Store::new(self.pool.clone(), crate::credentials::SecretStore::Keyring)
     }
 
+    pub(crate) fn pool(&self) -> SqlitePool {
+        self.pool.clone()
+    }
+
     pub async fn open(path: &Path) -> Result<Self> {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -233,6 +237,9 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         .execute(&pool)
         .await?;
         sqlx::query(crate::credentials::SCHEMA)
+            .execute(&pool)
+            .await?;
+        sqlx::query(crate::static_data::SCHEMA)
             .execute(&pool)
             .await?;
         Ok(Self {
