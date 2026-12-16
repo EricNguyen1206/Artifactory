@@ -514,6 +514,18 @@ pub struct Node {
     pub label: String,
     pub node_type: String,
     pub version: u32,
+    #[serde(default)]
+    pub type_version: f64,
+    #[serde(default)]
+    pub parameters: serde_json::Value,
+    #[serde(default)]
+    pub on_error: OnError,
+    #[serde(default)]
+    pub retry_on_fail: bool,
+    #[serde(default)]
+    pub always_output_data: bool,
+    #[serde(default)]
+    pub credential: Option<Uuid>,
     pub configuration: serde_json::Value,
     pub x: f32,
     pub y: f32,
@@ -521,6 +533,15 @@ pub struct Node {
     pub bindings: std::collections::BTreeMap<String, Binding>,
     pub worker: Option<Uuid>,
     pub policy: ExecutionPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnError {
+    #[default]
+    Stop,
+    Continue,
+    ErrorOutput,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,6 +665,12 @@ impl WorkflowGraph {
                 label: node.label.clone(),
                 node_type: node_type.to_owned(),
                 version: 1,
+                type_version: 1.0,
+                parameters: serde_json::json!({}),
+                on_error: OnError::Stop,
+                retry_on_fail: false,
+                always_output_data: false,
+                credential: None,
                 configuration,
                 x: node.x,
                 y: node.y,
