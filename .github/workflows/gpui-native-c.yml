@@ -130,6 +130,8 @@ jobs:
 
   linux-package:
     needs: [linux-release, addon]
+    # A cancelled macOS runner must not block packaging the verified Linux addon.
+    if: ${{ !cancelled() && needs.linux-release.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
