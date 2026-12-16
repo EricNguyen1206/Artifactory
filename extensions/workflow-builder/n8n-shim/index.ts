@@ -330,6 +330,14 @@ export async function runCode(request: Request): Promise<INodeExecutionData[][]>
   return [normalizeItems(produced ?? [], "Code")];
 }
 
+/// Resolves once the runtime has accepted the whole message. Exiting before that can
+/// truncate a large result on a pipe.
+export function finish(write: (text: string, callback: (error?: Error | null) => void) => unknown, message: unknown): Promise<void> {
+  return new Promise((resolve, reject) => {
+    write(JSON.stringify(message) + "\n", (error) => (error ? reject(error) : resolve()));
+  });
+}
+
 function lockdown(sendLog: (text: string) => void) {
   const forward = (...values: unknown[]) =>
     sendLog(values.map((value) => (typeof value === "string" ? value : JSON.stringify(value))).join(" ").slice(0, LOG_LIMIT));
@@ -396,12 +404,11 @@ async function main() {
   lockdown((text) => send({ log: text }));
   try {
     const outputs = request.mode === "code" ? await runCode(request) : await runCommunityNode(request, bridge);
-    send({ result: { outputs } });
-    process.exit(0);
+    await finish(write, { result: { outputs } });
   } catch (error) {
-    send({ error: { message: sanitizeMessage(error) } });
-    process.exit(0);
+    await finish(write, { error: { message: sanitizeMessage(error) } }).catch(() => {});
   }
+  process.exit(0);
 }
 
 if (typeof Bun !== "undefined" && (import.meta as any).main) {

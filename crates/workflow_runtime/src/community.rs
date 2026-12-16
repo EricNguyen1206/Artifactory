@@ -104,11 +104,26 @@ struct Record {
     credentials: Vec<CredentialDeclaration>,
 }
 
+/// Test helper: installed trees are read-only, so plain tempdir removal would leak them.
+#[cfg(test)]
+pub(crate) struct Cleanup(pub PathBuf);
+
+#[cfg(test)]
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Err(error) = remove_tree(&self.0.join(COMMUNITY_DIR)) {
+            eprintln!("test cleanup failed: {error}");
+        }
+    }
+}
+
 struct FileEntry {
     relative: PathBuf,
     size: u64,
 }
 
+/// For tests only: it installs next to `dir`. Production callers must use
+/// `install_into` with the coordinator's root so packages land in the profile store.
 pub fn install(dir: &Path, profile: Uuid) -> Result<PackageManifest> {
     let root = dir
         .parent()
@@ -129,7 +144,29 @@ pub fn install_into(root: &Path, dir: &Path, profile: Uuid) -> Result<PackageMan
     let digest = digest(dir, &entries, LIMITS)?;
     let profile_dir = profile_directory(root, profile);
     create_private(&profile_dir)?;
-    let target = profile_dir.join(directory_name(&manifest.name, &manifest.version)?);
+    let core = crate::worker::runtime_catalog()?;
+    let (existing, _) = records(root, profile)?;
+    for node in &manifest.nodes {
+        ensure!(
+            !node.kind.starts_with("n8n-nodes-base.")
+                && core.node_schemas().all(|schema| schema.node_type != node.kind),
+            "node kind {} collides with a built-in node type",
+            node.kind
+        );
+        ensure!(
+            existing.iter().all(|(_, record)| record.name == manifest.name
+                || record.nodes.iter().all(|claimed| claimed.kind != node.kind)),
+            "node kind {} is already provided by another package",
+            node.kind
+        );
+    }
+    // The digest is part of the directory name, so a reinstall never overwrites in place:
+    // the old record stays resolvable until the new one is fully installed.
+    let target = profile_dir.join(format!(
+        "{}-{}",
+        directory_name(&manifest.name, &manifest.version)?,
+        &digest[..12]
+    ));
     let stage = profile_dir.join(format!(".staging-{}", Uuid::new_v4()));
     create_private(&stage)?;
     let installed = stage_package(dir, &stage, &entries, &digest);
@@ -156,24 +193,54 @@ pub fn install_into(root: &Path, dir: &Path, profile: Uuid) -> Result<PackageMan
         fs::write(&path, serde_json::to_vec(&record)?)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
         if target.exists() {
-            remove_tree(&target)?;
+            remove_tree(&stage)?;
+        } else {
+            fs::rename(&stage, &target)?;
         }
-        fs::rename(&stage, &target)?;
         Ok(())
     });
     if let Err(error) = result {
-        remove_tree(&stage).ok();
+        if let Err(cleanup) = remove_tree(&stage) {
+            eprintln!("Community staging cleanup failed: {cleanup}");
+        }
         return Err(error);
+    }
+    for (path, record) in existing {
+        if record.name == manifest.name && path != target {
+            if let Err(error) = remove_tree(&path) {
+                eprintln!("Superseded community package could not be removed: {error}");
+            }
+        }
     }
     Ok(manifest)
 }
 
 pub fn resolve(root: &Path, profile: Uuid, node_type: &str) -> Result<InstalledNode> {
     ensure!(!profile.is_nil(), "profile is required");
-    for (directory, record) in records(root, profile)? {
-        let Some(node) = record.nodes.iter().find(|node| node.kind == node_type) else {
-            continue;
-        };
+    let (all, _) = records(root, profile)?;
+    let mut matches: Vec<_> = all
+        .into_iter()
+        .filter(|(_, record)| record.nodes.iter().any(|node| node.kind == node_type))
+        .collect();
+    ensure!(
+        matches.windows(2).all(|pair| pair[0].1.name == pair[1].1.name),
+        "node kind {node_type} is claimed by several packages"
+    );
+    // Only an interrupted cleanup leaves two versions of one package; take the newest record.
+    matches.sort_by_key(|(directory, _)| {
+        (
+            fs::metadata(directory.join(RECORD))
+                .and_then(|metadata| metadata.modified())
+                .ok(),
+            directory.clone(),
+        )
+    });
+    if let Some((directory, record)) = matches.pop() {
+        let node = record
+            .nodes
+            .iter()
+            .find(|node| node.kind == node_type)
+            .context("package record is invalid")?;
         let installed = installed_node(&directory, &record, node)?;
         verify(&installed)?;
         let source = Path::new(&record.source);
@@ -205,7 +272,7 @@ pub fn verify(installed: &InstalledNode) -> Result<()> {
 /// Removes an installed package. Workflows that use its nodes keep their data and
 /// become unresolved.
 pub fn remove(root: &Path, profile: Uuid, package: &str) -> Result<()> {
-    for (directory, record) in records(root, profile)? {
+    for (directory, record) in records(root, profile)?.0 {
         if record.name == package {
             return remove_tree(&directory);
         }
@@ -214,10 +281,12 @@ pub fn remove(root: &Path, profile: Uuid, package: &str) -> Result<()> {
 }
 
 /// Registers every installed node of the profile so Task 6 version resolution accepts it.
-pub fn register(catalog: &mut Catalog, root: &Path, profile: Uuid) -> Result<()> {
-    for (_, record) in records(root, profile)? {
+/// A record or node that cannot be registered is skipped and reported, never fatal.
+pub fn register(catalog: &mut Catalog, root: &Path, profile: Uuid) -> Result<Vec<String>> {
+    let (installed, mut skipped) = records(root, profile)?;
+    for (_, record) in installed {
         for node in &record.nodes {
-            catalog.register_node(NodeSchema {
+            let registered = catalog.register_node(NodeSchema {
                 node_type: node.kind.clone(),
                 versions: 1..=u32::MAX,
                 ports: n8n_ports(&node.kind, 1),
@@ -228,10 +297,13 @@ pub fn register(catalog: &mut Catalog, root: &Path, profile: Uuid) -> Result<()>
                     .collect(),
                 error_output: true,
                 variable_ports: true,
-            })?;
+            });
+            if let Err(error) = registered {
+                skipped.push(format!("{}: {error}", node.kind));
+            }
         }
     }
-    Ok(())
+    Ok(skipped)
 }
 
 fn profile_directory(root: &Path, profile: Uuid) -> PathBuf {
@@ -246,38 +318,50 @@ fn create_private(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn records(root: &Path, profile: Uuid) -> Result<Vec<(PathBuf, Record)>> {
+fn read_record(directory: &Path) -> Result<Record> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(directory.join(RECORD))?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_RECORD_BYTES,
+        "package record is too large"
+    );
+    let record: Record = serde_json::from_slice(&bytes).context("package record is invalid")?;
+    let expected = format!(
+        "{}-{}",
+        directory_name(&record.name, &record.version)?,
+        record.digest.get(..12).context("package digest is invalid")?
+    );
+    ensure!(
+        directory.file_name().and_then(|name| name.to_str()) == Some(expected.as_str()),
+        "package record does not match its directory"
+    );
+    Ok(record)
+}
+
+/// Valid records plus a description of every directory that was skipped.
+fn records(root: &Path, profile: Uuid) -> Result<(Vec<(PathBuf, Record)>, Vec<String>)> {
     let profile_dir = profile_directory(root, profile);
     let Ok(listing) = fs::read_dir(&profile_dir) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
-    let mut records = Vec::new();
+    let (mut records, mut skipped) = (Vec::new(), Vec::new());
     for entry in listing {
         let entry = entry?;
         if !entry.file_type()?.is_dir() || entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        let path = entry.path().join(RECORD);
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(&path)?;
-        let mut bytes = Vec::new();
-        (&mut file)
-            .take(MAX_RECORD_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= MAX_RECORD_BYTES,
-            "package record is too large"
-        );
-        let record: Record = serde_json::from_slice(&bytes).context("package record is invalid")?;
-        ensure!(
-            entry.file_name().to_string_lossy() == directory_name(&record.name, &record.version)?,
-            "package record does not match its directory"
-        );
-        records.push((entry.path(), record));
+        match read_record(&entry.path()) {
+            Ok(record) => records.push((entry.path(), record)),
+            Err(error) => skipped.push(format!("{}: {error}", entry.file_name().to_string_lossy())),
+        }
     }
-    Ok(records)
+    Ok((records, skipped))
 }
 
 fn installed_node(directory: &Path, record: &Record, node: &RecordNode) -> Result<InstalledNode> {
@@ -661,6 +745,7 @@ mod tests {
     #[test]
     fn community_install_rejects_traversal_and_records_digest() -> Result<()> {
         let root = tempfile::tempdir()?;
+        let _cleanup = Cleanup(root.path().to_path_buf());
         let profile = Uuid::new_v4();
         let package = root.path().join("pkg");
         std::fs::create_dir_all(package.join("dist"))?;
@@ -716,10 +801,13 @@ mod tests {
             ),
         ] {
             let root = tempfile::tempdir()?;
+            let _cleanup = Cleanup(root.path().to_path_buf());
+        let _cleanup = Cleanup(root.path().to_path_buf());
             let package = fixture(root.path(), &manifest_json(name, nodes, credentials, api))?;
             assert!(install(&package, profile).is_err(), "{name} {nodes} {credentials} {api}");
         }
         let root = tempfile::tempdir()?;
+        let _cleanup = Cleanup(root.path().to_path_buf());
         let package = fixture(root.path(), "{}")?;
         std::fs::remove_file(package.join("package.json"))?;
         assert!(install(&package, profile).is_err());
@@ -729,6 +817,7 @@ mod tests {
     #[test]
     fn package_does_not_resolve_for_another_profile_or_after_tampering() -> Result<()> {
         let root = tempfile::tempdir()?;
+        let _cleanup = Cleanup(root.path().to_path_buf());
         let owner = Uuid::new_v4();
         let package = fixture(
             root.path(),
@@ -772,6 +861,7 @@ mod tests {
     #[test]
     fn install_bounds_the_file_count() -> Result<()> {
         let root = tempfile::tempdir()?;
+        let _cleanup = Cleanup(root.path().to_path_buf());
         let package = fixture(
             root.path(),
             &manifest_json("n8n-nodes-x", r#"["dist/Fixture.node.js"]"#, "[]", 1),
@@ -784,6 +874,106 @@ mod tests {
         assert!(scan(&package, Limits { depth: 0, ..LIMITS }).is_err());
         assert!(scan(&package, Limits { total_bytes: 10, ..LIMITS }).is_err());
         assert!(scan(&package, LIMITS).is_ok());
+        Ok(())
+    }
+
+    fn write_package(root: &Path, directory: &str, name: &str, version: &str, credentials: &str, file: &str) -> Result<PathBuf> {
+        let package = root.join(directory);
+        std::fs::create_dir_all(package.join("dist"))?;
+        std::fs::write(
+            package.join("package.json"),
+            format!(
+                r#"{{"name":"{name}","version":"{version}","n8n":{{"n8nNodesApiVersion":1,"nodes":["dist/{file}"],"credentials":{credentials}}}}}"#
+            ),
+        )?;
+        std::fs::write(package.join("dist").join(file), format!("module.exports = {{v:\"{version}\"}}"))?;
+        Ok(package)
+    }
+
+    fn profile_entries(root: &Path, profile: Uuid) -> Result<Vec<String>> {
+        let mut names: Vec<String> = std::fs::read_dir(profile_directory(root, profile))?
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<_>>()?;
+        names.sort();
+        Ok(names)
+    }
+
+    #[test]
+    fn install_rejects_kinds_that_collide_with_built_in_or_other_packages() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let _cleanup = Cleanup(root.path().to_path_buf());
+        let profile = Uuid::new_v4();
+        for (name, file) in [("n8n-nodes-base", "Code.node.js"), ("n8n-nodes-base", "Anything.node.js")] {
+            let package = write_package(root.path(), "core", name, "1.0.0", "[]", file)?;
+            let error = install_into(root.path(), &package, profile).expect_err("collision");
+            assert!(error.to_string().contains("built-in"), "{error}");
+            std::fs::remove_dir_all(&package)?;
+        }
+        let other = write_package(root.path(), "other", "n8n-nodes-other", "1.0.0", "[]", "Fixture.node.js")?;
+        install_into(root.path(), &other, profile)?;
+        let record_path = profile_directory(root.path(), profile)
+            .join(profile_entries(root.path(), profile)?.remove(0))
+            .join(RECORD);
+        std::fs::set_permissions(&record_path, std::fs::Permissions::from_mode(0o644))?;
+        let text = std::fs::read_to_string(&record_path)?
+            .replace("n8n-nodes-other.fixture", "n8n-nodes-fixture.fixture");
+        std::fs::write(&record_path, text)?;
+        let package = write_package(root.path(), "fixture", "n8n-nodes-fixture", "1.0.0", "[]", "Fixture.node.js")?;
+        let error = install_into(root.path(), &package, profile).expect_err("claimed");
+        assert!(error.to_string().contains("another package"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn reinstall_replaces_only_after_success_and_keeps_one_record() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let _cleanup = Cleanup(root.path().to_path_buf());
+        let profile = Uuid::new_v4();
+        let first = write_package(root.path(), "v1", "n8n-nodes-fixture", "1.0.0", "[]", "Fixture.node.js")?;
+        install_into(root.path(), &first, profile)?;
+        let kind = "n8n-nodes-fixture.fixture";
+        assert_eq!(resolve(root.path(), profile, kind)?.version, "1.0.0");
+
+        let broken = write_package(
+            root.path(),
+            "broken",
+            "n8n-nodes-fixture",
+            "2.0.0",
+            r#"[{"name":"api","inject":{"type":"oauth2"}}]"#,
+            "Fixture.node.js",
+        )?;
+        assert!(install_into(root.path(), &broken, profile).is_err());
+        assert_eq!(resolve(root.path(), profile, kind)?.version, "1.0.0");
+        assert_eq!(profile_entries(root.path(), profile)?.len(), 1);
+
+        let second = write_package(root.path(), "v2", "n8n-nodes-fixture", "2.0.0", "[]", "Fixture.node.js")?;
+        install_into(root.path(), &second, profile)?;
+        assert_eq!(resolve(root.path(), profile, kind)?.version, "2.0.0");
+        assert_eq!(profile_entries(root.path(), profile)?.len(), 1);
+        let mut catalog = Catalog::default();
+        assert!(register(&mut catalog, root.path(), profile)?.is_empty());
+        // Reinstalling identical content is a no-op, not an error.
+        install_into(root.path(), &second, profile)?;
+        assert_eq!(profile_entries(root.path(), profile)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn register_skips_a_bad_record_and_reports_it() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let _cleanup = Cleanup(root.path().to_path_buf());
+        let profile = Uuid::new_v4();
+        let package = write_package(root.path(), "pkg", "n8n-nodes-fixture", "1.0.0", "[]", "Fixture.node.js")?;
+        install_into(root.path(), &package, profile)?;
+        let bogus = profile_directory(root.path(), profile).join("bogus-0123456789ab");
+        std::fs::create_dir(&bogus)?;
+        std::fs::write(bogus.join(RECORD), "not json")?;
+        let mut catalog = Catalog::default();
+        let skipped = register(&mut catalog, root.path(), profile)?;
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].starts_with("bogus-"));
+        assert!(catalog.resolve_version("n8n-nodes-fixture.fixture", 1.0).is_some());
+        assert!(resolve(root.path(), profile, "n8n-nodes-fixture.fixture").is_ok());
         Ok(())
     }
 }

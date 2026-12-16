@@ -32,6 +32,14 @@ environment is cleared, and `console.*` is forwarded as capped host logs.
 | `NodeApiError(node, response, {message?, httpCode?})` | Error class; the response body is not copied. |
 | `NodeConnectionType.Main` | The constant `"main"`. |
 
+## Package credentials
+
+`n8n.credentials` in `package.json` must list declarative Wu objects, not paths:
+`{"name": "myApi", "inject": {"type": "bearer"}}`, where `type` is `header` or `query`
+(with `"name"` for the header or parameter), `bearer` or `basic`. JavaScript credential
+classes (path strings) and any other injection kind such as OAuth2 are rejected at install
+time because the host never evaluates package code.
+
 ## Code node
 
 `n8n-nodes-base.code` runs `jsCode` in the same sandbox with `items`, `$input.all()`,
@@ -45,7 +53,8 @@ with `Python code nodes are not supported`.
 - Responses cross the bridge as text; a non-UTF-8 body is an error.
 - Bridge bounds are enforced by the host: message size, message count, request count, total output and run time.
 - Declarative (routing-only) nodes are rejected with `capability declarative nodes`.
-- Runtime lockdown of globals is best effort. The container is the security boundary.
+- Runtime lockdown of globals is best effort only: node code can still reach runtime features the shim cannot intercept (for example dynamic `import()`). The Docker container (no network, read-only root, no environment, no secrets) is the security boundary, not the shim.
+- A Code node can emit brokered HTTP requests through the bridge. They are bounded by the profile allowlist, request-count and size limits, and never carry secrets.
 
 ## Smoke check
 

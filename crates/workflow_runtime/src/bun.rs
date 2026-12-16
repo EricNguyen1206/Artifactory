@@ -1223,6 +1223,7 @@ mod community_sandbox {
     async fn broker_injects_the_secret_on_the_host_only() -> Result<()> {
         let staging = tempfile::tempdir()?;
         let profile_root = tempfile::tempdir()?;
+        let _cleanup = community::Cleanup(profile_root.path().to_path_buf());
         let package = fixture_package(staging.path())?;
         let build_profile = Uuid::new_v4();
         community::install_into(profile_root.path(), &package, build_profile)?;
@@ -1321,6 +1322,7 @@ mod community_sandbox {
     async fn digest_is_verified_before_every_launch() -> Result<()> {
         let staging = tempfile::tempdir()?;
         let profile_root = tempfile::tempdir()?;
+        let _cleanup = community::Cleanup(profile_root.path().to_path_buf());
         let package = fixture_package(staging.path())?;
         let profile = Uuid::new_v4();
         community::install_into(profile_root.path(), &package, profile)?;

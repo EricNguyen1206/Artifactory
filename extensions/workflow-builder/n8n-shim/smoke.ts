@@ -1,6 +1,7 @@
 // Runnable with `bun smoke.ts` or `node --experimental-strip-types smoke.ts`. Exercises the
 // shim against a tiny fixture node and a fake host bridge; no Docker needed.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,4 +76,21 @@ assert.deepEqual(
   [[{ json: { n: 11 } }, { json: { n: 12 } }]],
 );
 await assert.rejects(runCode(code({ language: "python", pythonCode: "x" })), /^NodeOperationError: Python code nodes are not supported$/);
+// A multi-MB result must survive an immediate exit on a slowly drained pipe.
+const helper = join(root, "flush.ts");
+writeFileSync(
+  helper,
+  `import { finish } from ${JSON.stringify(join(import.meta.dirname, "index.ts"))};
+await finish(process.stdout.write.bind(process.stdout), { result: { outputs: [[{ json: { blob: "x".repeat(8 * 1024 * 1024) } }]] } });
+process.exit(0);`,
+);
+const received: Buffer[] = [];
+const child = spawn(process.execPath, ["--experimental-strip-types", helper], { stdio: ["ignore", "pipe", "inherit"] });
+child.stdout.pause();
+await new Promise((done) => setTimeout(done, 300));
+child.stdout.on("data", (chunk: Buffer) => received.push(chunk));
+child.stdout.resume();
+await new Promise((done) => child.on("close", done));
+const message = JSON.parse(Buffer.concat(received).toString());
+assert.equal(message.result.outputs[0][0].json.blob.length, 8 * 1024 * 1024);
 console.log("shim smoke ok");
