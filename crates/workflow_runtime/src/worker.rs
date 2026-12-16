@@ -9,7 +9,9 @@ pub mod media;
 use crate::{
     Effect, Store, StoreError,
     artifacts::{ArtifactRef, Artifacts, Scope, scoped_file},
+    broker::Broker,
     harness,
+    static_data::StaticData,
 };
 use agent_harness::{AgentEvent, CancellationToken, DoneStatus, Harness, PermissionMode, SkillRef};
 use anyhow::{Context, Result, ensure};
@@ -17,6 +19,7 @@ pub(crate) use bun::is_normalizer;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -27,10 +30,51 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 use uuid::Uuid;
-use workflow_core::{Attempt, Command, GraphV2, Node, NodeKind, OutputRef, RunEvent};
+use workflow_core::{
+    Attempt, Command, GraphV2, Node, NodeKind, OnError, OutputRef, RunEvent,
+    items::{Items, NodeOutput, item},
+    nodes::RunContext,
+    validation::NodeSchema,
+};
+
+/// Node types `workflow_core::nodes::run` executes natively:
+/// (type, first typeVersion major, last major, regular output ports).
+/// `executeWorkflow` is excluded because `run` rejects it.
+const CORE_NODES: [(&str, u32, u32, usize); 11] = [
+    ("n8n-nodes-base.manualTrigger", 1, 1, 1),
+    ("n8n-nodes-base.scheduleTrigger", 1, 1, 1),
+    ("n8n-nodes-base.webhook", 1, 2, 1),
+    ("n8n-nodes-base.noOp", 1, 1, 1),
+    ("n8n-nodes-base.stickyNote", 1, 1, 1),
+    ("n8n-nodes-base.set", 1, 3, 1),
+    ("n8n-nodes-base.if", 1, 2, 2),
+    ("n8n-nodes-base.filter", 1, 2, 1),
+    ("n8n-nodes-base.switch", 1, 3, 1),
+    ("n8n-nodes-base.merge", 1, 3, 1),
+    ("n8n-nodes-base.splitInBatches", 1, 3, 2),
+];
+
+fn register_core_nodes(catalog: &mut workflow_core::Catalog) -> Result<()> {
+    for (node_type, first, last, outputs) in CORE_NODES {
+        catalog.register_node(NodeSchema {
+            node_type: node_type.into(),
+            versions: first..=last,
+            ports: workflow_core::n8n::n8n_ports(node_type, outputs),
+            credentials: Vec::new(),
+            error_output: true,
+        })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn is_core_node(node: &Node) -> bool {
+    let mut catalog = workflow_core::Catalog::default();
+    register_core_nodes(&mut catalog).is_ok() && catalog.schema(node).is_some()
+}
 
 pub fn runtime_catalog() -> Result<workflow_core::Catalog> {
     let mut catalog = bun::runtime_catalog()?;
+    register_core_nodes(&mut catalog)?;
     for kind in adapters::EXTERNAL.into_iter().chain([
         "document",
         "context-bucket",
@@ -127,6 +171,7 @@ enum Adapter {
     Native(NodeKind),
     Bun,
     External,
+    Core,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -137,6 +182,19 @@ pub struct Job {
     attempt: Attempt,
     inputs: Vec<(String, String, ArtifactRef)>,
     deadline: SystemTime,
+    #[serde(default)]
+    workflow: String,
+}
+
+/// Which declared output each artifact of a core node belongs to.
+struct CoreReport {
+    ports: Vec<String>,
+    error: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CorePayload {
+    items: Items,
 }
 
 enum Phase {
@@ -150,6 +208,7 @@ struct Execution<'a> {
     job: &'a Job,
     phase: Phase,
     reservation: Option<(Uuid, u16, u16)>,
+    core: Option<CoreReport>,
 }
 
 impl Execution<'_> {
@@ -188,6 +247,11 @@ pub enum Service {
     Database {
         endpoint: Uuid,
         requests: mpsc::Sender<DatabaseRequest>,
+    },
+    Core {
+        broker: Broker,
+        static_data: StaticData,
+        now_ms: i64,
     },
 }
 
@@ -259,6 +323,16 @@ impl Worker {
         if adapters::supports(&grant.node.node_type) {
             self.authorize_adapter()?;
             return Ok(Adapter::External);
+        }
+        if is_core_node(&grant.node) {
+            ensure!(
+                matches!(self.service, Service::Core { .. })
+                    && grant.trust == Trust::Trusted
+                    && grant.endpoint.is_none()
+                    && grant.credential.is_none(),
+                WorkerError::Denied
+            );
+            return Ok(Adapter::Core);
         }
         let kind: NodeKind =
             serde_json::from_value(configuration.clone()).map_err(|_| WorkerError::Denied)?;
@@ -418,6 +492,7 @@ impl Worker {
             attempt: attempt.clone(),
             inputs,
             deadline,
+            workflow: graph.name.clone(),
         };
         ensure!(
             !cancel.is_cancelled() && !self.revoked.is_cancelled(),
@@ -428,9 +503,27 @@ impl Worker {
             job: &job,
             phase: Phase::Preparing,
             reservation: self.reservation,
+            core: None,
         };
         let result = self.execute_tracking(&mut execution, cancel.clone()).await;
         let event = match result {
+            Ok(ref artifacts) if execution.core.is_some() => {
+                let report = execution.core.take().context("core report")?;
+                RunEvent::Succeeded {
+                    attempt: attempt.id,
+                    outputs: artifacts
+                        .iter()
+                        .zip(report.ports)
+                        .map(|(artifact, port)| OutputRef {
+                            id: artifact.id,
+                            port,
+                            revision: graph.revision,
+                        })
+                        .collect(),
+                    condition: None,
+                    error: report.error,
+                }
+            }
             Ok(ref artifacts) => {
                 let mut outputs = Vec::new();
                 let mut condition = None;
@@ -499,6 +592,7 @@ impl Worker {
             attempt,
             inputs,
             deadline: SystemTime::now() + Duration::from_secs(20),
+            workflow: String::new(),
         };
         self.execute(job, CancellationToken::new()).await
     }
@@ -509,6 +603,7 @@ impl Worker {
             job: &job,
             phase: Phase::Preparing,
             reservation: self.reservation,
+            core: None,
         };
         self.execute_tracking(&mut execution, cancel).await
     }
@@ -558,6 +653,9 @@ impl Worker {
     ) -> Result<Vec<ArtifactRef>> {
         if matches!(adapter, Adapter::External) {
             return self.run_adapter(execution).await;
+        }
+        if matches!(adapter, Adapter::Core) {
+            return self.run_core_job(execution).await;
         }
         let Adapter::Native(kind) = adapter else {
             execution.claim(Effect::Idempotent).await?;
@@ -690,6 +788,89 @@ impl Worker {
                     .await
             }
         }
+    }
+
+    /// Runs the node's transform and applies `always_output_data`; error
+    /// routing and artifact writing belong to `run_core_job`.
+    pub(crate) fn run_core(
+        &self,
+        attempt: &Attempt,
+        inputs: &BTreeMap<String, Items>,
+        workflow_name: &str,
+    ) -> Result<Vec<NodeOutput>> {
+        let Service::Core { now_ms, .. } = &self.service else {
+            return Err(WorkerError::Denied.into());
+        };
+        let node = &self.grant.node;
+        let context = RunContext {
+            now_ms: *now_ms,
+            execution_id: self.grant.run.to_string(),
+            workflow_name: workflow_name.to_owned(),
+            iteration: attempt
+                .iteration
+                .get(&attempt.node)
+                .copied()
+                .unwrap_or_default(),
+        };
+        let mut outputs =
+            workflow_core::nodes::run(&node.node_type, &node.parameters, inputs, &context)?;
+        if node.always_output_data && outputs.iter().all(|output| output.items.is_empty()) {
+            let empty = item(serde_json::json!({}));
+            match outputs.first_mut() {
+                Some(first) => first.items.push(empty),
+                None => outputs.push(NodeOutput {
+                    port: "out".into(),
+                    items: vec![empty],
+                }),
+            }
+        }
+        Ok(outputs)
+    }
+
+    async fn run_core_job(&self, execution: &mut Execution<'_>) -> Result<Vec<ArtifactRef>> {
+        execution.claim(Effect::Idempotent).await?;
+        let job = execution.job;
+        let limit = self.grant.quota;
+        let mut remaining = limit;
+        let mut inputs = BTreeMap::new();
+        for (port, _, artifact) in &job.inputs {
+            ensure!(
+                artifact.media_type == "application/json",
+                WorkerError::InputUnavailable
+            );
+            let bytes = self.artifacts.read(artifact, remaining).await?;
+            remaining -= artifact.size;
+            let payload: CorePayload =
+                serde_json::from_slice(&bytes).map_err(|_| WorkerError::InputUnavailable)?;
+            inputs.insert(port.clone(), payload.items);
+        }
+        let (outputs, error) = match self.run_core(&job.attempt, &inputs, &job.workflow) {
+            Ok(outputs) => (outputs, false),
+            Err(failure) if self.grant.node.on_error != OnError::Stop => (
+                vec![NodeOutput {
+                    port: "error".into(),
+                    items: vec![item(serde_json::json!({"error": failure.to_string()}))],
+                }],
+                true,
+            ),
+            Err(failure) => return Err(failure),
+        };
+        let mut artifacts = Vec::new();
+        let mut ports = Vec::new();
+        // An empty port stays unreported so the scheduler does not activate its branch.
+        for output in outputs.into_iter().filter(|output| !output.items.is_empty()) {
+            let bytes = serde_json::to_vec(&CorePayload {
+                items: output.items,
+            })?;
+            artifacts.push(
+                self.artifacts
+                    .write(bytes.as_slice(), "application/json", limit)
+                    .await?,
+            );
+            ports.push(output.port);
+        }
+        execution.core = Some(CoreReport { ports, error });
+        Ok(artifacts)
     }
 
     async fn agent(
@@ -990,6 +1171,7 @@ mod worker_scope {
             attempt: attempt.clone(),
             inputs: vec![],
             deadline: UNIX_EPOCH,
+            workflow: String::new(),
         };
         let error = fixture
             .worker(Service::None)?
@@ -1396,6 +1578,440 @@ mod worker_scope {
         assert!(
             String::from_utf8(worker.artifacts.read(&diff, 4096).await?)?.contains("+proposed")
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod core_nodes {
+    use super::*;
+    use crate::{broker::Broker, credentials::SecretStore, static_data::StaticData};
+    use serde_json::{Value, json};
+    use std::{collections::BTreeMap, fs};
+    use workflow_core::{
+        CoordinatorRef, ExecutionPolicy, OnError, RunStatus, n8n,
+        items::{Items, item},
+        validate,
+    };
+
+    #[derive(Deserialize)]
+    struct Stored {
+        items: Items,
+    }
+
+    fn node(node_type: &str, parameters: Value, on_error: OnError) -> Node {
+        let outputs = if node_type.ends_with(".if") { 2 } else { 1 };
+        Node {
+            id: "node".into(),
+            label: "Node".into(),
+            node_type: node_type.into(),
+            version: 1,
+            type_version: 1.0,
+            parameters,
+            on_error,
+            retry_on_fail: false,
+            always_output_data: false,
+            credential: None,
+            configuration: Value::Null,
+            x: 0.0,
+            y: 0.0,
+            ports: n8n::n8n_ports(node_type, outputs),
+            bindings: Default::default(),
+            worker: None,
+            policy: ExecutionPolicy::Automatic,
+            source: None,
+        }
+    }
+
+    async fn core_service(directory: &Path) -> Result<Service> {
+        let store = Store::open(&directory.join("db")).await?;
+        Ok(Service::Core {
+            broker: Broker::with_secrets(directory, Uuid::new_v4(), SecretStore::memory())?,
+            static_data: StaticData::open(&store).await?,
+            now_ms: 1_700_000_000_000,
+        })
+    }
+
+    struct Core {
+        _directory: tempfile::TempDir,
+        worker: Worker,
+        attempt: Attempt,
+    }
+
+    impl Core {
+        async fn new(node: Node) -> Result<Self> {
+            let directory = tempfile::tempdir()?;
+            let root = directory.path().join("project");
+            fs::create_dir(&root)?;
+            let service = core_service(directory.path()).await?;
+            Self::with_service(directory, node, service)
+        }
+
+        fn with_service(directory: tempfile::TempDir, node: Node, service: Service) -> Result<Self> {
+            let attempt = Attempt {
+                id: Uuid::new_v4(),
+                node: node.id.clone(),
+                iteration: Default::default(),
+                number: 1,
+                inputs: Default::default(),
+                flow_inputs: Default::default(),
+                exchanges: vec![],
+                async_parents: vec![],
+                output_ports: vec![],
+            };
+            let root = directory.path().join("project");
+            fs::create_dir_all(&root)?;
+            let grant = Grant {
+                trust: Trust::Trusted,
+                id: Uuid::new_v4(),
+                run: Uuid::new_v4(),
+                scope: Scope {
+                    profile: Uuid::new_v4(),
+                    workspace: Uuid::new_v4(),
+                },
+                worker: Uuid::new_v4(),
+                root,
+                node,
+                endpoint: None,
+                credential: None,
+                quota: 1 << 20,
+            };
+            let worker = Worker::trusted(grant, directory.path().join("cache"), service)?;
+            Ok(Self {
+                _directory: directory,
+                worker,
+                attempt,
+            })
+        }
+
+        fn run_core(&self, inputs: Items) -> Result<Vec<workflow_core::items::NodeOutput>> {
+            self.worker.run_core(
+                &self.attempt,
+                &BTreeMap::from([("in".to_owned(), inputs)]),
+                "workflow",
+            )
+        }
+
+        async fn execute(
+            &self,
+            inputs: &[(&str, Items)],
+        ) -> Result<(Result<Vec<ArtifactRef>>, Option<CoreReport>)> {
+            let mut stored = Vec::new();
+            for (port, items) in inputs {
+                let bytes = serde_json::to_vec(&json!({ "items": items }))?;
+                let artifact = self
+                    .worker
+                    .artifacts
+                    .write(bytes.as_slice(), "application/json", 1 << 20)
+                    .await?;
+                stored.push((port.to_string(), port.to_string(), artifact));
+            }
+            let job = Job {
+                grant: self.worker.grant.id,
+                scope: self.worker.grant.scope,
+                run: self.worker.grant.run,
+                attempt: self.attempt.clone(),
+                inputs: stored,
+                deadline: SystemTime::now() + Duration::from_secs(10),
+                workflow: "workflow".into(),
+            };
+            let mut execution = Execution {
+                store: None,
+                job: &job,
+                phase: Phase::Preparing,
+                reservation: None,
+                core: None,
+            };
+            let result = self
+                .worker
+                .execute_tracking(&mut execution, CancellationToken::new())
+                .await;
+            Ok((result, execution.core.take()))
+        }
+
+        async fn produced(&self, inputs: &[(&str, Items)]) -> Result<(BTreeMap<String, Items>, bool)> {
+            let (result, report) = self.execute(inputs).await?;
+            let artifacts = result?;
+            let report = report.context("core report")?;
+            let mut produced = BTreeMap::new();
+            for (artifact, port) in artifacts.iter().zip(report.ports) {
+                ensure!(artifact.media_type == "application/json");
+                let bytes = self.worker.artifacts.read(artifact, 1 << 20).await?;
+                produced.insert(port, serde_json::from_slice::<Stored>(&bytes)?.items);
+            }
+            Ok((produced, report.error))
+        }
+    }
+
+    #[tokio::test]
+    async fn core_nodes_run_without_worker_ipc() -> Result<()> {
+        let core = Core::new(node(
+            "n8n-nodes-base.set",
+            json!({"values":{"string":[{"name":"b","value":"x"}]}}),
+            OnError::Stop,
+        ))
+        .await?;
+        let outputs = core.run_core(vec![item(json!({"a":1}))])?;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].port, "out");
+        assert_eq!(outputs[0].items[0].json["b"], json!("x"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn core_expression_with_script_requires_the_script_worker() -> Result<()> {
+        let core = Core::new(node(
+            "n8n-nodes-base.set",
+            json!({"values":{"string":[{"name":"b","value":"={{ $now }}"}]}}),
+            OnError::Stop,
+        ))
+        .await?;
+        let error = core.run_core(vec![item(json!({}))]).expect_err("script");
+        assert!(error.to_string().contains("script"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn if_outputs_land_on_distinct_artifacts() -> Result<()> {
+        let parameters = json!({"conditions":{"number":[{"value1":"={{ $json.n }}","operator":{"operation":"gt"},"value2":3}]}});
+        let core = Core::new(node("n8n-nodes-base.if", parameters, OnError::Stop)).await?;
+        let inputs = vec![item(json!({"n":1})), item(json!({"n":5}))];
+        let (produced, error) = core.produced(&[("in", inputs.clone())]).await?;
+        assert!(!error);
+        assert_eq!(produced.len(), 2);
+        assert_eq!(produced["out"][0].json["n"], json!(5));
+        assert_eq!(produced["out1"][0].json["n"], json!(1));
+
+        let (produced, _) = core.produced(&[("in", vec![inputs[1].clone()])]).await?;
+        assert_eq!(produced.keys().collect::<Vec<_>>(), ["out"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn always_output_data_emits_one_empty_item() -> Result<()> {
+        let mut plain = node("n8n-nodes-base.noOp", json!({}), OnError::Stop);
+        let core = Core::new(plain.clone()).await?;
+        let (produced, _) = core.produced(&[]).await?;
+        assert!(produced.is_empty());
+
+        plain.always_output_data = true;
+        let core = Core::new(plain).await?;
+        let (produced, _) = core.produced(&[]).await?;
+        assert_eq!(produced.len(), 1);
+        assert_eq!(produced["out"].len(), 1);
+        assert_eq!(produced["out"][0].json, json!({}));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn continue_on_fail_routes_the_error_to_the_error_port() -> Result<()> {
+        let parameters = json!({"values":{"number":[{"name":"n","value":"abc"}]}});
+        for on_error in [OnError::Continue, OnError::ErrorOutput] {
+            let core = Core::new(node("n8n-nodes-base.set", parameters.clone(), on_error)).await?;
+            let (produced, error) = core.produced(&[("in", vec![item(json!({}))])]).await?;
+            assert!(error);
+            assert_eq!(produced.keys().collect::<Vec<_>>(), ["error"]);
+            assert!(
+                produced["error"][0].json["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_on_error_fails_the_step() -> Result<()> {
+        let parameters = json!({"values":{"number":[{"name":"n","value":"abc"}]}});
+        let core = Core::new(node("n8n-nodes-base.set", parameters, OnError::Stop)).await?;
+        let (result, report) = core.execute(&[("in", vec![item(json!({}))])]).await?;
+        let error = result.expect_err("stopped");
+        assert_eq!(error.downcast_ref(), Some(&WorkerError::Failed));
+        assert!(report.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn merge_reads_inputs_by_port() -> Result<()> {
+        let parameters = json!({"mode":"combine","combineBy":"combineByPosition"});
+        let core = Core::new(node("n8n-nodes-base.merge", parameters, OnError::Stop)).await?;
+        let (produced, _) = core
+            .produced(&[
+                ("in", vec![item(json!({"a":1}))]),
+                ("in1", vec![item(json!({"b":2}))]),
+            ])
+            .await?;
+        assert_eq!(produced["out"][0].json, json!({"a":1,"b":2}));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_trusted_registered_core_nodes_are_authorized() -> Result<()> {
+        let core = Core::new(node("n8n-nodes-base.noOp", json!({}), OnError::Stop)).await?;
+        core.worker.check_authorization()?;
+
+        let directory = tempfile::tempdir()?;
+        let unknown = node("n8n-nodes-base.doesNotExist", json!({}), OnError::Stop);
+        let service = core_service(directory.path()).await?;
+        let worker = Core::with_service(directory, unknown, service)?;
+        assert_eq!(
+            worker
+                .worker
+                .check_authorization()
+                .expect_err("unknown")
+                .downcast_ref(),
+            Some(&WorkerError::Denied)
+        );
+
+        let directory = tempfile::tempdir()?;
+        let mut future = node("n8n-nodes-base.noOp", json!({}), OnError::Stop);
+        future.type_version = 9.0;
+        let service = core_service(directory.path()).await?;
+        let worker = Core::with_service(directory, future, service)?;
+        assert!(worker.worker.check_authorization().is_err());
+
+        let directory = tempfile::tempdir()?;
+        let bare = node("n8n-nodes-base.noOp", json!({}), OnError::Stop);
+        let worker = Core::with_service(directory, bare, Service::None)?;
+        assert_eq!(
+            worker
+                .worker
+                .check_authorization()
+                .expect_err("no core service")
+                .downcast_ref(),
+            Some(&WorkerError::Denied)
+        );
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("project");
+        fs::create_dir(&root)?;
+        let grant = Grant {
+            trust: Trust::RequiresIsolation,
+            id: Uuid::new_v4(),
+            run: Uuid::new_v4(),
+            scope: Scope {
+                profile: Uuid::new_v4(),
+                workspace: Uuid::new_v4(),
+            },
+            worker: Uuid::new_v4(),
+            root,
+            node: node("n8n-nodes-base.noOp", json!({}), OnError::Stop),
+            endpoint: None,
+            credential: None,
+            quota: 1024,
+        };
+        let service = core_service(directory.path()).await?;
+        let error = Worker::trusted(grant, directory.path().join("cache"), service)
+            .err()
+            .context("untrusted")?;
+        assert_eq!(error.downcast_ref(), Some(&WorkerError::Denied));
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_catalog_registers_the_native_nodes() -> Result<()> {
+        let catalog = runtime_catalog()?;
+        let set = node("n8n-nodes-base.set", json!({}), OnError::Stop);
+        assert!(catalog.schema(&set).is_some());
+        let mut unsupported = set.clone();
+        unsupported.node_type = "n8n-nodes-base.executeWorkflow".into();
+        assert!(catalog.schema(&unsupported).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scheduler_routes_if_branches_by_output_artifact() -> Result<()> {
+        for (expected, taken, skipped) in [("x", "l", "r"), ("y", "r", "l")] {
+            let directory = tempfile::tempdir()?;
+            let root = directory.path().join("project");
+            fs::create_dir(&root)?;
+            let file = n8n::read(
+                json!({
+                    "name": "Routing",
+                    "nodes": [
+                        {"id":"t","name":"Trigger","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"parameters":{},"alwaysOutputData":true},
+                        {"id":"s","name":"Set","type":"n8n-nodes-base.set","typeVersion":1,"position":[0,0],"parameters":{"values":{"string":[{"name":"a","value":"x"}]}}},
+                        {"id":"c","name":"If","type":"n8n-nodes-base.if","typeVersion":1,"position":[0,0],"parameters":{"conditions":{"string":[{"value1":"={{ $json.a }}","operator":{"operation":"equals"},"value2":expected}]}}},
+                        {"id":"l","name":"Left","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}},
+                        {"id":"r","name":"Right","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}}
+                    ],
+                    "connections": {
+                        "Trigger": {"main":[[{"node":"Set","type":"main","index":0}]]},
+                        "Set": {"main":[[{"node":"If","type":"main","index":0}]]},
+                        "If": {"main":[[{"node":"Left","type":"main","index":0}],[{"node":"Right","type":"main","index":0}]]}
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )?;
+            let profile = Uuid::new_v4();
+            let scope = Scope {
+                profile,
+                workspace: Uuid::new_v4(),
+            };
+            let mut graph = n8n::to_graph(&file, profile)?;
+            graph.workspace = Some(scope.workspace);
+            graph.cwd = Some(root.canonicalize()?.to_string_lossy().into_owned());
+            graph.coordinator = CoordinatorRef::Local;
+            let store = Store::open(&directory.path().join("db")).await?;
+            let run = store
+                .submit(
+                    Uuid::new_v4(),
+                    validate(&graph, &runtime_catalog()?)?,
+                    CoordinatorRef::Local,
+                    "pkg",
+                    4,
+                )
+                .await?;
+            let graph = store.graph(run).await?;
+            let mut queue = store.commands(run, 1).await?;
+            let (mut dispatched, mut finished) = (Vec::new(), None);
+            while !queue.is_empty() {
+                match queue.remove(0) {
+                    Command::Dispatch(attempt) => {
+                        let node = graph
+                            .nodes
+                            .iter()
+                            .find(|node| node.id == attempt.node)
+                            .cloned()
+                            .context("node")?;
+                        dispatched.push(node.id.clone());
+                        let grant = Grant {
+                            trust: Trust::Trusted,
+                            id: Uuid::new_v4(),
+                            run,
+                            scope,
+                            worker: Uuid::new_v4(),
+                            root: root.clone(),
+                            node,
+                            endpoint: None,
+                            credential: None,
+                            quota: 1 << 20,
+                        };
+                        let worker = Worker::trusted(
+                            grant,
+                            directory.path().join("cache"),
+                            core_service(directory.path()).await?,
+                        )?;
+                        queue.extend(
+                            worker
+                                .dispatch(
+                                    &store,
+                                    &Command::Dispatch(attempt),
+                                    Duration::from_secs(10),
+                                    CancellationToken::new(),
+                                )
+                                .await?,
+                        );
+                    }
+                    Command::Finish(status) => finished = Some(status),
+                    _ => {}
+                }
+            }
+            assert!(dispatched.contains(&taken.to_owned()), "{dispatched:?}");
+            assert!(!dispatched.contains(&skipped.to_owned()), "{dispatched:?}");
+            assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+        }
         Ok(())
     }
 }

@@ -1,5 +1,7 @@
 use crate::store::{Decision, Repair, Supervision};
-use crate::{Store, StoreError, providers::ProviderSource};
+use crate::{
+    Store, StoreError, broker::Broker, providers::ProviderSource, static_data::StaticData,
+};
 use crate::{
     artifacts::{ArtifactRef, Artifacts, Scope},
     worker::{Grant, Service, Worker, WorkerError, adapters},
@@ -15,7 +17,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -858,6 +860,18 @@ async fn dispatch(
         "db_query" if database => {
             let (service, receiver) = Service::database(grant.endpoint.ok_or(WorkerError::Denied)?);
             (service, Some(receiver), None)
+        }
+        _ if crate::worker::is_core_node(&grant.node) => {
+            let service = Service::Core {
+                broker: Broker::new(root, profile)?,
+                static_data: StaticData::open(store).await?,
+                now_ms: i64::try_from(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)?
+                        .as_millis(),
+                )?,
+            };
+            (service, None, None)
         }
         _ => {
             let (service, home) = registered_service(&grant, provider).await?;

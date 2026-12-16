@@ -223,6 +223,8 @@ enum Dependency {
     Control {
         branch: EdgeBranch,
         port: String,
+        #[serde(default)]
+        to: String,
     },
     Async,
     Data {
@@ -336,6 +338,7 @@ impl Scheduler {
                 EdgeKind::Flow => Dependency::Control {
                     branch: edge.branch,
                     port: edge.from.port.clone(),
+                    to: edge.to.port.clone(),
                 },
                 EdgeKind::Async => Dependency::Async,
                 EdgeKind::Bidi {
@@ -1116,7 +1119,7 @@ impl Scheduler {
                         attempt.async_parents.push(*id);
                     }
                 }
-                Dependency::Control { branch, port } => {
+                Dependency::Control { branch, port, to } => {
                     controls += 1;
                     if let Some((condition, outputs, error)) = result
                         && match branch {
@@ -1134,6 +1137,14 @@ impl Scheduler {
                         }
                     {
                         taken += 1;
+                        // n8n edges carry the items of the produced port to the
+                        // consumer's input port; legacy `output` refs stay untouched.
+                        if port_branch(port).is_some()
+                            && !to.is_empty()
+                            && let Some(output) = outputs.iter().find(|output| output.port == *port)
+                        {
+                            attempt.inputs.insert(to.clone(), output.clone());
+                        }
                     }
                 }
                 Dependency::Exchange {

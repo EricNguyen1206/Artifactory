@@ -1083,6 +1083,7 @@ mod adapter_contract {
             },
             inputs: vec![],
             deadline: SystemTime::now() + Duration::from_secs(5),
+            workflow: String::new(),
         };
         Ok((
             Worker::trusted(grant, root.join("cache"), Service::External(registration))?,
