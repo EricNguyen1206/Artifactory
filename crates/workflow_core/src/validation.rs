@@ -247,6 +247,8 @@ pub struct ExecutionPlan {
     pub loop_edges: HashSet<String>,
     /// Node ids whose type and version the catalog cannot resolve.
     pub blocked: HashSet<String>,
+    /// The subset of `blocked` that is a `splitInBatches` node on a cycle.
+    pub loop_blocked: HashSet<String>,
 }
 
 pub fn validate(graph: &GraphV2, catalog: &Catalog) -> Result<ExecutionPlan> {
@@ -301,7 +303,8 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
     for node in &mut graph.nodes {
         let schema = catalog.schema(node);
         let declares_error = schema.is_some_and(|schema| schema.error_output);
-        let in_schema = schema.is_some_and(|schema| schema.ports.iter().any(|p| p.name == "error"));
+        let in_schema =
+            schema.is_some_and(|schema| schema.ports.iter().any(|port| port.name == "error"));
         let has_error = node
             .ports
             .iter()
@@ -320,6 +323,9 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
                 .retain(|port| !(port.name == "error" && port.direction == PortDirection::Output));
         }
     }
+    // No loop state exists yet, so a batch loop can only be blocked, not run once.
+    let loop_blocked = batch_loops(&graph);
+    blocked.extend(loop_blocked.iter().cloned());
     let mut ids = HashSet::new();
     for node in &graph.nodes {
         ensure!(
@@ -327,6 +333,9 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
             "Give node '{}' a unique ID",
             node.id
         );
+        if blocked.contains(&node.id) {
+            continue;
+        }
         if catalog.resolves(node) {
             catalog.check(node)?;
         } else {
@@ -484,7 +493,37 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
         producers,
         loop_edges,
         blocked,
+        loop_blocked,
     })
+}
+
+pub const LOOP_BLOCKED_REASON: &str = "loops over batches are not supported yet";
+
+fn batch_loops(graph: &GraphV2) -> HashSet<String> {
+    let mut links = Links::new();
+    for edge in graph
+        .edges
+        .iter()
+        .filter(|edge| edge.kind != EdgeKind::Data)
+    {
+        links
+            .entry(&edge.from.node)
+            .or_default()
+            .push(&edge.to.node);
+    }
+    graph
+        .nodes
+        .iter()
+        .filter(|node| node.node_type == "n8n-nodes-base.splitInBatches")
+        .filter(|node| {
+            links
+                .get(node.id.as_str())
+                .into_iter()
+                .flatten()
+                .any(|child| reachable(&links, child, &node.id))
+        })
+        .map(|node| node.id.clone())
+        .collect()
 }
 
 type Links<'a> = HashMap<&'a str, Vec<&'a str>>;
@@ -790,6 +829,56 @@ mod tests {
             .count()
     }
 
+    fn n8n_catalog(types: &[(&str, u32)]) -> Result<Catalog> {
+        let mut catalog = Catalog::default();
+        for (node_type, last) in types {
+            catalog.register_node(NodeSchema {
+                node_type: (*node_type).into(),
+                versions: 1..=*last,
+                ports: crate::n8n::n8n_ports(node_type, 1),
+                credentials: Vec::new(),
+                error_output: false,
+                variable_ports: true,
+            })?;
+        }
+        Ok(catalog)
+    }
+
+    #[test]
+    fn split_in_batches_on_a_cycle_is_blocked_and_other_cycles_still_fail() -> Result<()> {
+        let catalog = n8n_catalog(&[
+            ("n8n-nodes-base.manualTrigger", 1),
+            ("n8n-nodes-base.splitInBatches", 3),
+            ("n8n-nodes-base.set", 3),
+            ("n8n-nodes-base.noOp", 1),
+        ])?;
+        let loop_file = crate::n8n::read(
+            br#"{"name":"Loop","nodes":[
+            {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t","name":"T"},
+            {"parameters":{"batchSize":2},"type":"n8n-nodes-base.splitInBatches","typeVersion":3,"position":[0,0],"id":"b","name":"B"},
+            {"parameters":{},"type":"n8n-nodes-base.set","typeVersion":3,"position":[0,0],"id":"body","name":"Body"},
+            {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"done","name":"Done"}],
+            "connections":{"T":{"main":[[{"node":"B","type":"main","index":0}]]},
+            "B":{"main":[[{"node":"Done","type":"main","index":0}],[{"node":"Body","type":"main","index":0}]]},
+            "Body":{"main":[[{"node":"B","type":"main","index":0}]]}}}"#,
+        )?;
+        let graph = crate::n8n::to_graph(&loop_file, Uuid::new_v4())?;
+        let plan = validate(&graph, &catalog)?;
+        assert_eq!(plan.loop_blocked, HashSet::from(["b".to_string()]));
+        assert!(plan.blocked.contains("b") && !plan.blocked.contains("body"));
+
+        let cycle_file = crate::n8n::read(
+            br#"{"name":"Cycle","nodes":[
+            {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"a","name":"A"},
+            {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"c","name":"C"}],
+            "connections":{"A":{"main":[[{"node":"C","type":"main","index":0}]]},
+            "C":{"main":[[{"node":"A","type":"main","index":0}]]}}}"#,
+        )?;
+        let graph = crate::n8n::to_graph(&cycle_file, Uuid::new_v4())?;
+        assert!(validate(&graph, &catalog).is_err());
+        Ok(())
+    }
+
     #[test]
     fn validate_versions_and_error_outputs() -> Result<()> {
         let mut catalog = Catalog::default();
@@ -805,7 +894,12 @@ mod tests {
         graph.nodes[0].on_error = OnError::ErrorOutput;
         assert!(validate(&graph, &catalog)?.blocked.is_empty());
         let plan = validate(&graph, &catalog)?;
-        assert!(plan.graph.nodes[0].ports.iter().any(|p| p.name == "error"));
+        assert!(
+            plan.graph.nodes[0]
+                .ports
+                .iter()
+                .any(|port| port.name == "error")
+        );
         graph.nodes[0].type_version = 2.0;
         assert_eq!(
             validate(&graph, &catalog)?.blocked,

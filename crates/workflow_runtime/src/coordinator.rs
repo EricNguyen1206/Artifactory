@@ -256,9 +256,12 @@ impl Launch {
                 )
                 .map_err(|_| CoordinatorError::Denied)?;
             } else if node.configuration.is_null()
-                && (crate::worker::is_core_node(node) || crate::worker::is_sandboxed(node))
+                && (crate::worker::is_core_node(node)
+                    || crate::worker::is_sandboxed(node)
+                    || !catalog.resolves(node))
             {
-                // n8n-format nodes keep their settings in `parameters`; `check_text` below screens them.
+                // n8n-format nodes keep their settings in `parameters`; `check_text` below screens
+                // them. An unresolved node is blocked by `validate`, not denied here.
             } else {
                 check_configuration(node, profile)?;
             }
@@ -1162,6 +1165,64 @@ mod recovery_tests {
             &crate::worker::runtime_catalog()?,
         )?;
         assert!(plan.blocked.contains("a"));
+        Ok(())
+    }
+
+    fn n8n_launch(profile: Uuid, nodes: &str, connections: &str) -> Result<Launch> {
+        let file = workflow_core::n8n::read(
+            format!(r#"{{"name":"W","nodes":[{nodes}],"connections":{connections}}}"#).as_bytes(),
+        )?;
+        let mut revision = workflow_core::n8n::to_graph(&file, profile)?;
+        revision.workspace = Some(Uuid::new_v4());
+        Ok(Launch {
+            key: Uuid::new_v4(),
+            owner: CoordinatorRef::Local,
+            revision,
+            package_digest: "a".repeat(64),
+        })
+    }
+
+    #[test]
+    fn unresolved_n8n_nodes_block_only_their_branch() -> Result<()> {
+        let profile = Uuid::new_v4();
+        let launch = n8n_launch(
+            profile,
+            r#"{"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t","name":"T"},
+            {"parameters":{},"type":"n8n-nodes-base.slack","typeVersion":2,"position":[0,0],"id":"slack","name":"Slack"},
+            {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"after","name":"After"},
+            {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"fine","name":"Fine"}"#,
+            r#"{"T":{"main":[[{"node":"Slack","type":"main","index":0},{"node":"Fine","type":"main","index":0}]]},
+            "Slack":{"main":[[{"node":"After","type":"main","index":0}]]}}"#,
+        )?;
+        let plan = launch.validate_plan(
+            profile,
+            &CoordinatorRef::Local,
+            &crate::worker::runtime_catalog()?,
+        )?;
+        assert!(plan.blocked.contains("slack"));
+        assert!(!plan.blocked.contains("t") && !plan.blocked.contains("fine"));
+        Ok(())
+    }
+
+    #[test]
+    fn core_n8n_nodes_pass_and_null_configured_legacy_nodes_stay_denied() -> Result<()> {
+        let profile = Uuid::new_v4();
+        let n8n = n8n_launch(
+            profile,
+            r#"{"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"a","name":"A"}"#,
+            "{}",
+        )?;
+        let catalog = crate::worker::runtime_catalog()?;
+        let plan = n8n.validate_plan(profile, &CoordinatorRef::Local, &catalog)?;
+        assert!(plan.blocked.is_empty());
+
+        let mut legacy = launch(profile)?;
+        legacy.revision.nodes[0].configuration = serde_json::Value::Null;
+        assert!(
+            legacy
+                .validate_plan(profile, &CoordinatorRef::Local, &catalog)
+                .is_err()
+        );
         Ok(())
     }
 

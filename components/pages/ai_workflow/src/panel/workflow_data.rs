@@ -233,7 +233,9 @@ impl WorkflowPanel {
         } = view;
         self.builder.undo.clear();
         self.builder.blocked = match &report {
-            ImportReport::Blocked(nodes) => nodes.iter().cloned().collect(),
+            ImportReport::Blocked(nodes) | ImportReport::Loops { blocked: nodes, .. } => {
+                nodes.iter().cloned().collect()
+            }
             _ => Default::default(),
         };
         self.builder.proposal = None;

@@ -292,7 +292,15 @@ pub fn looks_like_n8n(bytes: &[u8]) -> Result<bool> {
             .is_some_and(|node| node.text_type && node.object_parameters))
 }
 
+/// Largest workflow file `read` accepts, so a pasted or hostile file cannot exhaust memory.
+pub const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+
 pub fn read(bytes: &[u8]) -> Result<WorkflowFile> {
+    ensure!(
+        bytes.len() <= MAX_FILE_BYTES,
+        "n8n workflow is {} bytes; the import limit is {MAX_FILE_BYTES} bytes",
+        bytes.len()
+    );
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
     ensure!(is_n8n(&value), "Not an n8n workflow");
     let file: WorkflowFile = serde_json::from_value(value)?;
@@ -309,9 +317,11 @@ pub fn write(file: &WorkflowFile) -> Result<Vec<u8>> {
 
 pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
     ensure!(!profile.is_nil(), "Choose a profile before importing");
+    check_connection_bounds(&file.connections)?;
     let mut names = HashMap::new();
     let mut ids = HashSet::new();
     let mut nodes = Vec::with_capacity(file.nodes.len());
+    let mut error_slots: HashMap<String, usize> = HashMap::new();
     for value in &file.nodes {
         let object = value
             .as_object()
@@ -343,9 +353,20 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
             .unwrap_or(1.0);
         let on_error = on_error_of(value);
         // n8n stores no output count, so the wired `main` slots are the only
-        // signal. Every slot is a regular output; the error branch has its own
-        // port and is never inferred from topology.
-        let outputs = main_connections(file, name).len().max(1);
+        // signal, except that a known type's error branch is the slot after its
+        // regular outputs. An unknown type's error branch cannot be told apart
+        // from a regular one, so it stays an ordinary output.
+        let wired = main_connections(file, name).len();
+        let parameters = object.get("parameters").unwrap_or(&Value::Null);
+        let error_slot = known_output_count(&node_type, parameters)
+            .filter(|count| on_error == OnError::ErrorOutput && wired <= count + 1);
+        let outputs = match error_slot {
+            Some(count) => count,
+            None => wired.max(1),
+        };
+        if let Some(slot) = error_slot {
+            error_slots.insert(id.to_owned(), slot);
+        }
         let mut ports = n8n_ports(&node_type, outputs);
         if on_error == OnError::ErrorOutput {
             ports.push(flow_port("error", PortDirection::Output));
@@ -425,7 +446,10 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
                 let target = names.get(target_name).with_context(|| {
                     format!("Connection from {source_name} points at unknown node {target_name}")
                 })?;
-                let port = output_name(index);
+                let port = match error_slots.get(source) {
+                    Some(slot) if *slot == index => "error".to_owned(),
+                    _ => output_name(index),
+                };
                 let id = if input == 0 {
                     format!("{source}-{port}-{target}")
                 } else {
@@ -476,6 +500,45 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
         edges,
         source: Some(file_source(file)),
     })
+}
+
+const MAX_CONNECTION_INDEX: u64 = 255;
+
+/// A hostile file must not make `to_graph` allocate a port per claimed index.
+fn check_connection_bounds(connections: &Value) -> Result<()> {
+    let Some(connections) = connections.as_object() else {
+        return Ok(());
+    };
+    for (source, entry) in connections {
+        let Some(main) = entry.get("main").and_then(Value::as_array) else {
+            continue;
+        };
+        ensure!(
+            main.len() as u64 <= MAX_CONNECTION_INDEX + 1,
+            "{source} has more than {} main outputs",
+            MAX_CONNECTION_INDEX + 1
+        );
+        for target in main.iter().filter_map(Value::as_array).flatten() {
+            let index = target.get("index").and_then(Value::as_u64).unwrap_or(0);
+            ensure!(
+                index <= MAX_CONNECTION_INDEX,
+                "A connection from {source} uses input {index}; the limit is {MAX_CONNECTION_INDEX}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The regular `main` outputs of a node type whose output count is known; the
+/// error branch of such a node is the slot at this index.
+fn known_output_count(node_type: &str, parameters: &Value) -> Option<usize> {
+    match node_type.strip_prefix("n8n-nodes-base.")? {
+        "if" | "filter" | "splitInBatches" => Some(2),
+        "switch" => Some(crate::nodes::switch_output_count(parameters)),
+        "manualTrigger" | "scheduleTrigger" | "webhook" | "noOp" | "stickyNote" | "set"
+        | "merge" | "httpRequest" | "code" => Some(1),
+        _ => None,
+    }
 }
 
 /// Everything in the file that survives an export, so `from_graph` can put
@@ -907,6 +970,76 @@ mod tests {
     }
 
     #[test]
+    fn hostile_imports_are_rejected_before_allocating() -> Result<()> {
+        let hostile = br#"{"name":"W","nodes":[
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"a","name":"A"},
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"b","name":"B"}],
+        "connections":{"A":{"main":[[{"node":"B","type":"main","index":4000000000}]]}}}"#;
+        let started = std::time::Instant::now();
+        let error = to_graph(&read(hostile)?, Uuid::new_v4()).expect_err("huge input index");
+        assert!(error.to_string().contains("4000000000"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+        let mut slots = String::from(r#"{"A":{"main":["#);
+        slots.push_str(&"[],".repeat(300));
+        slots.push_str(r#"[]]}}"#);
+        let wide = format!(
+            r#"{{"name":"W","nodes":[{{"parameters":{{}},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"a","name":"A"}}],"connections":{slots}}}"#
+        );
+        assert!(to_graph(&read(wide.as_bytes())?, Uuid::new_v4()).is_err());
+
+        let oversized = vec![b' '; MAX_FILE_BYTES + 1];
+        let error = read(&oversized).expect_err("oversized file");
+        assert!(error.to_string().contains("import limit"));
+        Ok(())
+    }
+
+    #[test]
+    fn imported_error_branch_maps_to_the_error_port_and_exports_to_the_same_slot() -> Result<()> {
+        for (node, regular, error_slot) in [
+            (
+                r#"{"parameters":{"url":"u"},"type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[0,0],"id":"h","name":"H","onError":"continueErrorOutput"}"#,
+                1,
+                1,
+            ),
+            (
+                r#"{"parameters":{},"type":"n8n-nodes-base.if","typeVersion":2,"position":[0,0],"id":"h","name":"H","onError":"continueErrorOutput"}"#,
+                2,
+                2,
+            ),
+        ] {
+            let mut main = vec!["[]".to_owned(); error_slot + 1];
+            main[0] = r#"[{"node":"N","type":"main","index":0}]"#.into();
+            main[error_slot] = r#"[{"node":"R","type":"main","index":0}]"#.into();
+            let source = format!(
+                r#"{{"name":"W","nodes":[{node},
+                {{"parameters":{{}},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[1,0],"id":"N","name":"N"}},
+                {{"parameters":{{}},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[2,0],"id":"R","name":"R"}}],
+                "connections":{{"H":{{"main":[{}]}}}}}}"#,
+                main.join(",")
+            );
+            let graph = to_graph(&read(source.as_bytes())?, Uuid::new_v4())?;
+            let ports: Vec<&str> = graph.nodes[0]
+                .ports
+                .iter()
+                .map(|port| port.name.as_str())
+                .collect();
+            assert_eq!(ports.len(), regular + 2, "{ports:?}");
+            assert!(
+                graph
+                    .edges
+                    .iter()
+                    .any(|edge| edge.from.port == "error" && edge.to.node == "R")
+            );
+            assert_eq!(graph.edges.len(), 2);
+            let exported = serde_json::to_value(from_graph(&graph)?)?;
+            let original: Value = serde_json::from_str(&source)?;
+            assert_eq!(exported["connections"]["H"], original["connections"]["H"]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn n8n_round_trip_keeps_error_output_and_settings() -> Result<()> {
         let source = br#"{"name":"W","nodes":[
         {"parameters":{"url":"u"},"type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[0,0],"id":"h","name":"HTTP","onError":"continueErrorOutput","retryOnFail":true},
@@ -924,15 +1057,15 @@ mod tests {
                 .iter()
                 .map(|port| port.name.as_str())
                 .collect::<Vec<_>>(),
-            ["in", "out", "out1", "error"]
+            ["in", "out", "error"]
         );
         assert_eq!(http.on_error, OnError::ErrorOutput);
         assert!(http.retry_on_fail);
         let second = graph
             .edges
             .iter()
-            .find(|edge| edge.from.port == "out1")
-            .expect("second branch");
+            .find(|edge| edge.from.port == "error")
+            .expect("error branch");
         assert_eq!(
             (second.from.node.as_str(), second.to.node.as_str()),
             ("h", "u")

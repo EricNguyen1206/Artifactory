@@ -16,7 +16,8 @@ use crate::{
 };
 use agent_harness::{AgentEvent, CancellationToken, DoneStatus, Harness, PermissionMode, SkillRef};
 use anyhow::{Context, Result, ensure};
-pub(crate) use bun::{is_normalizer, is_sandboxed};
+pub(crate) use bun::is_normalizer;
+pub use bun::is_sandboxed;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -139,49 +140,164 @@ fn resolve_deep(
     })
 }
 
+fn flag(parameters: &serde_json::Value, name: &str) -> bool {
+    parameters.get(name).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// Name and value pairs of an n8n `fixedCollection` (`{"parameters":[{"name","value"}]}`).
+/// A null value drops the pair.
+fn key_value_pairs(
+    what: &str,
+    collection: &serde_json::Value,
+    parameters: &serde_json::Value,
+    entry: &workflow_core::items::Item,
+    context: &RunContext,
+) -> Result<Vec<(String, String)>> {
+    let mut pairs = Vec::new();
+    for pair in collection["parameters"].as_array().into_iter().flatten() {
+        let name = match workflow_core::nodes::resolve(&pair["name"], entry, parameters, context)? {
+            serde_json::Value::String(name) if !name.trim().is_empty() => name,
+            _ => anyhow::bail!("{what} name is required"),
+        };
+        match workflow_core::nodes::resolve(&pair["value"], entry, parameters, context)? {
+            serde_json::Value::Null => {}
+            serde_json::Value::String(value) => pairs.push((name, value)),
+            other => pairs.push((name, other.to_string())),
+        }
+    }
+    Ok(pairs)
+}
+
+fn http_body(
+    parameters: &serde_json::Value,
+    entry: &workflow_core::items::Item,
+    context: &RunContext,
+    headers: &mut Vec<(String, String)>,
+) -> Result<Option<Vec<u8>>> {
+    if !flag(parameters, "sendBody") {
+        return Ok(None);
+    }
+    let content_type = resolve_text(parameters, "contentType", "json", entry, context)?;
+    let specify = resolve_text(parameters, "specifyBody", "keypair", entry, context)?;
+    let mut set_content_type = |value: &str| {
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            headers.push(("content-type".into(), value.into()));
+        }
+    };
+    let json_body = || -> Result<serde_json::Value> {
+        let raw = parameters
+            .get("jsonBody")
+            .filter(|raw| !raw.is_null())
+            .context("HTTP Request body could not be read: jsonBody is missing")?;
+        match resolve_deep(raw, parameters, entry, context)? {
+            serde_json::Value::String(text) => serde_json::from_str(&text).map_err(|_| {
+                anyhow::anyhow!("HTTP Request body could not be read: jsonBody is not valid JSON")
+            }),
+            structured => Ok(structured),
+        }
+    };
+    match content_type.as_str() {
+        "json" => {
+            let value = if specify == "json" {
+                json_body()?
+            } else {
+                serde_json::Value::Object(
+                    key_value_pairs(
+                        "body field",
+                        &parameters["bodyParameters"],
+                        parameters,
+                        entry,
+                        context,
+                    )?
+                    .into_iter()
+                    .map(|(name, value)| (name, serde_json::Value::String(value)))
+                    .collect(),
+                )
+            };
+            set_content_type("application/json");
+            Ok(Some(serde_json::to_vec(&value)?))
+        }
+        "form-urlencoded" => {
+            let pairs = if specify == "json" {
+                match json_body()? {
+                    serde_json::Value::Object(map) => map
+                        .into_iter()
+                        .map(|(name, value)| match value {
+                            serde_json::Value::String(text) => (name, text),
+                            other => (name, other.to_string()),
+                        })
+                        .collect(),
+                    _ => anyhow::bail!(
+                        "HTTP Request body could not be read: jsonBody must be an object"
+                    ),
+                }
+            } else {
+                key_value_pairs(
+                    "body field",
+                    &parameters["bodyParameters"],
+                    parameters,
+                    entry,
+                    context,
+                )?
+            };
+            set_content_type("application/x-www-form-urlencoded");
+            Ok(Some(
+                url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(pairs)
+                    .finish()
+                    .into_bytes(),
+            ))
+        }
+        "raw" => {
+            let content = resolve_text(parameters, "rawContentType", "text/plain", entry, context)?;
+            set_content_type(&content);
+            Ok(Some(
+                resolve_text(parameters, "body", "", entry, context)?.into_bytes(),
+            ))
+        }
+        other => anyhow::bail!("HTTP Request body type {other} is not supported"),
+    }
+}
+
 fn http_broker_request(
     node: &Node,
     entry: &workflow_core::items::Item,
     context: &RunContext,
 ) -> Result<crate::broker::BrokerRequest> {
     let parameters = &node.parameters;
-    let mut headers: Vec<(String, String)> = Vec::new();
-    for header in parameters["headerParameters"]["parameters"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let name = match workflow_core::nodes::resolve(&header["name"], entry, parameters, context)?
-        {
-            serde_json::Value::String(name) if !name.trim().is_empty() => name,
-            _ => anyhow::bail!("header name is required"),
-        };
-        match workflow_core::nodes::resolve(&header["value"], entry, parameters, context)? {
-            serde_json::Value::Null => {}
-            serde_json::Value::String(value) => headers.push((name, value)),
-            other => headers.push((name, other.to_string())),
+    let mut headers = if flag(parameters, "sendHeaders") {
+        key_value_pairs(
+            "header",
+            &parameters["headerParameters"],
+            parameters,
+            entry,
+            context,
+        )?
+    } else {
+        Vec::new()
+    };
+    let mut url = resolve_text(parameters, "url", "", entry, context)?;
+    if flag(parameters, "sendQuery") {
+        let pairs = key_value_pairs(
+            "query",
+            &parameters["queryParameters"],
+            parameters,
+            entry,
+            context,
+        )?;
+        if !pairs.is_empty() {
+            let mut parsed = url::Url::parse(&url).context("HTTP Request url is not valid")?;
+            parsed.query_pairs_mut().extend_pairs(pairs);
+            url = parsed.into();
         }
     }
-    let body = match parameters.get("body") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(_)) => {
-            Some(resolve_text(parameters, "body", "", entry, context)?.into_bytes())
-        }
-        Some(structured) => {
-            if !headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            {
-                headers.push(("content-type".into(), "application/json".into()));
-            }
-            Some(serde_json::to_vec(&resolve_deep(
-                structured, parameters, entry, context,
-            )?)?)
-        }
-    };
+    let body = http_body(parameters, entry, context, &mut headers)?;
     Ok(crate::broker::BrokerRequest {
         method: resolve_text(parameters, "method", "GET", entry, context)?,
-        url: resolve_text(parameters, "url", "", entry, context)?,
+        url,
         headers,
         body,
         credential: node.credential,
@@ -227,7 +343,7 @@ fn http_declares_json(headers: &[(String, String)]) -> bool {
 
 const HTTP_REQUEST: &str = "n8n-nodes-base.httpRequest";
 
-pub(crate) fn is_core_node(node: &Node) -> bool {
+pub fn is_core_node(node: &Node) -> bool {
     let mut catalog = workflow_core::Catalog::default();
     register_core_nodes(&mut catalog).is_ok() && catalog.schema(node).is_some()
 }
@@ -257,6 +373,28 @@ pub fn profile_catalog(
     let mut catalog = runtime_catalog()?;
     let skipped = crate::community::register(&mut catalog, root, profile)?;
     Ok((catalog, skipped))
+}
+
+pub(crate) fn is_disabled(node: &Node) -> bool {
+    node.source
+        .as_ref()
+        .and_then(|source| source.get("disabled"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+/// n8n `continueRegularOutput` puts the error item on the normal output; only
+/// `continueErrorOutput` has a branch of its own.
+pub(crate) fn failure_output(node: &Node, failure: &anyhow::Error) -> NodeOutput {
+    NodeOutput {
+        port: if node.on_error == OnError::ErrorOutput {
+            "error"
+        } else {
+            "out"
+        }
+        .into(),
+        items: vec![item(serde_json::json!({"error": failure.to_string()}))],
+    }
 }
 
 fn apply_always_output_data(node: &Node, outputs: &mut Vec<NodeOutput>) {
@@ -362,17 +500,24 @@ pub struct Grant {
 }
 
 impl Grant {
-    pub(crate) fn valid_trust(&self) -> bool {
-        if self.node.node_type == "bun" {
-            self.trust == Trust::RequiresIsolation
-                && is_normalizer(&self.node)
-                && self.credential.is_none()
-                && self.endpoint.is_none()
-        } else if is_sandboxed(&self.node) {
-            self.trust == Trust::RequiresIsolation && self.endpoint.is_none()
+    /// The only trust level a local grant for `node` may carry; `valid_trust` enforces it.
+    pub fn trust_for(node: &Node) -> Trust {
+        if node.node_type == "bun" || is_sandboxed(node) {
+            Trust::RequiresIsolation
         } else {
-            self.trust == Trust::Trusted
+            Trust::Trusted
         }
+    }
+
+    pub fn valid_trust(&self) -> bool {
+        self.trust == Self::trust_for(&self.node)
+            && if self.node.node_type == "bun" {
+                is_normalizer(&self.node) && self.credential.is_none() && self.endpoint.is_none()
+            } else if is_sandboxed(&self.node) {
+                self.endpoint.is_none()
+            } else {
+                true
+            }
     }
 }
 
@@ -554,7 +699,11 @@ impl Worker {
                     },
                 WorkerError::Denied
             );
-            ensure!(docker.is_file(), WorkerError::IsolationUnavailable);
+            // A disabled node never reaches the sandbox, so it does not need Docker.
+            ensure!(
+                is_disabled(&grant.node) || docker.is_file(),
+                WorkerError::IsolationUnavailable
+            );
             return Ok(Adapter::Community);
         }
         if adapters::supports(&grant.node.node_type) {
@@ -891,6 +1040,9 @@ impl Worker {
         if matches!(adapter, Adapter::External) {
             return self.run_adapter(execution).await;
         }
+        if matches!(adapter, Adapter::Core | Adapter::Community) && is_disabled(&self.grant.node) {
+            return self.run_disabled_job(execution).await;
+        }
         if matches!(adapter, Adapter::Core) {
             return self.run_core_job(execution).await;
         }
@@ -1082,7 +1234,10 @@ impl Worker {
             .await;
             match result {
                 Ok(item) => produced.push(item),
-                Err(failure) if node.on_error != OnError::Stop => failed.push(item(
+                Err(failure) if node.on_error == OnError::Continue => produced.push(item(
+                    serde_json::json!({"error": failure.to_string(), "item": index}),
+                )),
+                Err(failure) if node.on_error == OnError::ErrorOutput => failed.push(item(
                     serde_json::json!({"error": failure.to_string(), "item": index}),
                 )),
                 Err(failure) => return Err(failure),
@@ -1134,6 +1289,17 @@ impl Worker {
         Ok(inputs)
     }
 
+    /// n8n passes a disabled node's input through unchanged without running it.
+    async fn run_disabled_job(&self, execution: &mut Execution<'_>) -> Result<Vec<ArtifactRef>> {
+        execution.claim(Effect::Idempotent).await?;
+        let mut inputs = self.item_inputs(execution.job).await?;
+        let outputs = vec![NodeOutput {
+            port: "out".into(),
+            items: inputs.remove("in").unwrap_or_default(),
+        }];
+        self.write_item_outputs(execution, outputs, false).await
+    }
+
     async fn run_core_job(&self, execution: &mut Execution<'_>) -> Result<Vec<ArtifactRef>> {
         let is_http = self.grant.node.node_type == HTTP_REQUEST;
         execution
@@ -1155,11 +1321,8 @@ impl Worker {
         let (outputs, error) = match produced {
             Ok(produced) => produced,
             Err(failure) if self.grant.node.on_error != OnError::Stop => (
-                vec![NodeOutput {
-                    port: "error".into(),
-                    items: vec![item(serde_json::json!({"error": failure.to_string()}))],
-                }],
-                true,
+                vec![failure_output(&self.grant.node, &failure)],
+                self.grant.node.on_error == OnError::ErrorOutput,
             ),
             Err(failure) => return Err(failure),
         };
@@ -2141,15 +2304,15 @@ mod core_nodes {
     }
 
     #[tokio::test]
-    async fn continue_on_fail_routes_the_error_to_the_error_port() -> Result<()> {
+    async fn on_error_modes_pick_the_output_port() -> Result<()> {
         let parameters = json!({"values":{"number":[{"name":"n","value":"abc"}]}});
-        for on_error in [OnError::Continue, OnError::ErrorOutput] {
+        for (on_error, port) in [(OnError::Continue, "out"), (OnError::ErrorOutput, "error")] {
             let core = Core::new(node("n8n-nodes-base.set", parameters.clone(), on_error)).await?;
             let (produced, error) = core.produced(&[("in", vec![item(json!({}))])]).await?;
-            assert!(error);
-            assert_eq!(produced.keys().collect::<Vec<_>>(), ["error"]);
+            assert_eq!(error, port == "error");
+            assert_eq!(produced.keys().collect::<Vec<_>>(), [port]);
             assert!(
-                produced["error"][0].json["error"]
+                produced[port][0].json["error"]
                     .as_str()
                     .is_some_and(|message| !message.is_empty())
             );
@@ -2333,8 +2496,11 @@ mod core_nodes {
             json!({
                 "method":"post",
                 "url": format!("=http://127.0.0.1:{}{{{{ $json.path }}}}", server.port),
+                "sendHeaders": true,
                 "headerParameters":{"parameters":[{"name":"X-Trace","value":"=t-{{ $json.path }}"}]},
-                "body":{"hello":"world"},
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": {"hello":"world"},
             }),
             OnError::Stop,
             Some(server.port),
@@ -2407,9 +2573,9 @@ mod core_nodes {
         )
         .await?;
         let (produced, error) = blocked.produced(&[("in", vec![item(json!({}))])]).await?;
-        assert!(error);
+        assert!(!error);
         assert!(
-            produced["error"][0].json["error"]
+            produced["out"][0].json["error"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("allowlist")
@@ -2568,7 +2734,9 @@ mod core_nodes {
             json!({
                 "url": format!("http://127.0.0.1:{}/b", server.port),
                 "method": "POST",
-                "body": {"id": "={{ $json.id }}", "list": ["={{ $json.id }}", 2], "keep": true},
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": {"id": "={{ $json.id }}", "list": ["={{ $json.id }}", 2], "keep": true},
             }),
             OnError::Stop,
             Some(server.port),
@@ -2583,19 +2751,127 @@ mod core_nodes {
         );
 
         let scripted = http_core(
-            json!({"url":"http://127.0.0.1:9/x","method":"POST","body":{"a":"={{ [1,2].map((n) => n) }}"}}),
+            json!({"url":"http://127.0.0.1:9/x","method":"POST","sendBody":true,"specifyBody":"json","jsonBody":{"a":"={{ [1,2].map((n) => n) }}"}}),
             OnError::Continue,
             None,
         )
         .await?;
         let (produced, error) = one_item(&scripted).await?;
-        assert!(error);
+        assert!(!error);
         assert!(
-            produced["error"][0].json["error"]
+            produced["out"][0].json["error"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("script")
         );
+        Ok(())
+    }
+
+    async fn request_seen(parameters: Value) -> Result<(String, String)> {
+        let server = serve_raw(vec![raw("200 OK", "", b"{}")]).await?;
+        let mut parameters = parameters;
+        parameters["url"] = json!(format!("http://127.0.0.1:{}/q", server.port));
+        let core = http_core(parameters, OnError::Stop, Some(server.port)).await?;
+        one_item(&core).await?;
+        let seen = server.task.await?.remove(0);
+        let (head, body) = seen.split_once("\r\n\r\n").unwrap_or_default();
+        Ok((head.to_ascii_lowercase(), body.to_owned()))
+    }
+
+    #[tokio::test]
+    async fn http_request_maps_n8n_query_header_and_body_parameters() -> Result<()> {
+        let (head, _) = request_seen(json!({
+            "sendQuery": true,
+            "queryParameters": {"parameters": [
+                {"name": "a", "value": "={{ $json.id }}"},
+                {"name": "b", "value": "x y"}
+            ]},
+            "headerParameters": {"parameters": [{"name": "X-Ignored", "value": "1"}]},
+        }))
+        .await?;
+        assert!(head.starts_with("get /q?a=7&b=x+y "), "{head}");
+        assert!(!head.contains("x-ignored"), "headers need sendHeaders");
+
+        let (head, _) = request_seen(json!({
+            "queryParameters": {"parameters": [{"name": "a", "value": "1"}]},
+            "sendHeaders": true,
+            "headerParameters": {"parameters": [{"name": "X-Real", "value": "={{ $json.id }}"}]},
+        }))
+        .await?;
+        assert!(
+            head.starts_with("get /q "),
+            "queries need sendQuery: {head}"
+        );
+        assert!(head.contains("x-real: 7"));
+
+        let (head, body) = request_seen(json!({
+            "method": "POST",
+            "sendBody": true,
+            "contentType": "json",
+            "specifyBody": "json",
+            "jsonBody": "={ \"id\": {{ $json.id }}, \"keep\": true }",
+        }))
+        .await?;
+        assert!(head.contains("content-type: application/json"), "{head}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"id": 7, "keep": true})
+        );
+
+        let (head, body) = request_seen(json!({
+            "method": "POST",
+            "sendBody": true,
+            "contentType": "form-urlencoded",
+            "specifyBody": "keypair",
+            "bodyParameters": {"parameters": [
+                {"name": "id", "value": "={{ $json.id }}"},
+                {"name": "note", "value": "a b"}
+            ]},
+        }))
+        .await?;
+        assert!(head.contains("application/x-www-form-urlencoded"), "{head}");
+        assert_eq!(body, "id=7&note=a+b");
+
+        let (head, body) = request_seen(json!({
+            "method": "POST",
+            "sendBody": true,
+            "contentType": "raw",
+            "rawContentType": "text/plain",
+            "body": "hello {{ $json.id }}",
+        }))
+        .await?;
+        assert!(head.contains("content-type: text/plain"), "{head}");
+        assert_eq!(body, "hello 7");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_request_fails_named_on_unsupported_or_unreadable_bodies() -> Result<()> {
+        for (parameters, expected) in [
+            (
+                json!({"sendBody": true, "contentType": "multipart-form-data"}),
+                "multipart-form-data",
+            ),
+            (
+                json!({"sendBody": true, "contentType": "binaryData"}),
+                "binaryData",
+            ),
+            (
+                json!({"sendBody": true, "contentType": "json", "specifyBody": "json", "jsonBody": "{not json"}),
+                "body",
+            ),
+        ] {
+            let mut parameters = parameters;
+            parameters["url"] = json!("http://127.0.0.1:9/x");
+            let core = http_core(parameters, OnError::ErrorOutput, None).await?;
+            let (produced, error) = one_item(&core).await?;
+            assert!(error);
+            let message = produced["error"][0].json["error"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("allowlist"), "{message}");
+        }
         Ok(())
     }
 
@@ -2645,12 +2921,15 @@ mod core_nodes {
             json!({
                 "url": format!("http://127.0.0.1:{}/h", server.port),
                 "method": "POST",
+                "sendHeaders": true,
+                "sendBody": true,
+                "specifyBody": "json",
                 "headerParameters": {"parameters": [
                     {"name": "Content-Type", "value": "application/vnd.api+json"},
                     {"name": "X-Null", "value": null},
                     {"name": "X-Real", "value": "yes"},
                 ]},
-                "body": {"a": 1},
+                "jsonBody": {"a": 1},
             }),
             OnError::Stop,
             Some(server.port),
@@ -2666,15 +2945,15 @@ mod core_nodes {
 
         for name in [json!(""), json!(null)] {
             let nameless = http_core(
-                json!({"url":"http://127.0.0.1:9/x","headerParameters":{"parameters":[{"name":name,"value":"v"}]}}),
+                json!({"url":"http://127.0.0.1:9/x","sendHeaders":true,"headerParameters":{"parameters":[{"name":name,"value":"v"}]}}),
                 OnError::Continue,
                 None,
             )
             .await?;
             let (produced, error) = one_item(&nameless).await?;
-            assert!(error);
+            assert!(!error);
             assert!(
-                produced["error"][0].json["error"]
+                produced["out"][0].json["error"]
                     .as_str()
                     .unwrap_or_default()
                     .contains("header name")
@@ -2802,7 +3081,7 @@ mod core_nodes {
         json!({
         "name": "Routing",
         "nodes": [
-            {"id":"t","name":"Trigger","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"parameters":{},"alwaysOutputData":true},
+            {"id":"t","name":"Trigger","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"parameters":{}},
             {"id":"s","name":"Set","type":"n8n-nodes-base.set","typeVersion":1,"position":[0,0],"parameters":{"values":{"string":[{"name":"a","value":"x"}]}}},
             {"id":"c","name":"If","type":"n8n-nodes-base.if","typeVersion":1,"position":[0,0],"parameters":{"conditions":{"string":[{"value1":"={{ $json.a }}","operator":{"operation":"equals"},"value2":expected}]}}},
             {"id":"l","name":"Left","type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"parameters":{}},
@@ -2836,8 +3115,7 @@ mod core_nodes {
 
     #[tokio::test]
     async fn split_in_batches_routes_done_and_loop_by_port() -> Result<()> {
-        let mut trigger = plain("t", "n8n-nodes-base.manualTrigger", json!({}));
-        trigger["alwaysOutputData"] = json!(true);
+        let trigger = plain("t", "n8n-nodes-base.manualTrigger", json!({}));
         let (dispatched, finished) = drive(
             json!({
             "name": "Batches",
@@ -2867,6 +3145,32 @@ mod core_nodes {
     }
 
     #[tokio::test]
+    async fn split_in_batches_loop_blocks_the_run_instead_of_failing_it() -> Result<()> {
+        let link = |node: &str, index: u32| json!({"node": node, "type": "main", "index": index});
+        let (dispatched, finished) = drive(
+            json!({
+                "name": "Loop",
+                "nodes": [
+                    plain("t", "n8n-nodes-base.manualTrigger", json!({})),
+                    plain("b", "n8n-nodes-base.splitInBatches", json!({"batchSize":1})),
+                    plain("body", "n8n-nodes-base.set", json!({})),
+                    plain("done", "n8n-nodes-base.noOp", json!({}))
+                ],
+                "connections": {
+                    "t": {"main":[[link("b", 0)]]},
+                    "b": {"main":[[link("done", 0)],[link("body", 0)]]},
+                    "body": {"main":[[link("b", 0)]]}
+                }
+            }),
+            |_| {},
+        )
+        .await?;
+        assert_eq!(dispatched, vec!["t".to_owned()]);
+        assert!(matches!(finished, Some(RunStatus::Blocked)), "{finished:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn error_port_consumer_receives_the_error_item() -> Result<()> {
         let mut failing = plain(
             "s",
@@ -2874,8 +3178,7 @@ mod core_nodes {
             json!({"values":{"number":[{"name":"n","value":"abc"}]}}),
         );
         failing["onError"] = json!("continueErrorOutput");
-        let mut trigger = plain("t", "n8n-nodes-base.manualTrigger", json!({}));
-        trigger["alwaysOutputData"] = json!(true);
+        let trigger = plain("t", "n8n-nodes-base.manualTrigger", json!({}));
         let (dispatched, finished) = drive(
             json!({
                 "name": "Errors",
@@ -2917,6 +3220,100 @@ mod core_nodes {
     }
 
     #[tokio::test]
+    async fn disabled_http_node_passes_items_through_without_a_request() -> Result<()> {
+        let server = serve_raw(vec![raw("200 OK", "", b"{}")]).await?;
+        let mut disabled = node(
+            "n8n-nodes-base.httpRequest",
+            json!({"url": format!("http://127.0.0.1:{}/x", server.port)}),
+            OnError::Stop,
+        );
+        disabled.source = Some(json!({"disabled": true}));
+        let core = Core::new(disabled).await?;
+        let (produced, error) = core
+            .produced(&[("in", vec![item(json!({"a": 1})), item(json!({"a": 2}))])])
+            .await?;
+        assert!(!error);
+        let out: Vec<Value> = produced["out"]
+            .iter()
+            .map(|entry| entry.json.clone())
+            .collect();
+        assert_eq!(out, vec![json!({"a": 1}), json!({"a": 2})]);
+        server.task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn continue_regular_output_delivers_the_error_item_to_the_out_consumer() -> Result<()> {
+        let server =
+            serve_raw(vec![raw("500 Internal Server Error", "", b"echoed-secret")]).await?;
+        let mut http = plain(
+            "h",
+            "n8n-nodes-base.httpRequest",
+            json!({"url": format!("http://127.0.0.1:{}/x", server.port)}),
+        );
+        http["onError"] = json!("continueRegularOutput");
+        http["typeVersion"] = json!(4);
+        let link = |node: &str| json!({"node": node, "type": "main", "index": 0});
+        let (dispatched, finished, received) = drive_with(
+            json!({
+                "name": "Continue",
+                "nodes": [
+                    plain("t", "n8n-nodes-base.manualTrigger", json!({})),
+                    http,
+                    plain("next", "n8n-nodes-base.noOp", json!({}))
+                ],
+                "connections": {"t": {"main":[[link("h")]]}, "h": {"main":[[link("next")]]}}
+            }),
+            |_| {},
+            Some(server.port),
+        )
+        .await?;
+        assert!(dispatched.contains(&"next".to_owned()), "{dispatched:?}");
+        assert!(
+            matches!(finished, Some(RunStatus::Succeeded)),
+            "{finished:?}"
+        );
+        let delivered = received["next"][0].json.to_string();
+        assert!(delivered.contains("500") && !delivered.contains("echoed-secret"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn imported_error_branch_runs_the_error_consumer() -> Result<()> {
+        let mut failing = plain(
+            "s",
+            "n8n-nodes-base.set",
+            json!({"values":{"number":[{"name":"n","value":"abc"}]}}),
+        );
+        failing["onError"] = json!("continueErrorOutput");
+        let link = |node: &str| json!({"node": node, "type": "main", "index": 0});
+        let (dispatched, finished) = drive(
+            json!({
+                "name": "Imported errors",
+                "nodes": [
+                    plain("t", "n8n-nodes-base.manualTrigger", json!({})),
+                    failing,
+                    plain("ok", "n8n-nodes-base.noOp", json!({})),
+                    plain("recover", "n8n-nodes-base.noOp", json!({}))
+                ],
+                "connections": {
+                    "t": {"main":[[link("s")]]},
+                    "s": {"main":[[link("ok")],[link("recover")]]}
+                }
+            }),
+            |_| {},
+        )
+        .await?;
+        assert!(dispatched.contains(&"recover".to_owned()), "{dispatched:?}");
+        assert!(!dispatched.contains(&"ok".to_owned()), "{dispatched:?}");
+        assert!(
+            matches!(finished, Some(RunStatus::Succeeded)),
+            "{finished:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn mixed_http_results_reach_both_consumers() -> Result<()> {
         let server = serve_raw(vec![
             raw("200 OK", "", br#"{"n":1}"#),
@@ -2933,8 +3330,7 @@ mod core_nodes {
         http["typeVersion"] = json!(4);
         let mut triggers = Vec::new();
         for id in ["t1", "t2", "t3"] {
-            let mut trigger = plain(id, "n8n-nodes-base.manualTrigger", json!({}));
-            trigger["alwaysOutputData"] = json!(true);
+            let trigger = plain(id, "n8n-nodes-base.manualTrigger", json!({}));
             triggers.push(trigger);
         }
         let link = |node: &str, index: u32| json!({"node": node, "type": "main", "index": index});

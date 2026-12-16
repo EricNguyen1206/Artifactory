@@ -2071,6 +2071,27 @@ impl BuilderCanvas {
                         .absolute()
                         .top(px(4. * zoom))
                         .right(px(10. * zoom))
+            .when(
+                node.source
+                    .as_ref()
+                    .and_then(|source| source.get("disabled"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true),
+                |card| {
+                    card.child(
+                        div()
+                            .debug_selector(|| format!("disabled-{}", node.label))
+                            .absolute()
+                            .bottom(px(-9. * zoom))
+                            .left(px(10. * zoom))
+                            .child(
+                                Typography::new("Disabled")
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                },
+            )
                         .child(
                             Typography::new("Pinned")
                                 .size(LabelSize::XSmall)

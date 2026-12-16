@@ -116,6 +116,8 @@ impl ApprovedRun {
         for node in &launch.revision.nodes {
             match node.node_type.as_str() {
                 "context_file" | "condition_loop" | "bun" => {}
+                _ if workflow_runtime::worker::is_core_node(node)
+                    || workflow_runtime::worker::is_sandboxed(node) => {}
                 kind if adapters::supports(kind) => {
                     adapters::validate(node, scope).with_context(|| {
                         format!(
@@ -240,11 +242,7 @@ impl ApprovedRun {
             QUOTA
         };
         Ok(Grant {
-            trust: if node.node_type == "bun" {
-                Trust::RequiresIsolation
-            } else {
-                Trust::Trusted
-            },
+            trust: Grant::trust_for(&node),
             id: Uuid::new_v4(),
             worker,
             root: self.root.clone(),
@@ -508,6 +506,46 @@ fn collect_diffs(events: &[RunEvent], diffs: &mut Vec<Uuid>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_grants_for_sandboxed_and_core_n8n_nodes_pass_dispatch_validation() -> Result<()> {
+        let file = workflow_core::n8n::read(
+            serde_json::json!({
+                "name": "Grants",
+                "nodes": [
+                    {"id":"s","name":"Set","type":"n8n-nodes-base.set","typeVersion":1,"position":[0,0],"parameters":{}},
+                    {"id":"c","name":"Code","type":"n8n-nodes-base.code","typeVersion":2,"position":[0,0],"parameters":{"jsCode":"return items"}},
+                    {"id":"p","name":"Community","type":"n8n-nodes-demo.thing","typeVersion":1,"position":[0,0],"parameters":{}}
+                ],
+                "connections": {}
+            })
+            .to_string()
+            .as_bytes(),
+        )?;
+        let mut revision = workflow_core::n8n::to_graph(&file, Uuid::new_v4())?;
+        revision.workspace = Some(Uuid::new_v4());
+        let root = tempfile::tempdir()?;
+        let approved = ApprovedRun::new(
+            Launch {
+                key: Uuid::new_v4(),
+                owner: workflow_core::CoordinatorRef::Local,
+                package_digest: "a".repeat(64),
+                revision,
+            },
+            root.path().to_owned(),
+            None,
+        )?;
+        for (id, trust) in [
+            ("s", Trust::Trusted),
+            ("c", Trust::RequiresIsolation),
+            ("p", Trust::RequiresIsolation),
+        ] {
+            let grant = approved.grant(Uuid::new_v4(), Uuid::new_v4(), id)?;
+            assert!(grant.trust == trust, "{id}");
+            assert!(grant.valid_trust(), "{id}");
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn coordinator_ownership_remote_failure_is_visible() -> Result<()> {

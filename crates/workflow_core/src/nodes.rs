@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use serde_json::{Number, Value};
+use serde_json::{Number, Value, json};
 
 use crate::expression::{self, Outcome, Scope};
 use crate::items::{Item, Items, NodeOutput};
@@ -31,10 +31,14 @@ pub fn run(
     context: &RunContext,
 ) -> Result<Vec<NodeOutput>> {
     match node_type {
+        "n8n-nodes-base.manualTrigger" | "n8n-nodes-base.webhook" => {
+            Ok(vec![output("out", trigger_items(inputs, json!({})))])
+        }
+        "n8n-nodes-base.scheduleTrigger" => Ok(vec![output(
+            "out",
+            trigger_items(inputs, json!({"timestamp": iso_timestamp(context.now_ms)})),
+        )]),
         "n8n-nodes-base.noOp"
-        | "n8n-nodes-base.manualTrigger"
-        | "n8n-nodes-base.scheduleTrigger"
-        | "n8n-nodes-base.webhook"
         | "n8n-nodes-base.stickyNote"
         | "context_file"
         | "db_query"
@@ -50,6 +54,41 @@ pub fn run(
         "n8n-nodes-base.executeWorkflow" => bail!("nested workflows are not supported"),
         other => bail!("Unsupported node type `{other}`"),
     }
+}
+
+/// A trigger starts a run, so with no upstream items it emits one item itself.
+fn trigger_items(inputs: &BTreeMap<String, Items>, seed: Value) -> Items {
+    match single(inputs) {
+        [] => vec![crate::items::item(seed)],
+        existing => existing.to_vec(),
+    }
+}
+
+/// `now_ms` in UTC as `YYYY-MM-DDTHH:MM:SS.mmmZ` (days-to-civil from Howard Hinnant's algorithm).
+fn iso_timestamp(now_ms: i64) -> String {
+    let days = now_ms.div_euclid(86_400_000);
+    let millis = now_ms.rem_euclid(86_400_000);
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        millis / 3_600_000,
+        millis / 60_000 % 60,
+        millis / 1_000 % 60,
+        millis % 1_000
+    )
 }
 
 fn output(port: &str, items: Items) -> NodeOutput {
@@ -369,6 +408,11 @@ fn fallback(parameters: &Value) -> Fallback {
             .map_or(Fallback::Last, Fallback::Port),
         _ => Fallback::Last,
     }
+}
+
+/// One output per rule plus the fallback.
+pub fn switch_output_count(parameters: &Value) -> usize {
+    switch_rules(parameters).len() + 1
 }
 
 fn switch_rules(parameters: &Value) -> Vec<(usize, Vec<Check>, Combinator)> {
@@ -713,6 +757,32 @@ mod tests {
         list.into_iter()
             .map(|(name, items)| (name.to_string(), items))
             .collect()
+    }
+
+    #[test]
+    fn triggers_with_empty_input_emit_one_item() -> Result<()> {
+        let empty = BTreeMap::new();
+        for node_type in ["n8n-nodes-base.manualTrigger", "n8n-nodes-base.webhook"] {
+            let out = run(node_type, &json!({}), &empty, &context())?;
+            assert_eq!(out[0].items.len(), 1, "{node_type}");
+            assert_eq!(out[0].items[0].json, json!({}));
+        }
+        let context = RunContext {
+            now_ms: 1_700_000_000_123,
+            ..context()
+        };
+        let out = run(
+            "n8n-nodes-base.scheduleTrigger",
+            &json!({}),
+            &empty,
+            &context,
+        )?;
+        assert_eq!(out[0].items.len(), 1);
+        assert_eq!(
+            out[0].items[0].json,
+            json!({"timestamp": "2023-11-14T22:13:20.123Z"})
+        );
+        Ok(())
     }
 
     #[test]

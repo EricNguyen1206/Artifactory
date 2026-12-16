@@ -338,5 +338,27 @@ pub(super) fn report_badge(report: &ImportReport) -> Option<String> {
             "Branches blocked by unresolved nodes: {}",
             ids.join(", ")
         )),
+        ImportReport::Loops { loops, .. } => Some(format!(
+            "Blocked, {}: {}",
+            workflow_core::validation::LOOP_BLOCKED_REASON,
+            loops.join(", ")
+        )),
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn loop_reports_carry_the_blocked_reason() {
+        let badge = report_badge(&ImportReport::Loops {
+            loops: vec!["b".into()],
+            blocked: vec!["body".into()],
+        });
+        assert_eq!(
+            badge.as_deref(),
+            Some("Blocked, loops over batches are not supported yet: b")
+        );
     }
 }

@@ -1,6 +1,6 @@
 use super::{
     Adapter, ArtifactRef, CancellationToken, Execution, Job, Node, Service, Worker, WorkerError,
-    apply_always_output_data,
+    apply_always_output_data, failure_output,
 };
 use crate::{
     Effect,
@@ -58,7 +58,7 @@ pub fn runtime_catalog() -> Result<Catalog> {
 
 /// Community packages and the Code node run only in the Docker sandbox; community node types
 /// are `<package>.<node>`, which never collides with Wu kinds or `n8n-nodes-base.*`.
-pub(crate) fn is_sandboxed(node: &Node) -> bool {
+pub fn is_sandboxed(node: &Node) -> bool {
     node.node_type == CODE_NODE
         || (node.node_type.contains('.') && !node.node_type.starts_with("n8n-nodes-base."))
 }
@@ -406,11 +406,8 @@ impl Worker {
                 if error.is::<NodeFailure>() && self.grant.node.on_error != OnError::Stop =>
             {
                 (
-                    vec![NodeOutput {
-                        port: "error".into(),
-                        items: vec![item(serde_json::json!({"error": error.to_string()}))],
-                    }],
-                    true,
+                    vec![failure_output(&self.grant.node, &error)],
+                    self.grant.node.on_error == OnError::ErrorOutput,
                 )
             }
             Err(error) => return Err(error),
@@ -1510,6 +1507,45 @@ mod community_sandbox {
         assert_eq!(
             failure_message(&error),
             "Python code nodes are not supported"
+        );
+        assert!(!fixture.docker.with_extension("launched").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disabled_code_node_passes_items_through_without_launching_the_sandbox() -> Result<()> {
+        let mut disabled = code(OnError::Stop);
+        disabled.source = Some(json!({"disabled": true}));
+        let mut fixture =
+            fixture(disabled, "echo launched > \"$0.launched\"", None, |_| {}).await?;
+        let input = serde_json::to_vec(&json!({"items": [{"json": {"a": 1}}]}))?;
+        let artifact = fixture
+            .worker
+            .artifacts
+            .write(input.as_slice(), "application/json", 1 << 20)
+            .await?;
+        fixture.job.inputs = vec![("in".into(), "in".into(), artifact)];
+        let mut execution = Execution {
+            store: None,
+            job: &fixture.job,
+            phase: Phase::Preparing,
+            reservation: None,
+            core: None,
+        };
+        let artifacts = fixture
+            .worker
+            .execute_tracking(&mut execution, CancellationToken::new())
+            .await?;
+        let report = execution.core.take().context("core report")?;
+        assert_eq!(report.ports, ["out"]);
+        let bytes = fixture
+            .worker
+            .artifacts
+            .read(&artifacts[0], 1 << 20)
+            .await?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes)?["items"][0]["json"],
+            json!({"a": 1})
         );
         assert!(!fixture.docker.with_extension("launched").exists());
         Ok(())

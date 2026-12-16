@@ -542,6 +542,12 @@ pub enum ImportReport {
 
 impl ImportReport {
     pub fn of(graph: &GraphV2, catalog: &Catalog) -> Result<Self> {
+    /// `splitInBatches` nodes on a cycle (blocked: loops have no run state yet) and the
+    /// nodes blocked behind them.
+    Loops {
+        loops: Vec<String>,
+        blocked: Vec<String>,
+    },
         let plan = validate(graph, catalog)?;
         let mut blocked: Vec<String> = plan.blocked.iter().cloned().collect();
         blocked.sort();
@@ -563,7 +569,14 @@ impl ImportReport {
             }
         }
         downstream.sort();
-        Ok(if !downstream.is_empty() {
+        let mut loops: Vec<String> = plan.loop_blocked.iter().cloned().collect();
+        loops.sort();
+        Ok(if !loops.is_empty() {
+            Self::Loops {
+                loops,
+                blocked: downstream,
+            }
+        } else if !downstream.is_empty() {
             Self::Blocked(downstream)
         } else if !blocked.is_empty() {
             Self::Unresolved(blocked)
@@ -1337,6 +1350,28 @@ mod tests {
         let catalog = workflow_runtime::worker::runtime_catalog()?;
         let file = n8n::read(br#"{"name":"W","nodes":[
           {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t"},
+    #[test]
+    fn n8n_split_in_batches_loop_imports_and_reports_the_reason() -> Result<()> {
+        let catalog = workflow_runtime::worker::runtime_catalog()?;
+        let file = n8n::read(br#"{"name":"W","nodes":[
+          {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t","name":"T"},
+          {"parameters":{"batchSize":1},"type":"n8n-nodes-base.splitInBatches","typeVersion":3,"position":[1,0],"id":"b","name":"B"},
+          {"parameters":{},"type":"n8n-nodes-base.set","typeVersion":3,"position":[2,0],"id":"body","name":"Body"}],
+          "connections":{"T":{"main":[[{"node":"B","type":"main","index":0}]]},
+          "B":{"main":[[],[{"node":"Body","type":"main","index":0}]]},
+          "Body":{"main":[[{"node":"B","type":"main","index":0}]]}}}"#)?;
+        let graph = n8n::to_graph(&file, Uuid::new_v4())?;
+        let report = ImportReport::of(&graph, &catalog)?;
+        assert_eq!(
+            report,
+            ImportReport::Loops {
+                loops: vec!["b".into()],
+                blocked: vec!["body".into()]
+            }
+        );
+        Ok(())
+    }
+
           {"parameters":{},"type":"community.unknown","typeVersion":1,"position":[1,0],"id":"u"},
           {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[2,0],"id":"d"},
           {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[3,0],"id":"free"}],
