@@ -191,7 +191,12 @@ fn resident_step(node: &Node) -> bool {
 
 pub async fn preflight(launch: &Launch) -> Result<TransferPreview> {
     let destination = Destination::from_launch(launch)?;
-    launch.validate_plan(destination.scope.profile, &launch.owner)?;
+    // The destination validates again against its own installed packages.
+    launch.validate_plan(
+        destination.scope.profile,
+        &launch.owner,
+        &crate::worker::runtime_catalog()?,
+    )?;
     let root = Path::new(
         launch
             .revision
@@ -664,7 +669,8 @@ impl Server {
             Destination::from_launch(&launch)? == destination && launch.revision.cwd.is_none(),
             CoordinatorError::Denied
         );
-        let plan = launch.validate_plan(destination.scope.profile, &launch.owner)?;
+        let (catalog, _) = crate::worker::profile_catalog(&self.root, destination.scope.profile)?;
+        let plan = launch.validate_plan(destination.scope.profile, &launch.owner, &catalog)?;
         let resident = launch.revision.nodes.iter().any(resident_step);
         let digest = if resident {
             let approved = self
@@ -780,7 +786,7 @@ impl Server {
             return Ok(Reply::Preview { artifact, encoded });
         }
         let cancel = matches!(request, Request::Cancel { .. });
-        let reply = handle(&self.store, destination.scope.profile, request).await?;
+        let reply = handle(&self.store, &self.root, destination.scope.profile, request).await?;
         if cancel && let Some(token) = self.active.lock().await.get(&run) {
             token.cancel();
         }

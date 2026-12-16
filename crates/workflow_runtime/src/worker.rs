@@ -242,6 +242,14 @@ pub fn runtime_catalog() -> Result<workflow_core::Catalog> {
     Ok(catalog)
 }
 
+/// The runtime catalog plus the profile's installed community nodes, with the installed
+/// records that could not be registered.
+pub fn profile_catalog(root: &Path, profile: Uuid) -> Result<(workflow_core::Catalog, Vec<String>)> {
+    let mut catalog = runtime_catalog()?;
+    let skipped = crate::community::register(&mut catalog, root, profile)?;
+    Ok((catalog, skipped))
+}
+
 fn apply_always_output_data(node: &Node, outputs: &mut Vec<NodeOutput>) {
     if node.always_output_data && outputs.iter().all(|output| output.items.is_empty()) {
         let empty = item(serde_json::json!({}));
@@ -265,7 +273,9 @@ pub(crate) fn community_service(root: &Path, profile: Uuid, node: &Node) -> Resu
         let installed = crate::community::resolve(root, profile, &node.node_type)
             .map_err(|_| WorkerError::Denied)?;
         for credential_type in &installed.credentials {
-            broker.register_type(credential_type.clone());
+            broker
+                .register_type(credential_type.clone())
+                .map_err(|_| WorkerError::Denied)?;
         }
         Some(installed)
     };

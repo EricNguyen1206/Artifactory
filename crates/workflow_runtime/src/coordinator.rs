@@ -227,6 +227,7 @@ impl Launch {
         &self,
         profile: Uuid,
         owner: &CoordinatorRef,
+        catalog: &workflow_core::Catalog,
     ) -> Result<ExecutionPlan> {
         ensure!(
             !profile.is_nil()
@@ -254,6 +255,10 @@ impl Launch {
                     },
                 )
                 .map_err(|_| CoordinatorError::Denied)?;
+            } else if node.configuration.is_null()
+                && (crate::worker::is_core_node(node) || crate::worker::is_sandboxed(node))
+            {
+                // n8n-format nodes keep their settings in `parameters`; `check_text` below screens them.
             } else {
                 check_configuration(node, profile)?;
             }
@@ -268,7 +273,7 @@ impl Launch {
             }
         }
         check_text(&serde_json::to_value(&self.revision)?)?;
-        validate(&self.revision, &crate::worker::runtime_catalog()?)
+        validate(&self.revision, catalog)
             .map_err(|_| CoordinatorError::Invalid.into())
     }
 }
@@ -385,7 +390,8 @@ impl Coordinator {
 
     pub async fn submit(&self, request: Launch) -> Result<Uuid> {
         ensure!(self.remote.is_none(), CoordinatorError::Denied);
-        request.validate_plan(self.profile, &CoordinatorRef::Local)?;
+        let (catalog, _) = crate::worker::profile_catalog(&self.root, self.profile)?;
+        request.validate_plan(self.profile, &CoordinatorRef::Local, &catalog)?;
         self.pin(&request, &[]).await?;
         match self.call(Request::Submit(Box::new(request))).await? {
             Reply::Run(run) => Ok(run),
@@ -395,7 +401,8 @@ impl Coordinator {
 
     pub async fn submit_repair(&self, launch: Launch, repair: Repair) -> Result<Uuid> {
         ensure!(self.remote.is_none(), CoordinatorError::Denied);
-        launch.validate_plan(self.profile, &CoordinatorRef::Local)?;
+        let (catalog, _) = crate::worker::profile_catalog(&self.root, self.profile)?;
+        launch.validate_plan(self.profile, &CoordinatorRef::Local, &catalog)?;
         self.pin(&launch, &serde_json::to_vec(&repair)?).await?;
         match self
             .call(Request::Repair {
@@ -652,7 +659,12 @@ pub(crate) async fn receive<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub(crate) async fn handle(store: &Store, profile: Uuid, request: Request) -> Result<Reply> {
+pub(crate) async fn handle(
+    store: &Store,
+    root: &Path,
+    profile: Uuid,
+    request: Request,
+) -> Result<Reply> {
     match request {
         Request::Ping => Ok(Reply::Ready),
         Request::Supervise { run } => {
@@ -679,7 +691,8 @@ pub(crate) async fn handle(store: &Store, profile: Uuid, request: Request) -> Re
                 store.owns_run(profile, repair.parent).await?,
                 CoordinatorError::Denied
             );
-            let plan = launch.validate_plan(profile, &CoordinatorRef::Local)?;
+            let (catalog, _) = crate::worker::profile_catalog(root, profile)?;
+            let plan = launch.validate_plan(profile, &CoordinatorRef::Local, &catalog)?;
             Ok(Reply::Run(
                 store
                     .submit_repair(launch.key, plan, &launch.package_digest, repair)
@@ -742,7 +755,8 @@ pub(crate) async fn handle(store: &Store, profile: Uuid, request: Request) -> Re
             Ok(Reply::Pending(store.pending(run).await?))
         }
         Request::Submit(launch) => {
-            let plan = launch.validate_plan(profile, &CoordinatorRef::Local)?;
+            let (catalog, _) = crate::worker::profile_catalog(root, profile)?;
+            let plan = launch.validate_plan(profile, &CoordinatorRef::Local, &catalog)?;
             let capacity = if adapters::PARALLEL_BRANCHES.iter().any(|group| {
                 group
                     .iter()
@@ -999,7 +1013,7 @@ async fn serve_one(
         return timeout(DEADLINE, send(&mut stream, &bytes)).await?;
     }
     timeout(DEADLINE, async {
-        let result = handle(store, profile, request).await.map_err(|error| {
+        let result = handle(store, root, profile, request).await.map_err(|error| {
             if error.downcast_ref() == Some(&StoreError::Conflict) {
                 CoordinatorError::Conflict
             } else if matches!(
@@ -1111,6 +1125,49 @@ mod recovery_tests {
         })
     }
 
+    #[test]
+    fn installed_community_nodes_are_planned_and_uninstalled_ones_are_blocked() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let package = root.path().join("pkg");
+        fs::create_dir_all(package.join("dist"))?;
+        fs::write(
+            package.join("package.json"),
+            r#"{"name":"n8n-nodes-fixture","version":"1.0.0","n8n":{"n8nNodesApiVersion":1,"nodes":["dist/Fixture.node.js"],"credentials":[]}}"#,
+        )?;
+        fs::write(package.join("dist/Fixture.node.js"), "module.exports = {}")?;
+        let installed = crate::community::install_into(root.path(), &package, profile)?.nodes[0]
+            .kind
+            .clone();
+        let file = workflow_core::n8n::read(
+            format!(
+                r#"{{"name":"W","nodes":[
+                {{"parameters":{{}},"type":"{installed}","typeVersion":1,"position":[0,0],"id":"a","name":"A"}},
+                {{"parameters":{{}},"type":"acme.absent","typeVersion":1,"position":[0,0],"id":"b","name":"B"}}],"connections":{{}}}}"#
+            )
+            .as_bytes(),
+        )?;
+        let mut revision = workflow_core::n8n::to_graph(&file, profile)?;
+        revision.workspace = Some(Uuid::new_v4());
+        let launch = Launch {
+            key: Uuid::new_v4(),
+            owner: CoordinatorRef::Local,
+            revision,
+            package_digest: "a".repeat(64),
+        };
+        let (catalog, _) = crate::worker::profile_catalog(root.path(), profile)?;
+        let plan = launch.validate_plan(profile, &CoordinatorRef::Local, &catalog)?;
+        assert!(!plan.blocked.contains("a"), "installed node must run");
+        assert!(plan.blocked.contains("b"), "uninstalled node stays blocked");
+        let plan = launch.validate_plan(
+            profile,
+            &CoordinatorRef::Local,
+            &crate::worker::runtime_catalog()?,
+        )?;
+        assert!(plan.blocked.contains("a"));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn gpui_b_recovery_reserves_once_and_keeps_offline_owner() -> Result<()> {
         let temporary = tempfile::tempdir()?;
@@ -1164,7 +1221,7 @@ mod recovery_tests {
         assert_eq!(client.pin(&request, &[]).await?, Reservation::New);
         let submit = || Request::Submit(Box::new(request.clone()));
         let (mut server, receiver) = UnixStream::pair()?;
-        let reply = Response::Ok(handle(&store, profile, submit()).await?);
+        let reply = Response::Ok(handle(&store, &root, profile, submit()).await?);
         drop(receiver);
         assert!(
             send(&mut server, &serde_json::to_vec(&reply)?)
@@ -1187,7 +1244,7 @@ mod recovery_tests {
             .await?
             .context("missing run after lost reply")?;
         assert!(
-            matches!(handle(&store, profile, submit()).await?, Reply::Run(existing) if existing == run)
+            matches!(handle(&store, &root, profile, submit()).await?, Reply::Run(existing) if existing == run)
         );
         assert_eq!(store.events(run, 0).await?, vec![(1, RunEvent::Start)]);
 
@@ -1206,7 +1263,7 @@ mod recovery_tests {
         );
         drop(store);
         let store = Store::open(&database).await?;
-        let late = handle(&store, profile, Request::Submit(Box::new(cancelled))).await;
+        let late = handle(&store, &root, profile, Request::Submit(Box::new(cancelled))).await;
         assert_eq!(
             late.err()
                 .and_then(|error| error.downcast::<StoreError>().ok()),

@@ -583,13 +583,32 @@ pub fn open_n8n(path: &Path, profile: Uuid) -> Result<GraphV2> {
     Ok(graph_of_document(path, &fs::read(path)?, profile)?.0)
 }
 
+/// The id and name under which a stored workflow is listed for a profile and workspace, or
+/// `None` when it is not openable there: another profile or workspace, a legacy or newer
+/// format, or an n8n file without Wu metadata (it has no stable id to list it by).
+pub fn editable_entry(document: &Document, profile: Uuid, workspace: Uuid) -> Option<(Uuid, String)> {
+    match document {
+        Document::V2(graph)
+            if graph.profile == profile && graph.workspace.is_none_or(|id| id == workspace) =>
+        {
+            Some((graph.id, graph.name.clone()))
+        }
+        Document::N8n(file) => {
+            let meta = file.wu.as_ref()?;
+            (meta.profile == profile && meta.workspace.is_none_or(|id| id == workspace))
+                .then(|| (meta.id, file.name.clone()))
+        }
+        _ => None,
+    }
+}
+
 /// Opens a stored workflow for the n8n editor. Legacy files must be upgraded first because the
 /// editor saves in the file's own format and a legacy file has no place for n8n edits.
-pub fn open_for_editing(path: &Path, profile: Uuid) -> Result<GraphV2> {
+pub fn open_for_editing(path: &Path, profile: Uuid, workspace: Uuid) -> Result<GraphV2> {
     let bytes = fs::read(path)?;
     ensure!(
-        matches!(read_document(&bytes)?, Document::N8n(_) | Document::V2(_)),
-        "Upgrade this workflow before editing it"
+        editable_entry(&read_document(&bytes)?, profile, workspace).is_some(),
+        "This workflow is not available in this profile and workspace, or needs an upgrade first"
     );
     Ok(graph_of_document(path, &bytes, profile)?.0)
 }
@@ -673,9 +692,7 @@ pub fn upgrade_to_n8n(path: &Path, profile: Uuid) -> Result<GraphV2> {
 /// The runtime catalog plus the profile's installed community nodes. The second value lists
 /// installed records that could not be registered, for the caller to show.
 pub fn profile_catalog(runtime_root: &Path, profile: Uuid) -> Result<(Catalog, Vec<String>)> {
-    let mut catalog = workflow_runtime::worker::runtime_catalog()?;
-    let skipped = workflow_runtime::community::register(&mut catalog, runtime_root, profile)?;
-    Ok((catalog, skipped))
+    workflow_runtime::worker::profile_catalog(runtime_root, profile)
 }
 
 /// Writes an edited graph back in the format the file already has. The file must still hold

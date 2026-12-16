@@ -88,9 +88,11 @@ Worker {:?} → {:?}",
 }
 
 impl BuilderState {
-    fn bind_library(&mut self, library: Option<TemplateStore>) {
+    /// Returns whether the library identity changed, which also resets the builder state.
+    fn bind_library(&mut self, library: Option<TemplateStore>) -> bool {
         let identity = |store: &TemplateStore| (store.kind, store.profile, store.workspace);
-        if self.library.as_ref().map(identity) != library.as_ref().map(identity) {
+        let changed = self.library.as_ref().map(identity) != library.as_ref().map(identity);
+        if changed {
             *self = Self {
                 enabled: self.enabled,
                 package: self.package.take(),
@@ -98,6 +100,7 @@ impl BuilderState {
             };
         }
         self.library = library;
+        changed
     }
 
     pub fn uses_n8n_layout(&self) -> bool {
@@ -638,11 +641,11 @@ impl WorkflowPanel {
                 operation(&mut library)?;
                 Ok(library)
             },
-            |panel, result, _| {
+            |panel, result, cx| {
                 panel.builder.busy = false;
                 match result {
                     Ok(library) => {
-                        panel.builder.bind_library(Some(library));
+                        panel.rebind_library(Some(library), cx);
                         panel.builder.editing = None;
                         panel.status_message = Some(("Saved to My Nodes".into(), false));
                     }
@@ -809,10 +812,10 @@ impl WorkflowPanel {
                         panel.submit_scoped(
                             cx,
                             move || TemplateStore::bind(&directory, &root, kind),
-                            |panel, result, _| {
+                            |panel, result, cx| {
                                 panel.builder.busy = false;
                                 match result {
-                                    Ok(library) => panel.builder.bind_library(Some(library)),
+                                    Ok(library) => panel.rebind_library(Some(library), cx),
                                     Err(error) => {
                                         panel.status_message =
                                             Some((error.to_string().into(), true))
@@ -1215,6 +1218,7 @@ impl WorkflowPanel {
                 n8n::ShellEvent::FitView => {}
                 n8n::ShellEvent::NodeChanged(node) => panel.apply_node_change(node, cx),
                 n8n::ShellEvent::Deselected => panel.flush_node_edits(cx),
+                n8n::ShellEvent::OpenWorkflow(id) => panel.select_workflow(*id, cx),
                 n8n::ShellEvent::ImportConfirmed(bytes) => panel.import_n8n(bytes.clone(), cx),
                 n8n::ShellEvent::UpgradePreviewRequested => panel.preview_n8n_upgrade(cx),
                 n8n::ShellEvent::UpgradeConfirmed => panel.confirm_n8n_upgrade(cx),
@@ -1307,8 +1311,8 @@ impl WorkflowPanel {
                     Ok((library, workflows, files)) => {
                         panel.status_message = None;
                         panel.builder.refresh_failed = false;
-                        panel.builder.bind_library(library);
                         panel.workflows = workflows;
+                        panel.rebind_library(library, cx);
                         panel.discovered_context_files = files;
                         panel.open_first_workflow(cx);
                     }

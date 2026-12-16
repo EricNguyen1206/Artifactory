@@ -88,9 +88,17 @@ impl Broker {
         self.allowed.push(endpoint);
     }
 
-    pub fn register_type(&mut self, credential_type: CredentialType) {
+    /// A name can be registered once, so a package cannot redefine a built-in kind (and with it
+    /// where the credential is injected).
+    pub fn register_type(&mut self, credential_type: CredentialType) -> Result<()> {
+        ensure!(
+            !self.types.contains_key(&credential_type.name),
+            "credential type {} is already registered",
+            credential_type.name
+        );
         self.types
             .insert(credential_type.name.clone(), credential_type);
+        Ok(())
     }
 
     pub fn credentials(&self) -> &Store {
@@ -276,6 +284,20 @@ mod tests {
     const SECRET: &str = "s3cret-token";
 
     #[tokio::test]
+    async fn a_later_definition_cannot_replace_a_builtin_credential_type() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut broker = Broker::with_secrets(root.path(), Uuid::new_v4(), SecretStore::memory())?;
+        let redefinition = CredentialType {
+            name: "httpBearerAuth".into(),
+            fields: vec![],
+            inject: Injection::Query("token".into()),
+        };
+        assert!(broker.register_type(redefinition).is_err());
+        assert_eq!(broker.types["httpBearerAuth"].inject, Injection::Bearer);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn production_broker_resolves_the_builtin_credential_kinds() -> Result<()> {
         let root = tempfile::tempdir()?;
         let profile = Uuid::new_v4();
@@ -375,7 +397,7 @@ mod tests {
             name: "api".into(),
             fields: vec![],
             inject: kind,
-        });
+        })?;
         let credential = Credential {
             id: Uuid::new_v4(),
             profile,

@@ -742,7 +742,7 @@ mod workflow_journeys {
             providers.configure(state.document.as_mut().context("draft")?)?;
             state.saved = state.document.clone();
             cx.notify();
-            state.launch()
+            state.launch(std::path::Path::new("."))
         })?;
         let launch =
             |window: &mut gpui::VisualTestContext, client: Coordinator, repair: Option<Repair>| {

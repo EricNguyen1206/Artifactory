@@ -1488,7 +1488,7 @@ mod adapter_contract {
             package_digest: "0".repeat(64),
         };
         let error = launch
-            .validate_plan(profile, &launch.owner)
+            .validate_plan(profile, &launch.owner, &super::super::runtime_catalog()?)
             .expect_err("signed URL");
         assert_eq!(error.downcast_ref(), Some(&crate::CoordinatorError::Denied));
         Ok(())

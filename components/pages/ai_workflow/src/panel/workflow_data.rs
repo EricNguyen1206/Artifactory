@@ -14,6 +14,37 @@ use crate::graph::{self, ImportReport};
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 const RUN_HISTORY: usize = 50;
 
+const NOTICE_ENTRIES: usize = 3;
+const NOTICE_ENTRY_CHARS: usize = 120;
+
+/// Skipped records come from files on disk, so the notice shows a count and a bounded sample.
+pub(super) fn skipped_notice(skipped: &[String]) -> Option<gpui::SharedString> {
+    if skipped.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = skipped
+        .iter()
+        .take(NOTICE_ENTRIES)
+        .map(|entry| {
+            let mut text: String = entry.chars().take(NOTICE_ENTRY_CHARS).collect();
+            if entry.chars().nth(NOTICE_ENTRY_CHARS).is_some() {
+                text.push('\u{2026}');
+            }
+            text
+        })
+        .collect();
+    let more = skipped.len().saturating_sub(shown.len());
+    Some(
+        format!(
+            "{} installed community node record(s) were skipped: {}{}",
+            skipped.len(),
+            shown.join("; "),
+            if more > 0 { format!("; and {more} more") } else { String::new() }
+        )
+        .into(),
+    )
+}
+
 pub(super) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -60,6 +91,7 @@ pub(super) struct EditState {
     saving: bool,
     save_failed: bool,
     opening: bool,
+    open_after_save: Option<PathBuf>,
     timer: Option<gpui::Task<()>>,
     credentials: Option<gpui::Task<()>>,
 }
@@ -77,15 +109,21 @@ impl WorkflowPanel {
     }
 
     pub(super) fn open_in_shell(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(profile) = self.builder.library.as_ref().map(|library| library.profile) else {
+        let Some((profile, workspace)) = self
+            .builder
+            .library
+            .as_ref()
+            .map(|library| (library.profile, library.workspace))
+        else {
             self.status_message = Some(("Choose a profile before opening a workflow".into(), true));
             cx.notify();
             return;
         };
         if self.pending_edits() {
+            self.edit.open_after_save = Some(path);
             self.flush_node_edits(cx);
             self.status_message = Some((
-                "Saving your edits. Select the workflow again once they are saved".into(),
+                "Saving your edits before opening the workflow".into(),
                 false,
             ));
             cx.notify();
@@ -96,7 +134,7 @@ impl WorkflowPanel {
         self.submit_scoped(
             cx,
             move || {
-                let graph = graph::open_for_editing(&path, profile)?;
+                let graph = graph::open_for_editing(&path, profile, workspace)?;
                 ShellView::build(path, graph, &runtime_root, profile)
             },
             |panel, result, cx| {
@@ -121,14 +159,7 @@ impl WorkflowPanel {
         {
             return;
         }
-        let Some(library) = self.builder.library.as_ref() else {
-            return;
-        };
-        let first = self.workflows.iter().find_map(|document| match document {
-            Document::V2(graph) if library.visible(graph) => Some(graph.id),
-            Document::N8n(file) => file.wu.as_ref().map(|meta| meta.id),
-            _ => None,
-        });
+        let first = self.visible_workflows().into_iter().next().map(|(id, _)| id);
         if let Some(id) = first {
             self.select_workflow(id, cx);
         }
@@ -147,7 +178,40 @@ impl WorkflowPanel {
         self.shell.update(cx, |shell, cx| {
             shell.set_current_workflow(None, cx);
             shell.set_runs(Vec::new(), cx);
+            shell.set_nodes(Vec::new(), cx);
+            shell.set_node_models(Vec::new(), cx);
         });
+    }
+
+    /// Workflows the library may open: its profile, and its workspace or none.
+    pub(super) fn visible_workflows(&self) -> Vec<(Uuid, String)> {
+        let Some(library) = self.builder.library.as_ref() else {
+            return Vec::new();
+        };
+        self.workflows
+            .iter()
+            .filter_map(|document| {
+                graph::editable_entry(document, library.profile, library.workspace)
+            })
+            .collect()
+    }
+
+    pub(super) fn refresh_workflow_list(&mut self, cx: &mut Context<Self>) {
+        let list = self.visible_workflows();
+        self.shell
+            .update(cx, |shell, cx| shell.set_workflow_list(list, cx));
+    }
+
+    /// Binds a library; a different profile or workspace drops everything shown for the old one.
+    pub(super) fn rebind_library(
+        &mut self,
+        library: Option<crate::templates::TemplateStore>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.builder.bind_library(library) {
+            self.reset_open_workflow(cx);
+        }
+        self.refresh_workflow_list(cx);
     }
 
     pub(super) fn show_in_shell(&mut self, view: ShellView, cx: &mut Context<Self>) {
@@ -169,14 +233,7 @@ impl WorkflowPanel {
         self.edit.save_failed = false;
         self.edit.timer = None;
         self.run_history.clear();
-        self.catalog_notice = (!skipped.is_empty()).then(|| {
-            format!(
-                "{} installed community node record(s) were skipped: {}",
-                skipped.len(),
-                skipped.join("; ")
-            )
-            .into()
-        });
+        self.catalog_notice = skipped_notice(&skipped);
         self.shell.update(cx, |shell, cx| {
             shell.set_catalog(&catalog, cx);
             shell.set_nodes(graph.nodes.iter().map(|node| node.id.clone()).collect(), cx);
@@ -185,6 +242,7 @@ impl WorkflowPanel {
             shell.set_import_report(report, cx);
             shell.set_runs(Vec::new(), cx);
         });
+        self.refresh_workflow_list(cx);
         self.load_credentials(cx);
         cx.notify();
     }
@@ -292,7 +350,18 @@ impl WorkflowPanel {
         cx: &mut Context<Self>,
     ) {
         self.edit.saving = false;
-        let current = self.edit.path.as_ref() == Some(&path);
+        // A save that finishes after a switch of workflow, profile or workspace must not put
+        // its graph back.
+        let current = self.edit.path.as_ref() == Some(&path)
+            && self.builder.library.as_ref().is_some_and(|library| {
+                result.as_ref().ok().is_none_or(|written| library.profile == written.profile)
+            })
+            && self.builder.document.as_ref().is_some_and(|document| {
+                result
+                    .as_ref()
+                    .ok()
+                    .is_none_or(|written| document.id == written.id && document.profile == written.profile)
+            });
         match result {
             Ok(written) if current => {
                 self.edit.saved_edits = sent;
@@ -308,11 +377,14 @@ impl WorkflowPanel {
                 }
                 if self.edit.dirty() {
                     self.flush_node_edits(cx);
+                } else if let Some(next) = self.edit.open_after_save.take() {
+                    self.open_in_shell(next, cx);
                 }
             }
             Ok(_) => {}
             Err(error) => {
-                self.edit.save_failed = true;
+                self.edit.open_after_save = None;
+                self.edit.save_failed = current;
                 self.status_message =
                     Some((format!("Edit not saved: {error:#}").into(), true));
             }
@@ -349,7 +421,7 @@ impl WorkflowPanel {
 mod tests {
     use super::*;
     use crate::templates::{Profile, TemplateStore};
-    use gpui::{AppContext as _, Entity, TestAppContext, WeakEntity};
+    use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, WeakEntity};
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -358,7 +430,13 @@ mod tests {
       {"parameters":{"url":"https://x.test","future":{"keep":1}},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[10,20],"id":"a","name":"Fetch","futureField":{"keep":true}}],
       "connections":{},"pinData":{"Fetch":[{"json":{"p":1}}]}}"#;
 
+    const SECOND: &[u8] = br#"{"name":"Second","nodes":[
+      {"parameters":{"url":"https://second.test"},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[0,0],"id":"b","name":"Other"}],
+      "connections":{}}"#;
+
     struct Fixture {
+        second: (Uuid, PathBuf),
+        hidden: Vec<Uuid>,
         directory: tempfile::TempDir,
         panel: Entity<WorkflowPanel>,
         path: PathBuf,
@@ -398,6 +476,17 @@ mod tests {
         let profile = library.profile;
         let path = graph::import_n8n(&root, profile, WORKFLOW)?;
         let id = graph::open_n8n(&path, profile)?.id;
+        let second_path = graph::import_n8n(&root, profile, SECOND)?;
+        let second = (graph::open_n8n(&second_path, profile)?.id, second_path);
+        let other_profile = graph::import_n8n(&root, Uuid::new_v4(), SECOND)?;
+        let other_workspace = graph::import_n8n(&root, profile, SECOND)?;
+        let mut moved = stored(&other_workspace)?;
+        moved["wu"]["workspace"] = json!(Uuid::new_v4());
+        std::fs::write(&other_workspace, serde_json::to_vec(&moved)?)?;
+        let hidden = vec![
+            graph::open_n8n(&other_profile, profile)?.id,
+            graph::open_n8n(&other_workspace, profile)?.id,
+        ];
         let panel = cx.update(|cx| {
             cx.new(|cx| {
                 WorkflowPanel::with_root(
@@ -415,6 +504,8 @@ mod tests {
             panel.runtime_root = root.join("runtime");
         });
         Ok(Fixture {
+            second,
+            hidden,
             directory,
             panel,
             path,
@@ -639,6 +730,199 @@ mod tests {
             assert_eq!(rows[0].status, workflow_core::RunStatus::Failed);
             assert!(rows[0].duration_ms >= 1500);
         });
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn the_focused_editor_survives_the_save_that_follows_typing(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            gpui_tokio::init(cx);
+            n8n::bind_keys(cx);
+        });
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().to_path_buf();
+        let library = TemplateStore::bind(&root, &root, Profile::Personal)?;
+        let path = graph::import_n8n(&root, library.profile, WORKFLOW)?;
+        let id = graph::open_n8n(&path, library.profile)?.id;
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            let mut panel = WorkflowPanel::with_root(
+                WeakEntity::new_invalid(),
+                root.clone(),
+                Some(root.clone()),
+                root.clone(),
+                cx,
+            );
+            panel.builder.package = Some(package());
+            panel.runtime_root = root.join("runtime");
+            panel
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.select_workflow(id, cx));
+        cx.run_until_parked();
+        let shell = panel.read_with(cx, |panel, _| panel.shell().clone());
+        shell.update(cx, |shell, cx| shell.select("a".into(), cx));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let editor = shell
+            .read_with(cx, |shell, _| shell.parameter_editor("url").cloned())
+            .expect("url editor");
+        let handle = editor.read_with(cx, |editor, cx| editor.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.simulate_keystrokes("x");
+        settle(cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let after = shell
+            .read_with(cx, |shell, _| shell.parameter_editor("url").cloned())
+            .expect("url editor after save");
+        assert_eq!(after.entity_id(), editor.entity_id(), "editor rebuilt by the save");
+        assert!(cx.update(|window, _| handle.is_focused(window)));
+        cx.simulate_keystrokes("y");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.node_model("a").expect("node").parameters["url"],
+                "https://x.testxy"
+            );
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn the_skipped_notice_is_bounded() {
+        assert!(skipped_notice(&[]).is_none());
+        let records: Vec<String> = (0..10).map(|index| format!("{index}{}", "x".repeat(5000))).collect();
+        let notice = skipped_notice(&records).expect("notice");
+        assert!(notice.len() < 600, "{}", notice.len());
+        assert!(notice.contains("10 installed") && notice.contains("7 more"));
+    }
+
+    #[gpui::test]
+    async fn empty_states_say_when_run_data_is_unavailable(cx: &mut TestAppContext) -> Result<()> {
+        let fixture = fixture(cx)?;
+        let shell = shell(&fixture, cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.no_items_message().contains("Run the workflow"));
+        });
+        fixture.panel.update(cx, |panel, cx| {
+            let report = RunReport {
+                run: Uuid::new_v4(),
+                status: workflow_core::RunStatus::Succeeded,
+                diffs: Vec::new(),
+                failure: None,
+            };
+            panel.record_run(&report, now_ms(), cx);
+        });
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.no_items_message(), "Item data is not available for this run.");
+        });
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn the_switcher_lists_only_visible_workflows(cx: &mut TestAppContext) -> Result<()> {
+        let fixture = fixture(cx)?;
+        let shell = shell(&fixture, cx);
+        shell.read_with(cx, |shell, _| {
+            let ids: Vec<Uuid> = shell.workflow_list().iter().map(|(id, _)| *id).collect();
+            assert_eq!(ids, vec![fixture.id, fixture.second.0]);
+        });
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn switching_flushes_the_pending_edit_to_the_old_workflow_before_opening(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
+        let fixture = fixture(cx)?;
+        open(&fixture, cx);
+        let shell = shell(&fixture, cx);
+        shell.update(cx, |shell, cx| {
+            shell.select("a".into(), cx);
+            shell.edit_parameter_text("a", "url", "https://before-switch.test", cx);
+            shell.pick_workflow(fixture.second.0, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            stored(&fixture.path)?["nodes"][0]["parameters"]["url"],
+            "https://before-switch.test"
+        );
+        fixture.panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.builder.document.as_ref().map(|graph| graph.id), Some(fixture.second.0));
+        });
+        shell.read_with(cx, |shell, _| assert_eq!(shell.current_path(), Some(&fixture.second.1)));
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn workflows_outside_the_library_cannot_be_opened(cx: &mut TestAppContext) -> Result<()> {
+        let fixture = fixture(cx)?;
+        open(&fixture, cx);
+        for hidden in &fixture.hidden {
+            fixture
+                .panel
+                .update(cx, |panel, cx| panel.select_workflow(*hidden, cx));
+            cx.run_until_parked();
+            fixture.panel.read_with(cx, |panel, _| {
+                assert_eq!(panel.builder.document.as_ref().map(|graph| graph.id), Some(fixture.id));
+                let (message, is_error) = panel.status_message.clone().expect("status");
+                assert!(is_error && message.contains("Cannot open workflow"), "{message}");
+            });
+        }
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn a_new_library_drops_the_open_workflow(cx: &mut TestAppContext) -> Result<()> {
+        let fixture = fixture(cx)?;
+        open(&fixture, cx);
+        let shell = shell(&fixture, cx);
+        let other = tempfile::tempdir()?;
+        let library = TemplateStore::bind(other.path(), other.path(), Profile::Company)?;
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.rebind_library(Some(library), cx));
+        fixture.panel.read_with(cx, |panel, _| {
+            assert!(panel.builder.document.is_none());
+            assert!(panel.edit.path.is_none());
+        });
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.current_path().is_none());
+            assert!(shell.workflow_list().is_empty());
+            assert!(shell.node_model("a").is_none());
+        });
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn a_save_finishing_after_a_library_switch_restores_nothing(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
+        let fixture = fixture(cx)?;
+        open(&fixture, cx);
+        let shell = shell(&fixture, cx);
+        shell.update(cx, |shell, cx| {
+            shell.select("a".into(), cx);
+            shell.edit_parameter_text("a", "url", "https://late.test", cx);
+        });
+        let other = tempfile::tempdir()?;
+        let library = TemplateStore::bind(other.path(), other.path(), Profile::Company)?;
+        fixture.panel.update(cx, |panel, cx| {
+            panel.flush_node_edits(cx);
+            panel.rebind_library(Some(library), cx);
+        });
+        cx.run_until_parked();
+        fixture.panel.read_with(cx, |panel, _| {
+            assert!(panel.builder.document.is_none());
+            assert!(panel.builder.saved.is_none());
+        });
+        shell.read_with(cx, |shell, _| assert!(shell.current_path().is_none()));
         Ok(())
     }
 }

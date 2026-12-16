@@ -164,7 +164,7 @@ impl BuilderState {
     }
 
     #[cfg(unix)]
-    fn launch(&self) -> Result<crate::client::Launch> {
+    fn launch(&self, runtime_root: &std::path::Path) -> Result<crate::client::Launch> {
         self.editable()?;
         let mut revision = self.graph()?.clone();
         ensure!(
@@ -192,7 +192,10 @@ impl BuilderState {
                 *node = crate::templates::native_actor(node)?;
             }
         }
-        workflow_core::validate(&revision, &workflow_runtime::worker::runtime_catalog()?)?;
+        workflow_core::validate(
+            &revision,
+            &workflow_runtime::worker::profile_catalog(runtime_root, revision.profile)?.0,
+        )?;
         Ok(crate::client::Launch {
             key: Uuid::new_v4(),
             owner: revision.coordinator.clone(),
@@ -305,7 +308,7 @@ impl WorkflowPanel {
             );
             previous.clone()
         } else {
-            ApprovedRun::new(self.builder.launch()?, root.clone(), provider)?
+            ApprovedRun::new(self.builder.launch(&self.runtime_root)?, root.clone(), provider)?
         };
         let saved_revision = approved.launch.revision.revision;
         if let Some(repair) = repair {
@@ -334,7 +337,11 @@ impl WorkflowPanel {
                 summary.push_str(&format!("\nFork checkpoint {}. Rerun these nodes and reuse unaffected completed outputs:\n",repair.parent));
                 let plan = workflow_core::validate(
                     &approved.launch.revision,
-                    &workflow_runtime::worker::runtime_catalog()?,
+                    &workflow_runtime::worker::profile_catalog(
+                        &self.runtime_root,
+                        approved.launch.revision.profile,
+                    )?
+                    .0,
                 )?;
                 for id in workflow_core::scheduler::repair_scope(&plan, &[repair.node])? {
                     if let Some(node) = plan
@@ -3115,7 +3122,7 @@ mod builder_canvas {
         };
         state.document.as_mut().context("graph")?.coordinator = owner.clone();
         state.saved = state.document.clone();
-        let launch = state.launch()?;
+        let launch = state.launch(std::path::Path::new("."))?;
         assert_eq!(launch.owner, owner);
         assert_eq!(launch.revision.coordinator, owner);
         Ok(())
@@ -3298,7 +3305,7 @@ mod builder_canvas {
         let root = tempfile::tempdir()?;
         let mut state = fixture(root.path())?;
         state.saved = state.document.clone();
-        let launch = state.launch()?;
+        let launch = state.launch(std::path::Path::new("."))?;
         state.edit(GraphEdit::DeleteNode(state.selected()?.id.clone()))?;
         assert_eq!(launch.revision.nodes.len(), 2);
         assert_eq!(
@@ -3316,7 +3323,7 @@ mod builder_canvas {
                 .node_type,
             "agent"
         );
-        assert!(state.launch().is_err());
+        assert!(state.launch(std::path::Path::new(".")).is_err());
         Ok(())
     }
     pub(super) async fn install_builder(window: &mut gpui::VisualTestContext) -> Result<()> {
@@ -3397,7 +3404,7 @@ mod builder_canvas {
         window.update(|_, cx| gpui_tokio::init(cx));
         let mut launch = panel.update(window, |panel, _| {
             panel.builder.saved = panel.builder.document.clone();
-            panel.builder.launch()
+            panel.builder.launch(std::path::Path::new("."))
         })?;
         let actor = launch.revision.nodes.first_mut().context("actor")?;
         actor.policy = ExecutionPolicy::Manual;
@@ -3592,7 +3599,7 @@ mod builder_canvas {
         let root = tempfile::tempdir()?;
         let mut state = fixture(root.path())?;
         state.saved = state.document.clone();
-        let mut launch = state.launch()?;
+        let mut launch = state.launch(std::path::Path::new("."))?;
         let path = root.path().join("runtime");
         let client = client::Coordinator::new(&path, launch.revision.profile)?;
         let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
@@ -4218,7 +4225,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         panel.update(cx, |panel, _| -> Result<()> {
             open(panel)?;
             panel.builder.provider = Some(provider);
-            let launch = panel.builder.launch()?;
+            let launch = panel.builder.launch(std::path::Path::new("."))?;
             assert!(
                 ApprovedRun::new(
                     launch,
@@ -4445,7 +4452,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         fallback.update(cx, |panel, _| -> Result<()> {
             open(panel)?;
             assert!(!panel.builder.enabled && panel.builder.package.is_none());
-            assert!(panel.builder.launch().is_err());
+            assert!(panel.builder.launch(std::path::Path::new(".")).is_err());
             assert!(panel.builder.edit(panel.builder.nudge(16., 0.)?).is_err());
             Ok(())
         })
@@ -4458,7 +4465,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         std::fs::write(root.path().join("input.txt"), "hello")?;
         let mut state = fixture(root.path())?;
         state.saved = state.document.clone();
-        let mut launch = state.launch()?;
+        let mut launch = state.launch(std::path::Path::new("."))?;
         let mut graph = WorkflowGraph {
             id: Uuid::new_v4(),
             name: "Loop".into(),
@@ -4571,7 +4578,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         };
         state.document = None;
         state.open(reopened, true)?;
-        let launch = state.launch()?;
+        let launch = state.launch(std::path::Path::new("."))?;
         std::fs::write(root.path().join("AGENTS.md"), "  hello   \n  world  ")?;
         let path = root.path().join("runtime");
         let client = crate::client::Coordinator::new(&path, launch.revision.profile)?;
@@ -4639,7 +4646,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
             assert!(state.provider == Some(provider));
             state.saved = state.document.clone();
             let approved = ApprovedRun::new(
-                state.launch().expect("launch"),
+                state.launch(std::path::Path::new(".")).expect("launch"),
                 root.path().into(),
                 state.provider,
             )
@@ -4685,7 +4692,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         );
         crate::graph::save_builder(root.path(), None, graph)?;
         state.saved = Some(graph.clone());
-        let launch = state.launch()?;
+        let launch = state.launch(std::path::Path::new("."))?;
         std::fs::write(root.path().join("notes.md"), "notes")?;
         let path = root.path().join("runtime");
         let client = client::Coordinator::new(&path, launch.revision.profile)?;
@@ -4765,7 +4772,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
                     && node.policy == ExecutionPolicy::Approval)
         );
         state.saved = Some(graph.clone());
-        let approved = ApprovedRun::new(state.launch()?, root.path().to_owned(), None)?;
+        let approved = ApprovedRun::new(state.launch(std::path::Path::new("."))?, root.path().to_owned(), None)?;
         let path = root.path().join("runtime");
         let client = client::Coordinator::new(&path, scope.profile)?;
         let server = tokio::spawn(async move { workflow_runtime::coordinator::serve(&path).await });
@@ -4823,7 +4830,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
             node.node_type == "publish" && node.policy == ExecutionPolicy::Approval
         }));
         state.saved = Some(graph.clone());
-        let launch = state.launch()?;
+        let launch = state.launch(std::path::Path::new("."))?;
         launch
             .revision
             .nodes

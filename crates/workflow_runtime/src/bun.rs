@@ -1261,7 +1261,7 @@ mod community_sandbox {
                 port,
             });
             for credential_type in installed_types {
-                broker.register_type(credential_type);
+                broker.register_type(credential_type).expect("fixture credential type");
             }
         })
         .await?;

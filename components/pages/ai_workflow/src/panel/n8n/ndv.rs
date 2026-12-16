@@ -143,6 +143,21 @@ pub struct CredentialChoice {
     pub kind: String,
 }
 
+/// A saved workflow reads back with rewritten `source` objects (keys the editor does not
+/// model), which is no reason to rebuild the editor the user is typing in.
+fn same_models_ignoring_source(left: &BTreeMap<String, Node>, right: &BTreeMap<String, Node>) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|(id, node)| {
+            right.get(id).is_some_and(|other| {
+                let mut other = other.clone();
+                other.source = node.source.clone();
+                *node == other
+            })
+        })
+}
+
+pub(super) const STEP_DATA_UNAVAILABLE: &str = "Step data is not available for this run";
+
 pub(super) fn is_editable(value: &Value) -> bool {
     match value {
         Value::String(text) => {
@@ -403,7 +418,7 @@ impl WorkflowShell {
             .collect();
         self.supplied_models = nodes;
         // The owner echoing back an edit made here must not rebuild the editor being typed in.
-        if incoming == self.models {
+        if same_models_ignoring_source(&incoming, &self.models) {
             return;
         }
         self.models = incoming;
@@ -500,6 +515,14 @@ impl WorkflowShell {
             .get(node_id)
             .map(Vec::as_slice)
             .or_else(|| self.latest_step(node_id)?.output.as_deref())
+    }
+
+    pub fn no_items_message(&self) -> &'static str {
+        if self.runs.is_empty() {
+            "No data yet. Run the workflow to see items."
+        } else {
+            "Item data is not available for this run."
+        }
     }
 
     pub(super) fn run_steps(&self, run: Uuid) -> &[NodeStep] {
@@ -840,6 +863,13 @@ pub(super) fn render_executions(
                             .size(LabelSize::XSmall)
                             .color(Color::Error)
                     }))
+                    .when(shell.run_steps(run).is_empty(), |this| {
+                        this.child(
+                            Typography::new(STEP_DATA_UNAVAILABLE)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                    })
                     .children(shell.run_steps(run).iter().map(|step| {
                         v_flex()
                             .pl_4()
@@ -914,7 +944,7 @@ pub(super) fn render_items(
             .gap_1()
             .child(toggle)
             .child(
-                Typography::new("No data yet. Run the workflow to see items.")
+                Typography::new(shell.no_items_message())
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
             )
