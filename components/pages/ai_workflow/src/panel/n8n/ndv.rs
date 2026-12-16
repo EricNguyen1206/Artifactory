@@ -1,5 +1,3 @@
-
-
 use editor::{Editor, EditorEvent};
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -14,6 +12,8 @@ use workflow_core::{Item, Node, OnError, PortDirection, RunStatus};
 use super::{NdvTab, ShellEvent, WorkflowShell};
 
 /// Items shown per Input/Output pane; the rest collapse into a "N more" row.
+pub(super) const MAX_DEPTH: usize = 6;
+pub(super) const EDIT_LIMIT: usize = 2_000;
 pub(super) const ITEM_WINDOW: usize = 50;
 pub(super) const CELL_LIMIT: usize = 80;
 pub(super) const TABLE_COLUMNS: usize = 8;
@@ -50,6 +50,8 @@ pub struct ParameterField {
     pub key: String,
     pub kind: ParameterKind,
     pub value: Value,
+    /// Only values a single-line editor shows faithfully; the rest stay read-only.
+    pub editable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +82,7 @@ pub fn build_parameter_form(node: &Node, _schema: &NodeSchema) -> ParameterForm 
                     key: key.clone(),
                     kind: ParameterKind::of(value),
                     value: value.clone(),
+                    editable: is_editable(value),
                 })
                 .collect()
         })
@@ -138,6 +141,16 @@ pub struct CredentialChoice {
     pub kind: String,
 }
 
+pub(super) fn is_editable(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            !text.contains(['\n', '\r']) && text.chars().nth(EDIT_LIMIT).is_none()
+        }
+        Value::Number(_) | Value::Bool(_) => true,
+        _ => false,
+    }
+}
+
 pub(super) fn truncate(text: &str, limit: usize) -> String {
     let mut clipped: String = text.chars().take(limit).collect();
     if text.chars().nth(limit).is_some() {
@@ -146,15 +159,43 @@ pub(super) fn truncate(text: &str, limit: usize) -> String {
     clipped
 }
 
+/// Bounds what the render thread pretty-prints: string length, array length,
+/// object width and nesting depth, each with a visible "N more" marker.
 pub(super) fn clip_strings(value: &Value) -> Value {
+    clip_value(value, 0)
+}
+
+fn clip_value(value: &Value, depth: usize) -> Value {
     match value {
         Value::String(text) => Value::String(truncate(text, CELL_LIMIT * 2)),
-        Value::Array(values) => Value::Array(values.iter().take(ITEM_WINDOW).map(clip_strings).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, value)| (key.clone(), clip_strings(value)))
-                .collect(),
-        ),
+        Value::Array(_) | Value::Object(_) if depth >= MAX_DEPTH => {
+            Value::String("\u{2026}".into())
+        }
+        Value::Array(values) => {
+            let mut clipped: Vec<Value> = values
+                .iter()
+                .take(ITEM_WINDOW)
+                .map(|value| clip_value(value, depth + 1))
+                .collect();
+            if values.len() > ITEM_WINDOW {
+                clipped.push(Value::String(format!("{} more", values.len() - ITEM_WINDOW)));
+            }
+            Value::Array(clipped)
+        }
+        Value::Object(map) => {
+            let mut clipped: serde_json::Map<String, Value> = map
+                .iter()
+                .take(ITEM_WINDOW)
+                .map(|(key, value)| (key.clone(), clip_value(value, depth + 1)))
+                .collect();
+            if map.len() > ITEM_WINDOW {
+                clipped.insert(
+                    "\u{2026}".into(),
+                    Value::String(format!("{} more", map.len() - ITEM_WINDOW)),
+                );
+            }
+            Value::Object(clipped)
+        }
         other => other.clone(),
     }
 }
@@ -317,15 +358,11 @@ pub fn render_credential_form(kind: &CredentialType) -> impl IntoElement {
 }
 
 pub fn input_items(shell: &WorkflowShell, node: &str) -> Option<Vec<Item>> {
-    shell.latest_step(node)?.input.clone()
+    shell.input_items_ref(node).map(<[Item]>::to_vec)
 }
 
 pub fn output_items(shell: &WorkflowShell, node: &str) -> Option<Vec<Item>> {
-    shell
-        .node_outputs
-        .get(node)
-        .cloned()
-        .or_else(|| shell.latest_step(node)?.output.clone())
+    shell.output_items_ref(node).map(<[Item]>::to_vec)
 }
 
 pub(super) fn status_label(status: RunStatus) -> &'static str {
@@ -407,7 +444,8 @@ impl WorkflowShell {
                 form: raw_parameter_form(&node.parameters),
                 error: Some(
                     format!(
-                        "Node type {} (version {}) is not in the catalog. Its parameters are kept unchanged.",
+                        "Node type {} (version {}) is not in the catalog. \
+                         Its parameters are kept unchanged.",
                         node.node_type, node.type_version
                     )
                     .into(),
@@ -436,6 +474,30 @@ impl WorkflowShell {
 
     pub fn ndv_output(&self, node_id: &str) -> Option<Vec<Item>> {
         output_items(self, node_id)
+    }
+
+    pub(super) fn input_items_ref(&self, node_id: &str) -> Option<&[Item]> {
+        self.latest_step(node_id)?.input.as_deref()
+    }
+
+    pub(super) fn output_items_ref(&self, node_id: &str) -> Option<&[Item]> {
+        self.node_outputs
+            .get(node_id)
+            .map(Vec::as_slice)
+            .or_else(|| self.latest_step(node_id)?.output.as_deref())
+    }
+
+    pub(super) fn run_steps(&self, run: Uuid) -> &[NodeStep] {
+        self.runs
+            .iter()
+            .find(|record| record.id == run)
+            .map_or(&[], |record| record.steps.as_slice())
+    }
+
+    pub(super) fn is_resolved(&self, node_id: &str) -> bool {
+        self.models
+            .get(node_id)
+            .is_some_and(|node| self.catalog.schema(node).is_some())
     }
 
     pub(super) fn latest_step(&self, node_id: &str) -> Option<&NodeStep> {
@@ -502,6 +564,9 @@ impl WorkflowShell {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Node),
     ) -> bool {
+        if !self.is_resolved(node_id) {
+            return false;
+        }
         let Some(node) = self.models.get_mut(node_id) else {
             return false;
         };
@@ -549,14 +614,13 @@ impl WorkflowShell {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        let kind = self
-            .models
-            .get(node_id)
-            .and_then(|node| node.parameters.get(key))
-            .map(ParameterKind::of)
-            .unwrap_or(ParameterKind::Text);
+        let current = self.models.get(node_id).and_then(|node| node.parameters.get(key));
+        let kind = match current {
+            Some(value) if is_editable(value) => ParameterKind::of(value),
+            _ => ParameterKind::Json,
+        };
         let parsed = match kind {
-            ParameterKind::Text | ParameterKind::Toggle => Ok(Value::String(text.into())),
+            ParameterKind::Text => Ok(Value::String(text.into())),
             ParameterKind::Number => text
                 .trim()
                 .parse::<i64>()
@@ -570,9 +634,7 @@ impl WorkflowShell {
                         .ok_or(())
                 })
                 .map_err(|_| format!("{key} must be a number")),
-            ParameterKind::Json => {
-                serde_json::from_str(text).map_err(|error| format!("{key} is not valid JSON: {error}"))
-            }
+            ParameterKind::Toggle | ParameterKind::Json => Err(format!("{key} is read-only here")),
         };
         self.edit_error = match parsed {
             Ok(value) => self
@@ -607,7 +669,12 @@ impl WorkflowShell {
         self.update_node(node_id, cx, |node| node.always_output_data = enabled);
     }
 
-    pub fn set_credential(&mut self, node_id: &str, credential: Option<Uuid>, cx: &mut Context<Self>) {
+    pub fn set_credential(
+        &mut self,
+        node_id: &str,
+        credential: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         self.update_node(node_id, cx, |node| node.credential = credential);
     }
 
@@ -662,12 +729,11 @@ impl WorkflowShell {
         let mut fields = Vec::new();
         for (key, value) in node.parameters.as_object().into_iter().flatten() {
             let text = match value {
-                Value::String(text) => text.clone(),
+                Value::String(text) if is_editable(value) => text.clone(),
                 Value::Number(number) => number.to_string(),
-                Value::Bool(_) => continue,
-                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+                _ => continue,
             };
-            let editor = Self::single_line_editor(&truncate(&text, 20_000), window, cx);
+            let editor = Self::single_line_editor(&text, window, cx);
             let (node_id, key) = (node_id.clone(), key.clone());
             subscriptions.push(cx.subscribe(&editor, {
                 let key = key.clone();
@@ -706,7 +772,10 @@ impl WorkflowShell {
 
 }
 
-pub(super) fn render_executions(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> AnyElement {
+pub(super) fn render_executions(
+    shell: &WorkflowShell,
+    cx: &mut Context<WorkflowShell>,
+) -> AnyElement {
     let colors = cx.theme().colors();
     let rows = shell.execution_rows();
     v_flex()
@@ -756,19 +825,21 @@ pub(super) fn render_executions(shell: &WorkflowShell, cx: &mut Context<Workflow
                             .size(LabelSize::XSmall)
                             .color(Color::Error)
                     }))
-                    .children(shell.node_steps(run).into_iter().map(
-                        |(label, status, input, output)| {
-                            v_flex()
-                                .pl_4()
-                                .gap_0p5()
-                                .child(
-                                    Typography::new(format!("{label} - {}", status_label(status)))
-                                        .size(LabelSize::Small),
-                                )
-                                .child(render_item_blocks("Input", input.as_deref()))
-                                .child(render_item_blocks("Output", output.as_deref()))
-                        },
-                    ))
+                    .children(shell.run_steps(run).iter().map(|step| {
+                        v_flex()
+                            .pl_4()
+                            .gap_0p5()
+                            .child(
+                                Typography::new(format!(
+                                    "{} - {}",
+                                    step.label,
+                                    status_label(step.status)
+                                ))
+                                .size(LabelSize::Small),
+                            )
+                            .child(render_item_blocks("Input", step.input.as_deref()))
+                            .child(render_item_blocks("Output", step.output.as_deref()))
+                    }))
                 })
         }))
         .into_any_element()
@@ -802,7 +873,7 @@ pub(super) fn render_item_blocks(title: &'static str, items: Option<&[Item]>) ->
 
 pub(super) fn render_items(
     shell: &WorkflowShell,
-    items: Option<Vec<Item>>,
+    items: Option<&[Item]>,
     cx: &mut Context<WorkflowShell>,
 ) -> AnyElement {
     let border = cx.theme().colors().border;
@@ -917,7 +988,12 @@ pub(super) fn render_parameters(
             let control = match (field.kind, shell.parameter_editor(&field.key)) {
                 (ParameterKind::Toggle, _) => {
                     let (node_id, key) = (node_id.clone(), field.key.clone());
-                    Button::new(("ndv-toggle", index), if field.value == Value::Bool(true) { "On" } else { "Off" })
+                    let label = if field.value == Value::Bool(true) {
+                        "On"
+                    } else {
+                        "Off"
+                    };
+                    Button::new(("ndv-toggle", index), label)
                         .style(ButtonStyle::Subtle)
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             shell.toggle_parameter(&node_id, &key, cx)
@@ -931,8 +1007,13 @@ pub(super) fn render_parameters(
                     .border_color(border)
                     .child(editor.clone())
                     .into_any_element(),
-                (_, None) => Typography::new(cell(&field.value))
-                    .size(LabelSize::Small)
+                (_, None) => v_flex()
+                    .child(Typography::new(cell(&field.value)).size(LabelSize::Small))
+                    .child(
+                        Typography::new("Read-only: the value is too large or not a single line.")
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
                     .into_any_element(),
             };
             v_flex()
@@ -963,8 +1044,11 @@ pub(super) fn render_settings(
             .color(Color::Muted)
             .into_any_element();
     };
+    let resolved = shell.is_resolved(node_id);
     let schema = shell.catalog.schema(node);
-    let kinds: Vec<&String> = schema.map(|schema| schema.credentials.iter().collect()).unwrap_or_default();
+    let kinds: Vec<&String> = schema
+        .map(|schema| schema.credentials.iter().collect())
+        .unwrap_or_default();
     let choices: Vec<&CredentialChoice> = shell
         .credentials
         .iter()
@@ -980,7 +1064,8 @@ pub(super) fn render_settings(
         (OnError::Continue, "Continue"),
         (OnError::ErrorOutput, "Error output"),
     ];
-    let flag = |id: &'static str, label: &'static str, value: bool, change: fn(&mut WorkflowShell, &str, bool, &mut Context<WorkflowShell>)| {
+    type FlagSetter = fn(&mut WorkflowShell, &str, bool, &mut Context<WorkflowShell>);
+    let flag = |id: &'static str, label: &'static str, value: bool, change: FlagSetter| {
         let node_id = node_id.to_string();
         h_flex()
             .gap_2()
@@ -988,7 +1073,10 @@ pub(super) fn render_settings(
             .child(
                 Button::new(id, if value { "On" } else { "Off" })
                     .style(ButtonStyle::Subtle)
-                    .on_click(cx.listener(move |shell, _, _, cx| change(shell, &node_id, !value, cx))),
+                    .disabled(!resolved)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        change(shell, &node_id, !value, cx)
+                    })),
             )
     };
     v_flex()
@@ -1003,11 +1091,24 @@ pub(super) fn render_settings(
                     } else {
                         ButtonStyle::Subtle
                     })
-                    .on_click(cx.listener(move |shell, _, _, cx| shell.set_on_error(&node_id, value, cx)))
+                    .disabled(!resolved)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.set_on_error(&node_id, value, cx)
+                    }))
             },
         )))
-        .child(flag("ndv-retry", "Retry on fail", node.retry_on_fail, WorkflowShell::set_retry_on_fail))
-        .child(flag("ndv-always", "Always output data", node.always_output_data, WorkflowShell::set_always_output_data))
+        .child(flag(
+            "ndv-retry",
+            "Retry on fail",
+            node.retry_on_fail,
+            WorkflowShell::set_retry_on_fail,
+        ))
+        .child(flag(
+            "ndv-always",
+            "Always output data",
+            node.always_output_data,
+            WorkflowShell::set_always_output_data,
+        ))
         .child(Typography::new("Credential").size(LabelSize::XSmall).color(Color::Muted))
         .when(choices.is_empty(), |this| {
             this.child(
@@ -1018,13 +1119,17 @@ pub(super) fn render_settings(
         })
         .children(choices.into_iter().enumerate().map(|(index, choice)| {
             let (node_id, id) = (node_id.to_string(), choice.id);
-            Button::new(("ndv-credential", index), format!("{} ({})", choice.name, choice.kind))
+            let label = format!("{} ({})", choice.name, choice.kind);
+            Button::new(("ndv-credential", index), label)
                 .style(if node.credential == Some(id) {
                     ButtonStyle::Filled
                 } else {
                     ButtonStyle::Subtle
                 })
-                .on_click(cx.listener(move |shell, _, _, cx| shell.set_credential(&node_id, Some(id), cx)))
+                .disabled(!resolved)
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.set_credential(&node_id, Some(id), cx)
+                }))
         }))
         .children(credential_forms.into_iter().map(render_credential_form))
         .child(Typography::new("Notes").size(LabelSize::XSmall).color(Color::Muted))
@@ -1039,7 +1144,10 @@ pub(super) fn render_settings(
         .into_any_element()
 }
 
-pub(super) fn render_ndv(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> impl IntoElement {
+pub(super) fn render_ndv(
+    shell: &WorkflowShell,
+    cx: &mut Context<WorkflowShell>,
+) -> impl IntoElement {
     let border = cx.theme().colors().border;
     let title: SharedString = shell.selected.clone().unwrap_or_default().into();
     let node_id = shell.selected.clone().unwrap_or_default();
@@ -1052,8 +1160,8 @@ pub(super) fn render_ndv(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>)
                 .color(Color::Muted)
                 .into_any_element()
         }
-        (NdvTab::Input, _) => render_items(shell, input_items(shell, &node_id), cx),
-        (NdvTab::Output, _) => render_items(shell, output_items(shell, &node_id), cx),
+        (NdvTab::Input, _) => render_items(shell, shell.input_items_ref(&node_id), cx),
+        (NdvTab::Output, _) => render_items(shell, shell.output_items_ref(&node_id), cx),
         (NdvTab::Settings, _) => render_settings(shell, &node_id, cx),
         (_, None) => div().into_any_element(),
     };

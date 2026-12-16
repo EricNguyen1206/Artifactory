@@ -1087,7 +1087,7 @@ impl WorkflowPanel {
                     cx.notify();
                 }
                 n8n::ShellEvent::FitView => {}
-                // The n8n document is not persisted from this panel yet (Task 16 owns graph editing).
+                // Persisting NodeChanged and feeding runs, outputs and credentials is wired by the canvas task (Task 16).
                 n8n::ShellEvent::NodeChanged(_) => {}
             }
         });

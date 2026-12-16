@@ -391,16 +391,17 @@ impl WorkflowShell {
                     editor.update(cx, |editor, cx| {
                         editor.set_placeholder_text("Search nodes", window, cx)
                     });
-                    let subscription = cx.subscribe(&editor, |shell, editor, event: &EditorEvent, cx| {
-                        if matches!(event, EditorEvent::BufferEdited) {
-                            let text = editor.read(cx).text(cx);
-                            if text != shell.palette_query {
-                                shell.palette_query = text;
-                                shell.palette_highlight = 0;
-                                cx.notify();
+                    let subscription =
+                        cx.subscribe(&editor, |shell, editor, event: &EditorEvent, cx| {
+                            if matches!(event, EditorEvent::BufferEdited) {
+                                let text = editor.read(cx).text(cx);
+                                if text != shell.palette_query {
+                                    shell.palette_query = text;
+                                    shell.palette_highlight = 0;
+                                    cx.notify();
+                                }
                             }
-                        }
-                    });
+                        });
                     self._subscriptions.push(subscription);
                     self.palette_editor = Some(editor.clone());
                     editor
@@ -804,7 +805,12 @@ mod tests {
         );
     }
 
-    fn node(id: &str, node_type: &str, version: f64, parameters: serde_json::Value) -> workflow_core::Node {
+    fn node(
+        id: &str,
+        node_type: &str,
+        version: f64,
+        parameters: serde_json::Value,
+    ) -> workflow_core::Node {
         workflow_core::Node {
             id: id.into(),
             label: id.into(),
@@ -890,13 +896,20 @@ mod tests {
         let (events, _subscription) = collect_events(&shell, cx);
         shell.update(cx, |shell, cx| {
             shell.set_node_models(
-                vec![http_node(json!({"url": "a", "retries": 2, "flag": true, "x-unknown": {"k": [1]}}))],
+                vec![http_node(
+                    json!({"url": "a", "retries": 2, "flag": true, "x-unknown": {"k": [1]}}),
+                )],
                 cx,
             );
             shell.select("http".into(), cx);
             let state = shell.ndv_state().expect("ndv");
             assert!(state.error.is_none() && !state.form.read_only);
-            let kinds: Vec<_> = state.form.fields.iter().map(|field| (field.key.as_str(), field.kind)).collect();
+            let kinds: Vec<_> = state
+                .form
+                .fields
+                .iter()
+                .map(|field| (field.key.as_str(), field.kind))
+                .collect();
             assert!(kinds.contains(&("url", ParameterKind::Text)));
             assert!(kinds.contains(&("retries", ParameterKind::Number)));
             assert!(kinds.contains(&("flag", ParameterKind::Toggle)));
@@ -956,7 +969,9 @@ mod tests {
 
     #[test]
     fn item_lists_are_windowed_and_values_clipped() {
-        let items: Vec<_> = (0..ITEM_WINDOW + 7).map(|index| workflow_core::item(json!({"n": index}))).collect();
+        let items: Vec<_> = (0..ITEM_WINDOW + 7)
+            .map(|index| workflow_core::item(json!({"n": index})))
+            .collect();
         let (shown, hidden) = item_window(&items);
         assert_eq!((shown.len(), hidden), (ITEM_WINDOW, 7));
         let huge = workflow_core::item(json!({"text": "x".repeat(100_000)}));
@@ -967,12 +982,22 @@ mod tests {
 
     #[test]
     fn credential_form_masks_secret_fields_and_holds_no_values() {
-        use workflow_core::validation::{CredentialField, CredentialFieldKind, CredentialType, Injection};
+        use workflow_core::validation::{
+            CredentialField, CredentialFieldKind, CredentialType, Injection,
+        };
         let kind = CredentialType {
             name: "httpHeaderAuth".into(),
             fields: vec![
-                CredentialField { name: "name".into(), kind: CredentialFieldKind::Text, required: true },
-                CredentialField { name: "token".into(), kind: CredentialFieldKind::Secret, required: true },
+                CredentialField {
+                    name: "name".into(),
+                    kind: CredentialFieldKind::Text,
+                    required: true,
+                },
+                CredentialField {
+                    name: "token".into(),
+                    kind: CredentialFieldKind::Secret,
+                    required: true,
+                },
             ],
             inject: Injection::Bearer,
         };
@@ -993,8 +1018,25 @@ mod tests {
             output: Some(vec![workflow_core::item(json!({"out": input + 1}))]),
         };
         let runs = vec![
-            RunRecord { id: old, status: workflow_core::RunStatus::Succeeded, started_ms: 1_000, finished_ms: 1_450, error: None, steps: vec![step("A", workflow_core::RunStatus::Succeeded, 1)] },
-            RunRecord { id: new, status: workflow_core::RunStatus::Failed, started_ms: 5_000, finished_ms: 5_200, error: Some("boom".into()), steps: vec![step("A", workflow_core::RunStatus::Succeeded, 2), step("B", workflow_core::RunStatus::Failed, 3)] },
+            RunRecord {
+                id: old,
+                status: workflow_core::RunStatus::Succeeded,
+                started_ms: 1_000,
+                finished_ms: 1_450,
+                error: None,
+                steps: vec![step("A", workflow_core::RunStatus::Succeeded, 1)],
+            },
+            RunRecord {
+                id: new,
+                status: workflow_core::RunStatus::Failed,
+                started_ms: 5_000,
+                finished_ms: 5_200,
+                error: Some("boom".into()),
+                steps: vec![
+                    step("A", workflow_core::RunStatus::Succeeded, 2),
+                    step("B", workflow_core::RunStatus::Failed, 3),
+                ],
+            },
         ];
         (old, new, runs)
     }
@@ -1019,6 +1061,96 @@ mod tests {
             shell.set_node_models(vec![http_node(json!({}))], cx);
             assert!(input_items(shell, "B").is_some());
             assert_eq!(output_items(shell, "B").expect("out")[0].json["out"], json!(4));
+        });
+    }
+
+    #[gpui::test]
+    async fn unrepresentable_parameters_are_read_only_and_never_rewritten(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let shell = init_shell(cx);
+        shell.update(cx, |shell, cx| {
+            let long = "x".repeat(50_000);
+            let parameters = json!({
+                "long": long, "multi": "a\nb", "obj": {"k": [1, 2]}, "nothing": null,
+                "short": "ok", "count": 3
+            });
+            shell.set_node_models(vec![http_node(parameters.clone())], cx);
+            shell.select("http".into(), cx);
+            let state = shell.ndv_state().expect("ndv");
+            let mut editable: Vec<_> = state
+                .form
+                .fields
+                .iter()
+                .filter(|field| field.editable)
+                .map(|field| field.key.as_str())
+                .collect();
+            editable.sort();
+            assert_eq!(editable, vec!["count", "short"]);
+            for key in ["long", "multi", "obj", "nothing"] {
+                shell.edit_parameter_text("http", key, "changed", cx);
+                assert!(shell.edit_error.is_some(), "{key}");
+            }
+            shell.edit_parameter_text("http", "short", "fine", cx);
+            let mut expected = parameters;
+            expected["short"] = json!("fine");
+            assert_eq!(shell.node_model("http").expect("node").parameters, expected);
+        });
+    }
+
+    #[test]
+    fn clipped_json_caps_keys_and_depth() {
+        let wide: serde_json::Map<String, serde_json::Value> =
+            (0..500).map(|index| (format!("k{index:03}"), json!(index))).collect();
+        let clipped = clip_strings(&serde_json::Value::Object(wide));
+        let object = clipped.as_object().expect("object");
+        assert_eq!(object.len(), ITEM_WINDOW + 1);
+        assert_eq!(object["\u{2026}"], json!("450 more"));
+        let mut deep = json!(1);
+        for _ in 0..40 {
+            deep = json!({ "n": deep });
+        }
+        let clipped = clip_strings(&deep);
+        let mut depth = 0;
+        let mut cursor = &clipped;
+        while let Some(next) = cursor.get("n") {
+            depth += 1;
+            cursor = next;
+        }
+        assert!(depth <= MAX_DEPTH, "{depth}");
+        assert!(cursor.is_string());
+        let long_array = clip_strings(&json!(vec![1; 200]));
+        assert_eq!(long_array.as_array().expect("array").len(), ITEM_WINDOW + 1);
+        assert!(serde_json::to_string_pretty(&clipped).expect("json").len() < 2_000);
+    }
+
+    #[gpui::test]
+    async fn settings_refuse_unresolved_nodes(cx: &mut gpui::TestAppContext) {
+        let shell = init_shell(cx);
+        let (events, _subscription) = collect_events(&shell, cx);
+        shell.update(cx, |shell, cx| {
+            let original = node("x", "acme.unheard", 1.0, json!({"a": 1}));
+            shell.set_node_models(vec![original.clone()], cx);
+            shell.set_on_error("x", workflow_core::OnError::Continue, cx);
+            shell.set_retry_on_fail("x", true, cx);
+            shell.set_always_output_data("x", true, cx);
+            shell.set_credential("x", Some(uuid::Uuid::new_v4()), cx);
+            shell.set_notes("x", "n", cx);
+            assert_eq!(shell.node_model("x"), Some(&original));
+        });
+        cx.run_until_parked();
+        assert!(events.lock().expect("events").is_empty());
+    }
+
+    #[gpui::test]
+    async fn borrowing_accessors_match_cloning_api(cx: &mut gpui::TestAppContext) {
+        let shell = init_shell(cx);
+        let (_, new, runs) = seeded_runs();
+        shell.update(cx, |shell, cx| {
+            shell.set_runs(runs, cx);
+            assert_eq!(shell.input_items_ref("B"), input_items(shell, "B").as_deref());
+            assert_eq!(shell.output_items_ref("B"), output_items(shell, "B").as_deref());
+            assert_eq!(shell.run_steps(new).len(), shell.node_steps(new).len());
         });
     }
 
@@ -1049,7 +1181,12 @@ mod tests {
         cx.run_until_parked();
         shell.update(cx, |shell, cx| shell.select("http".into(), cx));
         cx.update(|window, cx| { let _ = window.draw(cx); });
-        let field = shell.read_with(cx, |shell, cx| shell.parameter_editor("url").expect("url editor").focus_handle(cx));
+        let field = shell.read_with(cx, |shell, cx| {
+            shell
+                .parameter_editor("url")
+                .expect("url editor")
+                .focus_handle(cx)
+        });
         cx.update(|window, cx| window.focus(&field, cx));
         cx.simulate_keystrokes("a");
         shell.read_with(cx, |shell, _| {
