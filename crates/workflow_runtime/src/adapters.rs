@@ -1052,6 +1052,7 @@ mod adapter_contract {
             bindings: Default::default(),
             worker: None,
             policy: ExecutionPolicy::Automatic,
+            source: None,
         };
         let grant = Grant {
             trust: Trust::Trusted,

@@ -70,6 +70,7 @@ fn template(domain: &str, scope: Scope) -> Result<Launch> {
             } else {
                 ExecutionPolicy::Automatic
             },
+            source: None,
         });
     }
     let connections: &[(&str, &str)] = match domain {
@@ -123,6 +124,7 @@ fn template(domain: &str, scope: Scope) -> Result<Launch> {
             revision: 1,
             nodes,
             edges,
+            source: None,
         },
     })
 }

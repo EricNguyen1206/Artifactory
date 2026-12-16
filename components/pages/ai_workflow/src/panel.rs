@@ -177,6 +177,7 @@ impl BuilderState {
             revision: 1,
             nodes: Vec::new(),
             edges: Vec::new(),
+            source: None,
         };
         let package = self.package.as_ref().context("Enable Builder")?;
         for id in presets {

@@ -155,6 +155,7 @@ async fn fullstack(stop_before_tests: bool) -> Result<()> {
             kind: EdgeKind::Flow,
         })
         .collect(),
+        source: None,
     };
     let plan = workflow_core::validate(&graph, &runtime_catalog()?)?;
     let run = store

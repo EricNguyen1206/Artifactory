@@ -153,6 +153,7 @@ async fn comfy_recovery_parallel_render_and_preview() -> Result<()> {
             kind: EdgeKind::Flow,
         })
         .collect(),
+        source: None,
     };
     let plan = workflow_core::validate(&graph, &runtime_catalog()?)?;
     for approve in [false, true] {
@@ -361,6 +362,7 @@ async fn cancel_prompt(withhold: bool, fault: Option<WriteFault>) -> Result<()> 
         revision: 1,
         nodes: vec![node.clone()],
         edges: vec![],
+        source: None,
     };
     let store = Store::open(&root.path().join("db")).await?;
     let run = store

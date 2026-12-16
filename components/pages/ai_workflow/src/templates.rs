@@ -245,7 +245,7 @@ impl Template {
             label: self.name.clone(),
             node_type,
             version,
-            type_version: version as f64,
+            type_version: 1.0,
             parameters: serde_json::json!({}),
             on_error: Default::default(),
             retry_on_fail: false,
@@ -258,6 +258,7 @@ impl Template {
             bindings: Default::default(),
             worker: self.worker,
             policy: self.mode,
+            source: None,
         })
     }
 }

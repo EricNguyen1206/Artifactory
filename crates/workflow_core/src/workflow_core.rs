@@ -514,7 +514,7 @@ pub struct Node {
     pub label: String,
     pub node_type: String,
     pub version: u32,
-    #[serde(default)]
+    #[serde(default = "default_type_version")]
     pub type_version: f64,
     #[serde(default)]
     pub parameters: serde_json::Value,
@@ -533,6 +533,14 @@ pub struct Node {
     pub bindings: std::collections::BTreeMap<String, Binding>,
     pub worker: Option<Uuid>,
     pub policy: ExecutionPolicy,
+    /// The original n8n node object, kept so export can round-trip keys Wu does
+    /// not model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<serde_json::Value>,
+}
+
+fn default_type_version() -> f64 {
+    1.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -580,6 +588,10 @@ pub struct GraphV2 {
     pub revision: u64,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    /// The original n8n file minus `nodes`, `connections` and `wu`, kept so
+    /// export can round-trip file-level keys Wu does not model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -678,6 +690,7 @@ impl WorkflowGraph {
                 bindings: Default::default(),
                 worker: None,
                 policy: ExecutionPolicy::Automatic,
+                source: None,
             });
         }
         let mut edge_ids = HashSet::new();
@@ -730,6 +743,7 @@ impl WorkflowGraph {
             revision: 1,
             nodes,
             edges,
+            source: None,
         })
     }
 }

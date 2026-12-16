@@ -53,6 +53,7 @@ pub fn registration(scope: Scope, kind: &str, target: Value) -> (Node, Value) {
         } else {
             ExecutionPolicy::Automatic
         },
+        source: None,
     };
     (node, json!({"reference":reference,"target":target}))
 }

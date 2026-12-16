@@ -13,9 +13,8 @@ use crate::{
 pub const WU_KEY: &str = "wu";
 
 /// Node types Wu can run; anything else stays unresolved after import.
-// shortcut: hardcoded until Task 6's schema catalog can answer this, then
-// delegate to it so the two cannot drift.
-const KNOWN_NODES: [&str; 19] = [
+// shortcut: KNOWN_NODES is hardcoded, delegate to Task 6's catalog when it exists.
+const KNOWN_NODES: [&str; 18] = [
     "n8n-nodes-base.manualTrigger",
     "n8n-nodes-base.scheduleTrigger",
     "n8n-nodes-base.webhook",
@@ -27,7 +26,6 @@ const KNOWN_NODES: [&str; 19] = [
     "n8n-nodes-base.splitInBatches",
     "n8n-nodes-base.code",
     "n8n-nodes-base.httpRequest",
-    "n8n-nodes-base.stickyNote",
     "n8n-nodes-base.executeWorkflow",
     "n8n-nodes-base.filter",
     "context_file",
@@ -136,14 +134,11 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
             .unwrap_or(1.0);
         let on_error = on_error_of(value);
         // n8n stores no output count, so the wired `main` slots are the only
-        // signal; `continueErrorOutput` makes the last slot the error branch.
-        let slots = main_connections(file, name).len().max(1);
-        let (outputs, error) = match on_error {
-            OnError::ErrorOutput if slots > 1 => (slots - 1, true),
-            _ => (slots, false),
-        };
+        // signal. Every slot is a regular output; the error branch has its own
+        // port and is never inferred from topology.
+        let outputs = main_connections(file, name).len().max(1);
         let mut ports = n8n_ports(&node_type, outputs);
-        if error {
+        if on_error == OnError::ErrorOutput {
             ports.push(flow_port("error", PortDirection::Output));
         }
         let position = object.get("position").and_then(Value::as_array);
@@ -180,15 +175,13 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
             bindings: Default::default(),
             worker: None,
             policy: ExecutionPolicy::Automatic,
+            source: Some(value.clone()),
         });
     }
 
     let mut edge_ids = HashSet::new();
     let mut edges = Vec::new();
-    let error_outputs: HashMap<&str, usize> = nodes
-        .iter()
-        .filter_map(|node| error_output_index(node).map(|index| (node.id.as_str(), index)))
-        .collect();
+    let mut inputs: HashMap<String, usize> = HashMap::new();
     let connections = file
         .connections
         .as_object()
@@ -197,7 +190,7 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
         let source = names
             .get(source_name)
             .with_context(|| format!("Connection source {source_name} is not a node"))?;
-        let error_index = error_outputs.get(source.as_str()).copied();
+        // Only `main` edges run; other connection types stay in `source`.
         let Some(main) = entry.get("main").and_then(Value::as_array) else {
             continue;
         };
@@ -213,14 +206,19 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
                         .with_context(|| {
                             format!("Connection from {source_name} needs a target node")
                         })?;
+                let input = target
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default() as usize;
                 let target = names.get(target_name).with_context(|| {
                     format!("Connection from {source_name} points at unknown node {target_name}")
                 })?;
-                let port = match error_index {
-                    Some(error) if error == index => "error".to_owned(),
-                    _ => output_name(index),
+                let port = output_name(index);
+                let id = if input == 0 {
+                    format!("{source}-{port}-{target}")
+                } else {
+                    format!("{source}-{port}-{target}-{}", input_name(input))
                 };
-                let id = format!("{source}-{port}-{target}");
                 if edge_ids.insert(id.clone()) {
                     edges.push(Edge {
                         id,
@@ -230,13 +228,22 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
                         },
                         to: Endpoint {
                             node: target.clone(),
-                            port: "in".into(),
+                            port: input_name(input),
                         },
                         branch: EdgeBranch::Always,
                         kind: EdgeKind::Flow,
                     });
                 }
+                let slot = inputs.entry(target.clone()).or_insert(0);
+                *slot = (*slot).max(input);
             }
+        }
+    }
+    for node in &mut nodes {
+        if let Some(inputs) = inputs.get(&node.id).filter(|inputs| **inputs > 0) {
+            let extra =
+                (1..=*inputs).map(|index| flow_port(&input_name(index), PortDirection::Input));
+            node.ports.splice(1..1, extra);
         }
     }
 
@@ -255,7 +262,19 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
         revision: wu.map(|meta| meta.revision).unwrap_or(1),
         nodes,
         edges,
+        source: Some(file_source(file)),
     })
+}
+
+/// Everything in the file that survives an export, so `from_graph` can put
+/// back the keys Wu does not model.
+fn file_source(file: &WorkflowFile) -> Value {
+    let mut source = file.extra.clone();
+    if !file.settings.is_null() {
+        source.insert("settings".into(), file.settings.clone());
+    }
+    source.insert("connections".into(), file.connections.clone());
+    Value::Object(source)
 }
 
 pub fn from_graph(graph: &GraphV2) -> Result<WorkflowFile> {
@@ -279,12 +298,21 @@ pub fn from_graph(graph: &GraphV2) -> Result<WorkflowFile> {
     }
 
     let mut nodes = Vec::with_capacity(graph.nodes.len());
-    let mut error_indices = HashMap::new();
+    let mut error_slots: HashMap<String, usize> = HashMap::new();
     for node in &graph.nodes {
+        ensure!(
+            is_n8n_type(&node.node_type),
+            "{}: {} is not an n8n node type",
+            node.id,
+            node.node_type
+        );
         let name = names
             .get(&node.id)
             .with_context(|| format!("{}: name the node", node.id))?;
-        let mut object = Map::new();
+        let mut object = match node.source.as_ref().and_then(Value::as_object) {
+            Some(source) => source.clone(),
+            None => Map::new(),
+        };
         object.insert("id".into(), json!(node.id));
         object.insert("name".into(), json!(name));
         object.insert("type".into(), json!(node.node_type));
@@ -296,25 +324,16 @@ pub fn from_graph(graph: &GraphV2) -> Result<WorkflowFile> {
                 1.0
             }),
         );
-        object.insert(
-            "parameters".into(),
-            if node.parameters.is_null() {
-                json!({})
-            } else {
-                ensure!(
-                    node.parameters.is_object(),
-                    "{}: n8n parameters must be an object",
-                    node.id
-                );
-                node.parameters.clone()
-            },
-        );
+        object.insert("parameters".into(), export_parameters(node)?);
         object.insert(
             "position".into(),
             Value::Array(vec![coordinate_value(node.x), coordinate_value(node.y)]),
         );
+        object.remove("continueOnFail");
         match node.on_error {
-            OnError::Stop => {}
+            OnError::Stop => {
+                object.remove("onError");
+            }
             OnError::Continue => {
                 object.insert("onError".into(), json!("continueRegularOutput"));
             }
@@ -322,24 +341,43 @@ pub fn from_graph(graph: &GraphV2) -> Result<WorkflowFile> {
                 object.insert("onError".into(), json!("continueErrorOutput"));
             }
         }
-        if node.retry_on_fail {
-            object.insert("retryOnFail".into(), json!(true));
-        }
-        if node.always_output_data {
-            object.insert("alwaysOutputData".into(), json!(true));
-        }
-        if let Some(index) = error_output_index(node) {
+        set_flag(&mut object, "retryOnFail", node.retry_on_fail);
+        set_flag(&mut object, "alwaysOutputData", node.always_output_data);
+        if error_port(node).is_some() {
             ensure!(
                 node.on_error == OnError::ErrorOutput,
                 "{}.error: set onError to continueErrorOutput before exporting",
                 node.id
             );
-            error_indices.insert(node.id.clone(), index);
+            let regular = node
+                .ports
+                .iter()
+                .filter(|port| port.direction == PortDirection::Output && port.name != "error")
+                .count();
+            error_slots.insert(node.id.clone(), regular);
         }
         nodes.push(Value::Object(object));
     }
 
-    let mut connections: BTreeMap<String, Vec<Vec<Value>>> = BTreeMap::new();
+    let mut connections = match graph
+        .source
+        .as_ref()
+        .and_then(|source| source.get("connections"))
+        .and_then(Value::as_object)
+    {
+        Some(connections) => connections.clone(),
+        None => Map::new(),
+    };
+    // `main` is rebuilt from the graph; other connection types re-emit verbatim.
+    connections.retain(|_, entry| match entry.as_object_mut() {
+        Some(entry) => {
+            entry.remove("main");
+            !entry.is_empty()
+        }
+        None => true,
+    });
+
+    let mut built: BTreeMap<String, Vec<Vec<Value>>> = BTreeMap::new();
     let mut seen = HashSet::new();
     for edge in &graph.edges {
         ensure!(
@@ -347,66 +385,76 @@ pub fn from_graph(graph: &GraphV2) -> Result<WorkflowFile> {
             "{}: only flow edges export to n8n",
             edge.id
         );
-        let index = match edge.from.port.as_str() {
-            "error" => *error_indices.get(&edge.from.node).with_context(|| {
-                format!(
-                    "{}.error: add an error output before exporting",
-                    edge.from.node
-                )
-            })?,
-            port => match port.strip_prefix("out") {
-                Some("") => 0,
-                Some(digits) => {
-                    let index = digits.parse::<usize>().with_context(|| {
-                        format!(
-                            "{}.{port}: rename the output to out or outN",
-                            edge.from.node
-                        )
-                    })?;
-                    ensure!(
-                        index > 0,
-                        "{}.{port}: rename the output to out or outN",
-                        edge.from.node
-                    );
-                    index
-                }
-                None => anyhow::bail!(
-                    "{}.{}: rename the output to out, outN or error",
-                    edge.from.node,
-                    edge.from.port
-                ),
-            },
-        };
+        ensure!(
+            edge.branch == EdgeBranch::Always,
+            "{}: only always branches export to n8n",
+            edge.id
+        );
         let source = names
             .get(&edge.from.node)
             .with_context(|| format!("{}: add the source node", edge.id))?;
         let target = names
             .get(&edge.to.node)
             .with_context(|| format!("{}: add the target node", edge.id))?;
+        let index = match edge.from.port.as_str() {
+            "error" => *error_slots.get(&edge.from.node).with_context(|| {
+                format!(
+                    "{}.error: add an error output before exporting",
+                    edge.from.node
+                )
+            })?,
+            port => output_index(port).with_context(|| {
+                format!(
+                    "{}.{port}: rename the output to out, outN or error",
+                    edge.from.node
+                )
+            })?,
+        };
+        let input = input_index(&edge.to.port).with_context(|| {
+            format!(
+                "{}.{}: rename the input to in or inN",
+                edge.to.node, edge.to.port
+            )
+        })?;
         ensure!(
-            seen.insert((source.clone(), index, target.clone())),
+            seen.insert((source.clone(), index, target.clone(), input)),
             "{}: remove the duplicate connection",
             edge.id
         );
-        let slots = connections.entry(source.clone()).or_default();
+        let slots = built.entry(source.clone()).or_default();
         if slots.len() <= index {
             slots.resize(index + 1, Vec::new());
         }
-        slots[index].push(json!({"node": target, "type": "main", "index": 0}));
+        slots[index].push(json!({"node": target, "type": "main", "index": input}));
     }
-    let connections = Value::Object(
-        connections
-            .into_iter()
-            .map(|(source, main)| (source, json!({"main": main})))
-            .collect(),
-    );
+    for (source, main) in built {
+        let main = Value::Array(main.into_iter().map(Value::Array).collect());
+        match connections.entry(source) {
+            serde_json::map::Entry::Occupied(mut entry) => {
+                let entry = entry
+                    .get_mut()
+                    .as_object_mut()
+                    .context("n8n connections must be objects")?;
+                entry.insert("main".into(), main);
+            }
+            serde_json::map::Entry::Vacant(entry) => {
+                entry.insert(json!({"main": main}));
+            }
+        }
+    }
 
-    Ok(WorkflowFile {
-        name: graph.name.clone(),
-        nodes,
-        connections,
-        settings: json!({}),
-        wu: Some(WuMeta {
+    let mut file = match graph.source.as_ref().and_then(Value::as_object) {
+        Some(source) => source.clone(),
+        None => Map::new(),
+    };
+    file.remove("wu");
+    file.insert("name".into(), json!(graph.name));
+    file.insert("nodes".into(), Value::Array(nodes));
+    file.insert("connections".into(), Value::Object(connections));
+    file.entry("settings").or_insert_with(|| json!({}));
+    file.insert(
+        WU_KEY.into(),
+        serde_json::to_value(WuMeta {
             id: graph.id,
             profile: graph.profile,
             workspace: graph.workspace,
@@ -414,9 +462,76 @@ pub fn from_graph(graph: &GraphV2) -> Result<WorkflowFile> {
             revision: graph.revision,
             cwd: graph.cwd.clone(),
             description: graph.description.clone(),
-        }),
-        extra: Map::new(),
-    })
+        })?,
+    );
+    Ok(serde_json::from_value(Value::Object(file))?)
+}
+
+/// Wu's own node types, which export their `configuration` as n8n parameters.
+const WU_NODES: [&str; 5] = [
+    "context_file",
+    "skill",
+    "harness_step",
+    "db_query",
+    "condition_loop",
+];
+
+/// Core n8n nodes, community packages (`package.Node`) and Wu's own types can
+/// export; anything else would produce a node n8n cannot read.
+fn is_n8n_type(node_type: &str) -> bool {
+    node_type.starts_with("n8n-nodes-base.")
+        || node_type.contains('.')
+        || WU_NODES.contains(&node_type)
+}
+
+fn export_parameters(node: &Node) -> Result<Value> {
+    let parameters = match &node.parameters {
+        Value::Null => node.configuration.clone(),
+        Value::Object(object) if object.is_empty() && node.configuration.is_object() => {
+            node.configuration.clone()
+        }
+        parameters => parameters.clone(),
+    };
+    let parameters = if parameters.is_null() {
+        json!({})
+    } else {
+        parameters
+    };
+    ensure!(
+        parameters.is_object(),
+        "{}: n8n parameters must be an object",
+        node.id
+    );
+    Ok(parameters)
+}
+
+fn set_flag(object: &mut Map<String, Value>, key: &str, set: bool) {
+    if set {
+        object.insert(key.into(), json!(true));
+    } else {
+        object.remove(key);
+    }
+}
+
+/// `out` is 0, `outN` is N; anything else is not a regular output.
+fn output_index(port: &str) -> Option<usize> {
+    match port.strip_prefix("out")? {
+        "" => Some(0),
+        digits => {
+            let index = digits.parse::<usize>().ok()?;
+            (index > 0).then_some(index)
+        }
+    }
+}
+
+fn input_index(port: &str) -> Option<usize> {
+    match port.strip_prefix("in")? {
+        "" => Some(0),
+        digits => {
+            let index = digits.parse::<usize>().ok()?;
+            (index > 0).then_some(index)
+        }
+    }
 }
 
 pub fn unresolved(graph: &GraphV2) -> Vec<String> {
@@ -460,18 +575,20 @@ fn output_name(index: usize) -> String {
     }
 }
 
-/// n8n routes the error branch through the last `main` slot when `onError` is
-/// `continueErrorOutput`, so that slot's index is the count of regular outputs.
-fn error_output_index(node: &Node) -> Option<usize> {
+fn input_name(index: usize) -> String {
+    if index == 0 {
+        "in".to_owned()
+    } else {
+        format!("in{index}")
+    }
+}
+
+/// The error port is declared, never inferred from wired slots.
+fn error_port(node: &Node) -> Option<()> {
     node.ports
         .iter()
         .any(|port| port.direction == PortDirection::Output && port.name == "error")
-        .then(|| {
-            node.ports
-                .iter()
-                .filter(|port| port.direction == PortDirection::Output && port.name != "error")
-                .count()
-        })
+        .then_some(())
 }
 
 fn on_error_of(node: &Value) -> OnError {
@@ -562,17 +679,17 @@ mod tests {
                 .iter()
                 .map(|port| port.name.as_str())
                 .collect::<Vec<_>>(),
-            ["in", "out", "error"]
+            ["in", "out", "out1", "error"]
         );
         assert_eq!(http.on_error, OnError::ErrorOutput);
         assert!(http.retry_on_fail);
-        let error = graph
+        let second = graph
             .edges
             .iter()
-            .find(|edge| edge.from.port == "error")
-            .expect("error edge");
+            .find(|edge| edge.from.port == "out1")
+            .expect("second branch");
         assert_eq!(
-            (error.from.node.as_str(), error.to.node.as_str()),
+            (second.from.node.as_str(), second.to.node.as_str()),
             ("h", "u")
         );
         let exported = serde_json::to_value(from_graph(&graph)?)?;
@@ -595,6 +712,153 @@ mod tests {
                 original["connections"][source]
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_round_trip_keeps_unmodelled_keys() -> Result<()> {
+        let source = br##"{"name":"W","nodes":[
+        {"parameters":{"a":1},"type":"n8n-nodes-base.noOp","typeVersion":2,"position":[0,0],"id":"a","name":"A","disabled":true,"credentials":{"http":{"id":"c1","name":"creds"}},"notes":"keep me","webhookId":"wh","color":"#ff0000"},
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[100,0],"id":"b","name":"B"}],
+      "connections":{"A":{"main":[[{"node":"B","type":"main","index":0}]]}},
+      "settings":{"executionOrder":"v1"},"pinData":{"A":[{"json":{}}]},"versionId":"v1","meta":{"x":1}}"##;
+        let graph = to_graph(&read(source)?, Uuid::new_v4())?;
+        let exported = serde_json::to_value(from_graph(&graph)?)?;
+        let original: Value = serde_json::from_slice(source)?;
+        for key in [
+            "disabled",
+            "credentials",
+            "notes",
+            "webhookId",
+            "color",
+            "parameters",
+        ] {
+            assert_eq!(
+                exported["nodes"][0][key], original["nodes"][0][key],
+                "{key}"
+            );
+        }
+        for key in ["settings", "pinData", "versionId", "meta"] {
+            assert_eq!(exported[key], original[key], "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_round_trip_keeps_non_main_connections() -> Result<()> {
+        let source = br#"{"name":"AI","nodes":[
+        {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t","name":"T"},
+        {"parameters":{"model":"m"},"type":"@n8n/n8n-nodes-langchain.lmChatOpenAi","typeVersion":1,"position":[0,200],"id":"m","name":"Model"}],
+      "connections":{"Model":{"ai_languageModel":[[{"node":"t","type":"ai_languageModel","index":0}]]}}}"#;
+        let graph = to_graph(&read(source)?, Uuid::new_v4())?;
+        assert!(graph.edges.is_empty());
+        let exported = serde_json::to_value(from_graph(&graph)?)?;
+        let original: Value = serde_json::from_slice(source)?;
+        assert_eq!(
+            exported["connections"]["Model"],
+            original["connections"]["Model"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_import_keeps_both_branches_of_an_if_node() -> Result<()> {
+        let source = br#"{"name":"W","nodes":[
+        {"parameters":{},"type":"n8n-nodes-base.if","typeVersion":1,"position":[0,0],"id":"i","name":"If","onError":"continueErrorOutput"},
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[100,0],"id":"a","name":"A"},
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[100,100],"id":"b","name":"B"}],
+      "connections":{"If":{"main":[[{"node":"A","type":"main","index":0}],[{"node":"B","type":"main","index":0}]]}}}"#;
+        let graph = to_graph(&read(source)?, Uuid::new_v4())?;
+        let node = graph.nodes.iter().find(|node| node.id == "i").expect("if");
+        assert_eq!(
+            node.ports
+                .iter()
+                .map(|port| port.name.as_str())
+                .collect::<Vec<_>>(),
+            ["in", "out", "out1", "error"]
+        );
+        let mut ports = graph
+            .edges
+            .iter()
+            .map(|edge| edge.from.port.as_str())
+            .collect::<Vec<_>>();
+        ports.sort_unstable();
+        assert_eq!(ports, ["out", "out1"]);
+        let exported = serde_json::to_value(from_graph(&graph)?)?;
+        let original: Value = serde_json::from_slice(source)?;
+        assert_eq!(exported["connections"]["If"], original["connections"]["If"]);
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_round_trip_keeps_target_input_index() -> Result<()> {
+        let source = br#"{"name":"W","nodes":[
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"a","name":"A"},
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,100],"id":"b","name":"B"},
+        {"parameters":{},"type":"n8n-nodes-base.merge","typeVersion":3,"position":[200,0],"id":"m","name":"M"}],
+      "connections":{"A":{"main":[[{"node":"M","type":"main","index":0}]]},"B":{"main":[[{"node":"M","type":"main","index":1}]]}}}"#;
+        let graph = to_graph(&read(source)?, Uuid::new_v4())?;
+        let merge = graph
+            .nodes
+            .iter()
+            .find(|node| node.id == "m")
+            .expect("merge");
+        assert_eq!(
+            merge
+                .ports
+                .iter()
+                .map(|port| port.name.as_str())
+                .collect::<Vec<_>>(),
+            ["in", "in1", "out"]
+        );
+        let exported = serde_json::to_value(from_graph(&graph)?)?;
+        let original: Value = serde_json::from_slice(source)?;
+        for source in ["A", "B"] {
+            assert_eq!(
+                exported["connections"][source],
+                original["connections"][source]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_export_refuses_nodes_it_cannot_express() -> Result<()> {
+        let file = read(br#"{"name":"W","nodes":[
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"a","name":"A"},
+        {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[100,0],"id":"b","name":"B"}],
+      "connections":{"A":{"main":[[{"node":"B","type":"main","index":0}]]}}}"#)?;
+        let graph = to_graph(&file, Uuid::new_v4())?;
+        let mut unknown = graph.clone();
+        unknown.nodes[0].node_type = "absent-plugin".into();
+        let error = from_graph(&unknown).expect_err("unknown type");
+        assert!(error.to_string().contains("absent-plugin"));
+        assert!(error.to_string().contains("a:"));
+        let mut branched = graph;
+        branched.edges[0].branch = EdgeBranch::OnTrue;
+        let error = from_graph(&branched).expect_err("branch");
+        assert!(error.to_string().contains(&branched.edges[0].id));
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_export_maps_wu_configuration_to_parameters() -> Result<()> {
+        let graph = WorkflowGraph::template_agents_skill_loop().to_v2(Uuid::new_v4())?;
+        let mut graph = graph;
+        graph.edges.retain(|edge| edge.branch == EdgeBranch::Always);
+        let exported = serde_json::to_value(from_graph(&graph)?)?;
+        assert_eq!(
+            exported["nodes"][0]["parameters"]["path"],
+            serde_json::json!("AGENTS.md")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_v2_json_without_type_version_defaults_to_one() -> Result<()> {
+        let bytes = br#"{"version":2,"id":"00000000-0000-0000-0000-000000000000","name":"W","cwd":null,"profile":"11111111-1111-1111-1111-111111111111","workspace":null,"coordinator":"local","revision":1,"nodes":[{"id":"a","label":"A","node_type":"n8n-nodes-base.noOp","version":1,"configuration":null,"x":0.0,"y":0.0,"ports":[],"bindings":{},"worker":null,"policy":"automatic"}],"edges":[]}"#;
+        let graph: GraphV2 = serde_json::from_slice(bytes)?;
+        assert_eq!(graph.nodes[0].type_version, 1.0);
         Ok(())
     }
 

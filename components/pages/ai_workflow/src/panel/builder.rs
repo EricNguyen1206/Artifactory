@@ -52,6 +52,7 @@ fn file_node(path: &str) -> Result<Node> {
         bindings: Default::default(),
         worker: None,
         policy: ExecutionPolicy::Automatic,
+        source: None,
     })
 }
 impl BuilderState {
