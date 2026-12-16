@@ -143,18 +143,14 @@ impl Catalog {
         self.resolve_version(&node.node_type, node.type_version)
     }
 
-    /// A node type the catalog knows at some version. An unknown type is
-    /// unresolved, not invalid: it is blocked instead of failing the workflow.
-    fn known(&self, node_type: &str) -> bool {
-        self.nodes.contains_key(node_type) || self.schemas.contains_key(node_type)
-    }
-
-    /// Whether the catalog can run this node. A known type outside its
-    /// `typeVersion` range is unresolved for display but still fails
-    /// validation instead of being blocked.
+    /// Whether the catalog can run this node. An unknown type or an
+    /// out-of-range `typeVersion` is unresolved, not invalid: the node is
+    /// blocked instead of failing the workflow.
     pub fn resolves(&self, node: &Node) -> bool {
-        self.known(&node.node_type)
-            && (!self.nodes.contains_key(&node.node_type) || self.schema(node).is_some())
+        match self.nodes.get(&node.node_type) {
+            Some(schema) => Self::in_range(&schema.versions, node.type_version),
+            None => self.schemas.contains_key(&node.node_type),
+        }
     }
 
     fn check(&self, node: &Node) -> Result<()> {
@@ -333,7 +329,7 @@ fn compile(graph: GraphV2, catalog: &Catalog, require_inputs: bool) -> Result<Ex
             "Give node '{}' a unique ID",
             node.id
         );
-        if catalog.known(&node.node_type) {
+        if catalog.resolves(node) {
             catalog.check(node)?;
         } else {
             blocked.insert(node.id.clone());
@@ -813,8 +809,13 @@ mod tests {
         let plan = validate(&graph, &catalog)?;
         assert!(plan.graph.nodes[0].ports.iter().any(|p| p.name == "error"));
         graph.nodes[0].type_version = 2.0;
-        let error = validate(&graph, &catalog).expect_err("old version");
-        assert!(error.to_string().contains("httpRequest"));
+        assert_eq!(
+            validate(&graph, &catalog)?.blocked,
+            HashSet::from(["n8n-nodes-base.httpRequest".to_string()])
+        );
+        graph.nodes[0].type_version = 4.0;
+        graph.nodes[0].ports.retain(|port| port.name != "in");
+        assert!(validate(&graph, &catalog).is_err(), "in-range node still checks ports");
         Ok(())
     }
 
@@ -1092,7 +1093,7 @@ mod tests {
         let mut graph = graph_with_node("http", 4.2);
         validate(&graph, &catalog)?;
         graph.nodes[0].type_version = 5.0;
-        assert!(validate(&graph, &catalog).is_err());
+        assert_eq!(validate(&graph, &catalog)?.blocked.len(), 1);
         Ok(())
     }
 

@@ -644,7 +644,10 @@ mod tests {
         );
         graph.nodes[0].type_version = 2.0;
         assert_eq!(unresolved(&graph, &catalog), vec!["t".to_string(), "u".to_string()]);
-        assert!(crate::validate(&graph, &catalog).is_err());
+        assert_eq!(
+            crate::validate(&graph, &catalog)?.blocked,
+            HashSet::from(["t".to_string(), "u".to_string()])
+        );
         Ok(())
     }
 

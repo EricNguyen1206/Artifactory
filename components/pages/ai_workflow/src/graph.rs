@@ -472,6 +472,8 @@ pub fn import_n8n(dir: &Path, profile: Uuid, bytes: &[u8]) -> Result<PathBuf> {
     let file = n8n::read(bytes)?;
     let graph = n8n::to_graph(&file, profile)?;
     let stored = n8n::write(&n8n::from_graph(&graph)?)?;
+    // Validate before any write so a failure never leaves an orphan file behind.
+    ImportReport::of(&graph, &workflow_runtime::worker::runtime_catalog()?)?;
     fs::create_dir_all(dir)
         .with_context(|| format!("failed to create workflows directory {}", dir.display()))?;
     let path = dir.join(format!("{}.json", graph.id));
@@ -1240,6 +1242,43 @@ mod tests {
         assert!(upgrade_to_n8n(&v2_path, profile).is_err(), "second upgrade must not clobber the backup");
         assert_eq!(fs::read(&v2_path)?, upgraded);
         assert_eq!(fs::read(v2_path.with_extension("v2.bak"))?, v2_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn n8n_import_blocks_out_of_range_versions_and_validates_before_writing() -> Result<()> {
+        let catalog = workflow_runtime::worker::runtime_catalog()?;
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let bytes = br#"{"name":"W","nodes":[
+          {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t"},
+          {"parameters":{"keep":{"x":1}},"type":"n8n-nodes-base.set","typeVersion":9,"position":[120,40],"id":"s"},
+          {"parameters":{},"type":"community.unknown","typeVersion":1,"position":[300,0],"id":"u"},
+          {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[400,0],"id":"d"}],
+          "connections":{"t":{"main":[[{"node":"s","type":"main","index":0}]]},
+            "s":{"main":[[{"node":"d","type":"main","index":0}]]}}}"#;
+        let path = import_n8n(root.path(), profile, bytes)?;
+        let graph = open_n8n(&path, profile)?;
+        let set = graph.nodes.iter().find(|node| node.id == "s").context("set node")?;
+        assert_eq!((set.type_version, set.x, set.y), (9.0, 120.0, 40.0));
+        assert_eq!(set.parameters["keep"]["x"], serde_json::json!(1));
+        let plan = validate(&graph, &catalog)?;
+        let mut unresolved = n8n::unresolved(&graph, &catalog);
+        unresolved.sort();
+        let mut blocked: Vec<String> = plan.blocked.iter().cloned().collect();
+        blocked.sort();
+        assert_eq!(unresolved, blocked);
+        assert_eq!(unresolved, vec!["s".to_string(), "u".to_string()]);
+        assert_eq!(import_report(&path, profile)?, ImportReport::Blocked(vec!["d".into()]));
+
+        let cycle = br#"{"name":"C","nodes":[
+          {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"a"},
+          {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[1,0],"id":"b"}],
+          "connections":{"a":{"main":[[{"node":"b","type":"main","index":0}]]},"b":{"main":[[{"node":"a","type":"main","index":0}]]}}}"#;
+        let empty = tempfile::tempdir()?;
+        assert!(import_n8n(empty.path(), profile, cycle).is_err());
+        assert_eq!(fs::read_dir(empty.path())?.count(), 0);
+        import_n8n(empty.path(), profile, MISSING_NODE_FILE)?;
         Ok(())
     }
 }
