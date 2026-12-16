@@ -78,6 +78,147 @@ fn register_core_nodes(catalog: &mut workflow_core::Catalog) -> Result<()> {
     Ok(())
 }
 
+/// Anything but a safe method may change remote state, so a crash mid-run must be reconciled.
+fn http_effect(parameters: &serde_json::Value) -> Effect {
+    match parameters.get("method") {
+        None | Some(serde_json::Value::Null) => Effect::Idempotent,
+        Some(serde_json::Value::String(method))
+            if ["GET", "HEAD", "OPTIONS"]
+                .iter()
+                .any(|safe| method.eq_ignore_ascii_case(safe)) =>
+        {
+            Effect::Idempotent
+        }
+        Some(_) => Effect::Write,
+    }
+}
+
+fn resolve_text(
+    parameters: &serde_json::Value,
+    name: &str,
+    default: &str,
+    entry: &workflow_core::items::Item,
+    context: &RunContext,
+) -> Result<String> {
+    match parameters.get(name) {
+        None | Some(serde_json::Value::Null) => Ok(default.to_owned()),
+        Some(raw) => match workflow_core::nodes::resolve(raw, entry, parameters, context)? {
+            serde_json::Value::String(text) => Ok(text),
+            other => Ok(other.to_string()),
+        },
+    }
+}
+
+fn resolve_deep(
+    value: &serde_json::Value,
+    parameters: &serde_json::Value,
+    entry: &workflow_core::items::Item,
+    context: &RunContext,
+) -> Result<serde_json::Value> {
+    Ok(match value {
+        serde_json::Value::String(_) => {
+            workflow_core::nodes::resolve(value, entry, parameters, context)?
+        }
+        serde_json::Value::Array(values) => serde_json::Value::Array(
+            values
+                .iter()
+                .map(|value| resolve_deep(value, parameters, entry, context))
+                .collect::<Result<_>>()?,
+        ),
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(key, value)| Ok((key.clone(), resolve_deep(value, parameters, entry, context)?)))
+                .collect::<Result<_>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+fn http_broker_request(
+    node: &Node,
+    entry: &workflow_core::items::Item,
+    context: &RunContext,
+) -> Result<crate::broker::BrokerRequest> {
+    let parameters = &node.parameters;
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for header in parameters["headerParameters"]["parameters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let name = match workflow_core::nodes::resolve(&header["name"], entry, parameters, context)? {
+            serde_json::Value::String(name) if !name.trim().is_empty() => name,
+            _ => anyhow::bail!("header name is required"),
+        };
+        match workflow_core::nodes::resolve(&header["value"], entry, parameters, context)? {
+            serde_json::Value::Null => {}
+            serde_json::Value::String(value) => headers.push((name, value)),
+            other => headers.push((name, other.to_string())),
+        }
+    }
+    let body = match parameters.get("body") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(_)) => {
+            Some(resolve_text(parameters, "body", "", entry, context)?.into_bytes())
+        }
+        Some(structured) => {
+            if !headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            {
+                headers.push(("content-type".into(), "application/json".into()));
+            }
+            Some(serde_json::to_vec(&resolve_deep(
+                structured, parameters, entry, context,
+            )?)?)
+        }
+    };
+    Ok(crate::broker::BrokerRequest {
+        method: resolve_text(parameters, "method", "GET", entry, context)?,
+        url: resolve_text(parameters, "url", "", entry, context)?,
+        headers,
+        body,
+        credential: node.credential,
+    })
+}
+
+fn http_response_item(
+    parameters: &serde_json::Value,
+    entry: &workflow_core::items::Item,
+    context: &RunContext,
+    response: crate::broker::BrokerResponse,
+) -> Result<workflow_core::items::Item> {
+    ensure!(
+        (200..300).contains(&response.status),
+        "HTTP request failed with status {}",
+        response.status
+    );
+    let json = if response.body.is_empty() {
+        serde_json::json!({})
+    } else if resolve_text(parameters, "responseFormat", "json", entry, context)? == "text" {
+        serde_json::json!({"data": String::from_utf8_lossy(&response.body)})
+    } else {
+        match serde_json::from_slice::<serde_json::Value>(&response.body) {
+            Ok(object @ serde_json::Value::Object(_)) => object,
+            Ok(other) => serde_json::json!({"data": other}),
+            Err(_) if http_declares_json(&response.headers) => {
+                anyhow::bail!("HTTP response is not valid JSON")
+            }
+            Err(_) => serde_json::json!({"data": String::from_utf8_lossy(&response.body)}),
+        }
+    };
+    Ok(workflow_core::items::Item {
+        paired_item: entry.paired_item,
+        ..item(json)
+    })
+}
+
+fn http_declares_json(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type") && value.to_ascii_lowercase().contains("json")
+    })
+}
+
 const HTTP_REQUEST: &str = "n8n-nodes-base.httpRequest";
 
 pub(crate) fn is_core_node(node: &Node) -> bool {
@@ -889,91 +1030,58 @@ impl Worker {
     }
 
     /// One request per input item, all through the profile-scoped broker (allowlist,
-    /// credential injection, size and time caps). Error messages never carry a response body.
+    /// credential injection, size and time caps). Error messages never carry a response
+    /// body or headers. Returns the outputs and whether any item failed.
     async fn run_http_request(
         &self,
         attempt: &Attempt,
         inputs: &BTreeMap<String, Items>,
         workflow_name: &str,
-    ) -> Result<Vec<NodeOutput>> {
+    ) -> Result<(Vec<NodeOutput>, bool)> {
         let Service::Core { broker, .. } = &self.service else {
             return Err(WorkerError::Denied.into());
         };
         let context = self.core_context(attempt, workflow_name)?;
         let node = &self.grant.node;
-        let parameters = &node.parameters;
         let scope = crate::broker::Scope {
             profile: self.grant.scope.profile,
             workspace: self.grant.scope.workspace,
         };
-        let text = |name: &str, default: &str, entry: &workflow_core::items::Item| -> Result<String> {
-            match parameters.get(name) {
-                None | Some(serde_json::Value::Null) => Ok(default.to_owned()),
-                Some(raw) => match workflow_core::nodes::resolve(raw, entry, parameters, &context)? {
-                    serde_json::Value::String(text) => Ok(text),
-                    other => Ok(other.to_string()),
-                },
+        let (mut produced, mut failed) = (Items::new(), Items::new());
+        for (index, entry) in inputs
+            .get("in")
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let result = async {
+                let request = http_broker_request(node, entry, &context)?;
+                let response = broker.request(request, scope).await?;
+                http_response_item(&node.parameters, entry, &context, response)
             }
-        };
-        let mut produced = Items::new();
-        for entry in inputs.get("in").map(Vec::as_slice).unwrap_or_default() {
-            let mut headers = Vec::new();
-            for header in parameters["headerParameters"]["parameters"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                let resolve = |key: &str| -> Result<String> {
-                    let value = workflow_core::nodes::resolve(&header[key], entry, parameters, &context)?;
-                    Ok(value.as_str().map_or_else(|| value.to_string(), str::to_owned))
-                };
-                headers.push((resolve("name")?, resolve("value")?));
+            .await;
+            match result {
+                Ok(item) => produced.push(item),
+                Err(failure) if node.on_error != OnError::Stop => failed.push(item(
+                    serde_json::json!({"error": failure.to_string(), "item": index}),
+                )),
+                Err(failure) => return Err(failure),
             }
-            let body = match parameters.get("body") {
-                None | Some(serde_json::Value::Null) => None,
-                Some(serde_json::Value::String(_)) => Some(text("body", "", entry)?.into_bytes()),
-                Some(structured) => {
-                    headers.push(("content-type".into(), "application/json".into()));
-                    Some(serde_json::to_vec(structured)?)
-                }
-            };
-            let response = broker
-                .request(
-                    crate::broker::BrokerRequest {
-                        method: text("method", "GET", entry)?,
-                        url: text("url", "", entry)?,
-                        headers,
-                        body,
-                        credential: node.credential,
-                    },
-                    scope,
-                )
-                .await?;
-            ensure!(
-                (200..300).contains(&response.status),
-                "HTTP request failed with status {}",
-                response.status
-            );
-            let body = String::from_utf8(response.body)
-                .map_err(|_| anyhow::anyhow!("HTTP response body is not text"))?;
-            let json = if text("responseFormat", "json", entry)? == "text" {
-                serde_json::json!({"data": body})
-            } else {
-                match serde_json::from_str::<serde_json::Value>(&body)
-                    .map_err(|_| anyhow::anyhow!("HTTP response is not JSON"))?
-                {
-                    object @ serde_json::Value::Object(_) => object,
-                    other => serde_json::json!({"data": other}),
-                }
-            };
-            produced.push(item(json));
         }
+        let error = !failed.is_empty();
         let mut outputs = vec![NodeOutput {
             port: "out".into(),
             items: produced,
         }];
+        if error {
+            outputs.push(NodeOutput {
+                port: "error".into(),
+                items: failed,
+            });
+        }
         apply_always_output_data(node, &mut outputs);
-        Ok(outputs)
+        Ok((outputs, error))
     }
 
     pub(crate) fn run_core(
@@ -1008,17 +1116,25 @@ impl Worker {
     }
 
     async fn run_core_job(&self, execution: &mut Execution<'_>) -> Result<Vec<ArtifactRef>> {
-        execution.claim(Effect::Idempotent).await?;
+        let is_http = self.grant.node.node_type == HTTP_REQUEST;
+        execution
+            .claim(if is_http {
+                http_effect(&self.grant.node.parameters)
+            } else {
+                Effect::Idempotent
+            })
+            .await?;
         let job = execution.job;
         let inputs = self.item_inputs(job).await?;
-        let produced = if self.grant.node.node_type == HTTP_REQUEST {
+        let produced = if is_http {
             self.run_http_request(&job.attempt, &inputs, &job.workflow)
                 .await
         } else {
             self.run_core(&job.attempt, &inputs, &job.workflow)
+                .map(|outputs| (outputs, false))
         };
         let (outputs, error) = match produced {
-            Ok(outputs) => (outputs, false),
+            Ok(produced) => produced,
             Err(failure) if self.grant.node.on_error != OnError::Stop => (
                 vec![NodeOutput {
                     port: "error".into(),
@@ -2256,6 +2372,237 @@ mod core_nodes {
         let (produced, error) = blocked.produced(&[("in", vec![item(json!({}))])]).await?;
         assert!(error);
         assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("allowlist"));
+        Ok(())
+    }
+
+    fn raw(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut bytes = format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    /// Replies to each connection with the next canned response; returns whole requests.
+    async fn serve_raw(responses: Vec<Vec<u8>>) -> Result<Server> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut seen = Vec::new();
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut received = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let text = String::from_utf8_lossy(&received).into_owned();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .to_ascii_lowercase()
+                            .split("content-length: ")
+                            .nth(1)
+                            .and_then(|rest| rest.split("\r\n").next()?.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if received.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => received.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                stream.write_all(&response).await.ok();
+                stream.shutdown().await.ok();
+                seen.push(String::from_utf8_lossy(&received).into_owned());
+            }
+            seen
+        });
+        Ok(Server { port, task })
+    }
+
+    async fn one_item(core: &Core) -> Result<(BTreeMap<String, Items>, bool)> {
+        core.produced(&[("in", vec![item(json!({"id": 7}))])]).await
+    }
+
+    #[tokio::test]
+    async fn http_request_keeps_the_input_lineage() -> Result<()> {
+        let server = serve(1, "200 OK", r#"{"ok":true}"#).await?;
+        let core = http_core(
+            json!({"url": format!("http://127.0.0.1:{}/p", server.port)}),
+            OnError::Stop,
+            Some(server.port),
+        )
+        .await?;
+        let mut input = item(json!({}));
+        input.paired_item = Some(3);
+        let (result, report) = core.execute(&[("in", vec![input])]).await?;
+        let artifact = &result?[0];
+        assert_eq!(report.context("report")?.ports, ["out"]);
+        let bytes = core.worker.artifacts.read(artifact, 4096).await?;
+        assert_eq!(serde_json::from_slice::<Stored>(&bytes)?.items[0].paired_item, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn only_unsafe_methods_claim_a_write_effect() {
+        for (method, effect) in [
+            (json!("GET"), Effect::Idempotent),
+            (json!("head"), Effect::Idempotent),
+            (json!("OPTIONS"), Effect::Idempotent),
+            (json!(null), Effect::Idempotent),
+            (json!("POST"), Effect::Write),
+            (json!("delete"), Effect::Write),
+            (json!("={{ $json.method }}"), Effect::Write),
+        ] {
+            let parameters = if method.is_null() { json!({}) } else { json!({"method": method}) };
+            assert_eq!(http_effect(&parameters), effect, "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn http_request_item_failure_is_isolated_unless_the_node_stops() -> Result<()> {
+        let responses = || {
+            vec![
+                raw("200 OK", "", br#"{"n":1}"#),
+                raw("500 Internal Server Error", "Set-Cookie: sid=hidden\r\n", b"echoed-secret"),
+                raw("200 OK", "", br#"{"n":3}"#),
+            ]
+        };
+        let server = serve_raw(responses()).await?;
+        let parameters = json!({"url": format!("http://127.0.0.1:{}/x", server.port), "method":"POST"});
+        let core = http_core(parameters.clone(), OnError::ErrorOutput, Some(server.port)).await?;
+        let inputs = vec![item(json!({})), item(json!({})), item(json!({}))];
+        let (produced, error) = core.produced(&[("in", inputs.clone())]).await?;
+        assert!(error);
+        assert_eq!(
+            produced["out"].iter().map(|entry| entry.json.clone()).collect::<Vec<_>>(),
+            vec![json!({"n":1}), json!({"n":3})]
+        );
+        assert_eq!(produced["error"].len(), 1);
+        let failure = &produced["error"][0].json;
+        assert_eq!(failure["item"], json!(1));
+        let rendered = failure.to_string();
+        assert!(rendered.contains("500"));
+        assert!(!rendered.contains("echoed-secret") && !rendered.contains("hidden"));
+
+        let server = serve_raw(responses()).await?;
+        let stopping = http_core(
+            json!({"url": format!("http://127.0.0.1:{}/x", server.port), "method":"POST"}),
+            OnError::Stop,
+            Some(server.port),
+        )
+        .await?;
+        let (result, _) = stopping.execute(&[("in", inputs)]).await?;
+        assert!(result.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_request_resolves_expressions_inside_json_bodies() -> Result<()> {
+        let server = serve_raw(vec![raw("200 OK", "", b"{}")]).await?;
+        let core = http_core(
+            json!({
+                "url": format!("http://127.0.0.1:{}/b", server.port),
+                "method": "POST",
+                "body": {"id": "={{ $json.id }}", "list": ["={{ $json.id }}", 2], "keep": true},
+            }),
+            OnError::Stop,
+            Some(server.port),
+        )
+        .await?;
+        one_item(&core).await?;
+        let seen = server.task.await?;
+        let body = seen[0].split("\r\n\r\n").nth(1).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<Value>(body)?,
+            json!({"id": 7, "list": [7, 2], "keep": true})
+        );
+
+        let scripted = http_core(
+            json!({"url":"http://127.0.0.1:9/x","method":"POST","body":{"a":"={{ [1,2].map((n) => n) }}"}}),
+            OnError::Continue,
+            None,
+        )
+        .await?;
+        let (produced, error) = one_item(&scripted).await?;
+        assert!(error);
+        assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("script"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_request_parses_responses_by_content_type() -> Result<()> {
+        let server = serve_raw(vec![
+            raw("204 No Content", "", b""),
+            raw("200 OK", "", b""),
+            raw("200 OK", "Content-Type: text/plain\r\n", b"hello"),
+            raw("200 OK", "Content-Type: application/json\r\n", b"{not json"),
+        ])
+        .await?;
+        let url = format!("http://127.0.0.1:{}/r", server.port);
+        let core = http_core(json!({"url": url}), OnError::ErrorOutput, Some(server.port)).await?;
+        let inputs = vec![item(json!({})); 4];
+        let (produced, error) = core.produced(&[("in", inputs)]).await?;
+        let out: Vec<Value> = produced["out"].iter().map(|entry| entry.json.clone()).collect();
+        assert_eq!(out, vec![json!({}), json!({}), json!({"data":"hello"})]);
+        assert!(error);
+        assert_eq!(produced["error"][0].json["item"], json!(3));
+        assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("JSON"));
+
+        let server = serve_raw(vec![raw("200 OK", "", &[0xff, b'a'])]).await?;
+        let core = http_core(
+            json!({"url": format!("http://127.0.0.1:{}/r", server.port), "responseFormat":"text"}),
+            OnError::Stop,
+            Some(server.port),
+        )
+        .await?;
+        let (produced, _) = one_item(&core).await?;
+        assert_eq!(produced["out"][0].json, json!({"data":"\u{fffd}a"}));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_request_headers_are_validated() -> Result<()> {
+        let server = serve_raw(vec![raw("200 OK", "", b"{}")]).await?;
+        let core = http_core(
+            json!({
+                "url": format!("http://127.0.0.1:{}/h", server.port),
+                "method": "POST",
+                "headerParameters": {"parameters": [
+                    {"name": "Content-Type", "value": "application/vnd.api+json"},
+                    {"name": "X-Null", "value": null},
+                    {"name": "X-Real", "value": "yes"},
+                ]},
+                "body": {"a": 1},
+            }),
+            OnError::Stop,
+            Some(server.port),
+        )
+        .await?;
+        one_item(&core).await?;
+        let head = server.task.await?.remove(0).to_ascii_lowercase();
+        assert_eq!(head.matches("content-type:").count(), 1);
+        assert!(head.contains("content-type: application/vnd.api+json"));
+        assert!(head.contains("x-real: yes"));
+        assert!(!head.contains("x-null"));
+        assert!(!head.contains("null"));
+
+        for name in [json!(""), json!(null)] {
+            let nameless = http_core(
+                json!({"url":"http://127.0.0.1:9/x","headerParameters":{"parameters":[{"name":name,"value":"v"}]}}),
+                OnError::Continue,
+                None,
+            )
+            .await?;
+            let (produced, error) = one_item(&nameless).await?;
+            assert!(error);
+            assert!(produced["error"][0].json["error"].as_str().unwrap_or_default().contains("header name"));
+        }
         Ok(())
     }
 
