@@ -217,6 +217,7 @@ impl WorkflowPanel {
         library: Option<crate::templates::TemplateStore>,
         cx: &mut Context<Self>,
     ) {
+        self.flush_node_edits(cx);
         if self.builder.bind_library(library) {
             self.reset_open_workflow(cx);
         }
@@ -351,6 +352,12 @@ impl WorkflowPanel {
             self.builder.saved.clone(),
             self.builder.document.clone(),
         ) else {
+            self.edit.save_failed = true;
+            self.status_message = Some((
+                "Edit not saved: no workflow file is open to save to".into(),
+                true,
+            ));
+            cx.notify();
             return;
         };
         let Some(revision) = document.revision.checked_add(1) else {
@@ -476,6 +483,7 @@ mod tests {
         panel: Entity<WorkflowPanel>,
         path: PathBuf,
         profile: Uuid,
+        workspace: Uuid,
         id: Uuid,
     }
 
@@ -509,12 +517,13 @@ mod tests {
         let root = directory.path().to_path_buf();
         let library = TemplateStore::bind(&root, &root, Profile::Personal)?;
         let profile = library.profile;
-        let path = graph::import_n8n(&root, profile, WORKFLOW)?;
+        let workspace = library.workspace;
+        let path = graph::import_n8n(&root, profile, workspace, WORKFLOW)?;
         let id = graph::open_n8n(&path, profile)?.id;
-        let second_path = graph::import_n8n(&root, profile, SECOND)?;
+        let second_path = graph::import_n8n(&root, profile, workspace, SECOND)?;
         let second = (graph::open_n8n(&second_path, profile)?.id, second_path);
-        let other_profile = graph::import_n8n(&root, Uuid::new_v4(), SECOND)?;
-        let other_workspace = graph::import_n8n(&root, profile, SECOND)?;
+        let other_profile = graph::import_n8n(&root, Uuid::new_v4(), workspace, SECOND)?;
+        let other_workspace = graph::import_n8n(&root, profile, workspace, SECOND)?;
         let mut moved = stored(&other_workspace)?;
         moved["wu"]["workspace"] = json!(Uuid::new_v4());
         std::fs::write(&other_workspace, serde_json::to_vec(&moved)?)?;
@@ -545,6 +554,7 @@ mod tests {
             panel,
             path,
             profile,
+            workspace,
             id,
         })
     }
@@ -804,7 +814,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let root = directory.path().to_path_buf();
         let library = TemplateStore::bind(&root, &root, Profile::Personal)?;
-        let path = graph::import_n8n(&root, library.profile, WORKFLOW)?;
+        let path = graph::import_n8n(&root, library.profile, library.workspace, WORKFLOW)?;
         let id = graph::open_n8n(&path, library.profile)?.id;
         let (panel, cx) = cx.add_window_view(|_, cx| {
             let mut panel = WorkflowPanel::with_root(
@@ -938,6 +948,7 @@ mod tests {
         let sibling_path = graph::import_n8n(
             fixture.directory.path(),
             fixture.profile,
+            fixture.workspace,
             sibling.as_bytes(),
         )?;
         let sibling_id = graph::open_n8n(&sibling_path, fixture.profile)?.id;
@@ -978,7 +989,12 @@ mod tests {
           {"parameters":{"url":"https://x.test"},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[0,200],"id":"s","name":"Aside"}],
           "connections":{"Mystery":{"main":[[{"node":"Down","type":"main","index":0}]]},
                          "Down":{"main":[[{"node":"Further","type":"main","index":0}]]}}}"#;
-        let path = graph::import_n8n(fixture.directory.path(), fixture.profile, workflow)?;
+        let path = graph::import_n8n(
+            fixture.directory.path(),
+            fixture.profile,
+            fixture.workspace,
+            workflow,
+        )?;
         let id = graph::open_n8n(&path, fixture.profile)?.id;
         fixture
             .panel
@@ -1073,6 +1089,156 @@ mod tests {
             assert!(panel.builder.saved.is_none());
         });
         shell.read_with(cx, |shell, _| assert!(shell.current_path().is_none()));
+        Ok(())
+    }
+    const TRIGGER_TO_SET: &[u8] = br#"{"name":"Plain","nodes":[
+      {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t","name":"Trigger"},
+      {"parameters":{"values":{"string":[{"name":"a","value":"x"}]}},"type":"n8n-nodes-base.set","typeVersion":1,"position":[200,0],"id":"s","name":"Set"}],
+      "connections":{"Trigger":{"main":[[{"node":"Set","type":"main","index":0}]]}}}"#;
+
+    #[gpui::test]
+    async fn an_imported_plain_n8n_file_launches_from_the_shell(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            gpui_tokio::init(cx);
+        });
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path().to_path_buf();
+        let library = TemplateStore::bind(&root, &root, Profile::Personal).expect("library");
+        let workspace = library.workspace;
+        let path =
+            graph::import_n8n(&root, library.profile, workspace, TRIGGER_TO_SET).expect("import");
+        let id = graph::open_n8n(&path, library.profile).expect("open").id;
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            let mut panel = WorkflowPanel::with_root(
+                WeakEntity::new_invalid(),
+                root.clone(),
+                Some(root.clone()),
+                root.clone(),
+                cx,
+            );
+            let mut run_package = package();
+            run_package.capabilities = vec!["run".into()];
+            panel.builder.package = Some(run_package);
+            panel.builder.enabled = true;
+            panel.runtime_root = root.join("runtime");
+            panel
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.select_workflow(id, cx));
+        cx.run_until_parked();
+        let launch = panel
+            .read_with(cx, |panel, _| panel.builder.launch(&panel.runtime_root))
+            .expect("an imported n8n workflow validates for launch");
+        let approved = crate::client::ApprovedRun::new(launch, root.clone(), None)
+            .expect("the launch is approved");
+        assert_eq!(approved.scope.workspace, workspace);
+        for (node, trusted) in [("t", true), ("s", true)] {
+            let grant = approved
+                .grant(Uuid::new_v4(), Uuid::new_v4(), node)
+                .expect("grant");
+            assert!(grant.valid_trust() && trusted, "{node}");
+        }
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn a_new_draft_in_the_shell_layout_does_not_keep_the_previous_edit_state(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
+        let fixture = fixture(cx).expect("fixture");
+        open(&fixture, cx);
+        let shell = shell(&fixture, cx);
+        let executor = cx.executor();
+        let window = cx.add_empty_window();
+        let panel = fixture.panel.clone();
+        let new_workflow = |window: &mut gpui::VisualTestContext| {
+            window.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.builder.enabled = true;
+                    panel.new_workflow(window, cx)
+                })
+            })
+        };
+
+        shell.update(window, |shell, cx| {
+            shell.select("a".into(), cx);
+            shell.edit_parameter_text("a", "url", "https://before-draft.test", cx);
+        });
+        new_workflow(&mut *window);
+        fixture.panel.read_with(window, |panel, _| {
+            assert_eq!(
+                panel.status_message.as_ref().map(|(text, _)| text.as_ref()),
+                Some("Save the open draft first")
+            );
+        });
+        executor.advance_clock(SAVE_DELAY + Duration::from_millis(100));
+        window.run_until_parked();
+        assert_eq!(
+            stored(&fixture.path).expect("stored file")["nodes"][0]["parameters"]["url"],
+            "https://before-draft.test"
+        );
+
+        new_workflow(&mut *window);
+        window.run_until_parked();
+        fixture.panel.read_with(window, |panel, _| {
+            assert!(panel.edit.path.is_none());
+            assert!(!panel.pending_edits());
+        });
+        shell.read_with(window, |shell, _| assert!(shell.current_path().is_none()));
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn switching_the_library_saves_pending_edits_first(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
+        let fixture = fixture(cx).expect("fixture");
+        open(&fixture, cx);
+        let shell = shell(&fixture, cx);
+        shell.update(cx, |shell, cx| {
+            shell.select("a".into(), cx);
+            shell.edit_parameter_text("a", "url", "https://rebind.test", cx);
+        });
+        let other = tempfile::tempdir().expect("directory");
+        let library =
+            TemplateStore::bind(other.path(), other.path(), Profile::Company).expect("library");
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.rebind_library(Some(library), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            stored(&fixture.path).expect("stored file")["nodes"][0]["parameters"]["url"],
+            "https://rebind.test"
+        );
+
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn switching_the_root_saves_pending_edits_first(cx: &mut TestAppContext) -> Result<()> {
+        let fixture = fixture(cx).expect("fixture");
+        open(&fixture, cx);
+        let shell = shell(&fixture, cx);
+        let other = tempfile::tempdir().expect("directory");
+        shell.update(cx, |shell, cx| {
+            shell.select("a".into(), cx);
+            shell.edit_parameter_text("a", "url", "https://root.test", cx);
+        });
+        fixture.panel.update(cx, |panel, cx| {
+            panel.switch_root(Some(other.path().to_path_buf()), None, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            stored(&fixture.path).expect("stored file")["nodes"][0]["parameters"]["url"],
+            "https://root.test"
+        );
         Ok(())
     }
 }

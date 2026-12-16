@@ -469,9 +469,13 @@ pub fn preview_import(bytes: &[u8], catalog: &Catalog) -> Result<N8nPreview> {
     })
 }
 
-pub fn import_n8n(dir: &Path, profile: Uuid, bytes: &[u8]) -> Result<PathBuf> {
+/// The file's own `wu` workspace and coordinator are ignored: a pasted file must not pin a
+/// foreign workspace or coordinator, so the workflow always lands in `workspace`, run locally.
+pub fn import_n8n(dir: &Path, profile: Uuid, workspace: Uuid, bytes: &[u8]) -> Result<PathBuf> {
     let file = n8n::read(bytes)?;
-    let graph = n8n::to_graph(&file, profile)?;
+    let mut graph = n8n::to_graph(&file, profile)?;
+    graph.workspace = Some(workspace);
+    graph.coordinator = CoordinatorRef::Local;
     let stored = n8n::write(&n8n::from_graph(&graph)?)?;
     // Validate before any write so a failure never leaves an orphan file behind.
     ImportReport::of(&graph, &workflow_runtime::worker::runtime_catalog()?)?;
@@ -538,16 +542,16 @@ pub enum ImportReport {
     Unresolved(Vec<String>),
     /// Nodes that cannot run because an unresolved node sits upstream.
     Blocked(Vec<String>),
-}
-
-impl ImportReport {
-    pub fn of(graph: &GraphV2, catalog: &Catalog) -> Result<Self> {
     /// `splitInBatches` nodes on a cycle (blocked: loops have no run state yet) and the
     /// nodes blocked behind them.
     Loops {
         loops: Vec<String>,
         blocked: Vec<String>,
     },
+}
+
+impl ImportReport {
+    pub fn of(graph: &GraphV2, catalog: &Catalog) -> Result<Self> {
         let plan = validate(graph, catalog)?;
         let mut blocked: Vec<String> = plan.blocked.iter().cloned().collect();
         blocked.sort();
@@ -1187,7 +1191,7 @@ mod tests {
     fn n8n_import_upgrade_and_export_keep_data() -> Result<()> {
         let root = tempfile::tempdir()?;
         let profile = Uuid::new_v4();
-        let path = import_n8n(root.path(), profile, MISSING_NODE_FILE)?;
+        let path = import_n8n(root.path(), profile, Uuid::new_v4(), MISSING_NODE_FILE)?;
         let original = fs::read(&path)?;
         assert!(
             matches!(import_report(&path, profile)?, ImportReport::Unresolved(ref ids) if ids == &["n"])
@@ -1244,7 +1248,7 @@ mod tests {
             preview.summary(),
             "1 nodes, 1 unresolved, 3 unknown fields preserved"
         );
-        let path = import_n8n(root.path(), profile, bytes)?;
+        let path = import_n8n(root.path(), profile, Uuid::new_v4(), bytes)?;
         let Document::N8n(file) = read_document(&fs::read(&path)?)? else {
             anyhow::bail!("stored file is not n8n");
         };
@@ -1276,7 +1280,7 @@ mod tests {
         let bytes = br#"{"name":"Real","nodes":[
           {"parameters":{"url":"https://x.test","future":{"keep":1}},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[10,20],"id":"a","name":"Fetch","credentials":{"httpHeaderAuth":{"id":"7","name":"Prod key"}},"futureField":{"keep":true}}],
           "connections":{},"pinData":{"Fetch":[{"json":{"p":1}}]},"meta":{"templateId":"42"}}"#;
-        let path = import_n8n(root.path(), profile, bytes)?;
+        let path = import_n8n(root.path(), profile, Uuid::new_v4(), bytes)?;
         let opened = open_n8n(&path, profile)?;
         let mut edited = opened.clone();
         edited.revision += 1;
@@ -1326,30 +1330,43 @@ mod tests {
             br#"{"version":2,"name":"x"}"#,
             br#"{"nodes":[],"connections":{}}"#,
         ] {
-            assert!(import_n8n(root.path(), profile, bytes).is_err());
+            assert!(import_n8n(root.path(), profile, Uuid::new_v4(), bytes).is_err());
         }
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
         let id = Uuid::new_v4();
         let with_id = format!(
             r#"{{"name":"W","nodes":[{{"parameters":{{}},"type":"community.a","typeVersion":1,"position":[0,0],"id":"n"}}],"connections":{{}},"wu":{{"id":"{id}","profile":"{profile}","coordinator":"local","revision":3}}}}"#
         );
-        let path = import_n8n(root.path(), profile, with_id.as_bytes())?;
+        let path = import_n8n(root.path(), profile, Uuid::new_v4(), with_id.as_bytes())?;
         assert_eq!(
             path.file_name().and_then(|name| name.to_str()),
             Some(format!("{id}.json").as_str())
         );
         let stored = fs::read(&path)?;
-        let error = import_n8n(root.path(), profile, with_id.as_bytes()).expect_err("duplicate id");
+        let error = import_n8n(root.path(), profile, Uuid::new_v4(), with_id.as_bytes())
+            .expect_err("duplicate id");
         assert!(error.to_string().contains("already exists"));
         assert_eq!(fs::read(&path)?, stored);
         Ok(())
     }
 
     #[test]
-    fn n8n_unresolved_and_blocked_agree_with_the_plan() -> Result<()> {
-        let catalog = workflow_runtime::worker::runtime_catalog()?;
-        let file = n8n::read(br#"{"name":"W","nodes":[
-          {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t"},
+    fn n8n_import_ignores_a_foreign_wu_workspace_and_coordinator() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let workspace = Uuid::new_v4();
+        let foreign = Uuid::new_v4();
+        let file = format!(
+            r#"{{"name":"W","nodes":[{{"parameters":{{}},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[0,0],"id":"n","name":"N"}}],"connections":{{}},"wu":{{"id":"{}","profile":"{profile}","workspace":"{foreign}","coordinator":{{"server":{{"profile":"{profile}","server":"{foreign}"}}}},"revision":1}}}}"#,
+            Uuid::new_v4()
+        );
+        let path = import_n8n(root.path(), profile, workspace, file.as_bytes())?;
+        let imported = open_n8n(&path, profile)?;
+        assert_eq!(imported.workspace, Some(workspace));
+        assert_eq!(imported.coordinator, CoordinatorRef::Local);
+        Ok(())
+    }
+
     #[test]
     fn n8n_split_in_batches_loop_imports_and_reports_the_reason() -> Result<()> {
         let catalog = workflow_runtime::worker::runtime_catalog()?;
@@ -1372,6 +1389,11 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn n8n_unresolved_and_blocked_agree_with_the_plan() -> Result<()> {
+        let catalog = workflow_runtime::worker::runtime_catalog()?;
+        let file = n8n::read(br#"{"name":"W","nodes":[
+          {"parameters":{},"type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[0,0],"id":"t"},
           {"parameters":{},"type":"community.unknown","typeVersion":1,"position":[1,0],"id":"u"},
           {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[2,0],"id":"d"},
           {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[3,0],"id":"free"}],
@@ -1467,7 +1489,7 @@ mod tests {
           {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[400,0],"id":"d"}],
           "connections":{"t":{"main":[[{"node":"s","type":"main","index":0}]]},
             "s":{"main":[[{"node":"d","type":"main","index":0}]]}}}"#;
-        let path = import_n8n(root.path(), profile, bytes)?;
+        let path = import_n8n(root.path(), profile, Uuid::new_v4(), bytes)?;
         let graph = open_n8n(&path, profile)?;
         let set = graph
             .nodes
@@ -1493,9 +1515,9 @@ mod tests {
           {"parameters":{},"type":"n8n-nodes-base.noOp","typeVersion":1,"position":[1,0],"id":"b"}],
           "connections":{"a":{"main":[[{"node":"b","type":"main","index":0}]]},"b":{"main":[[{"node":"a","type":"main","index":0}]]}}}"#;
         let empty = tempfile::tempdir()?;
-        assert!(import_n8n(empty.path(), profile, cycle).is_err());
+        assert!(import_n8n(empty.path(), profile, Uuid::new_v4(), cycle).is_err());
         assert_eq!(fs::read_dir(empty.path())?.count(), 0);
-        import_n8n(empty.path(), profile, MISSING_NODE_FILE)?;
+        import_n8n(empty.path(), profile, Uuid::new_v4(), MISSING_NODE_FILE)?;
         Ok(())
     }
 
@@ -1553,7 +1575,7 @@ mod tests {
             assert!(upgrade_to_n8n(&path, profile).is_err());
         }
         let fresh = tempfile::tempdir()?;
-        assert!(import_n8n(fresh.path(), profile, files[0].1.as_bytes()).is_err());
+        assert!(import_n8n(fresh.path(), profile, Uuid::new_v4(), files[0].1.as_bytes()).is_err());
         assert_eq!(fs::read_dir(fresh.path())?.count(), 0);
         let after: Vec<_> = files
             .iter()

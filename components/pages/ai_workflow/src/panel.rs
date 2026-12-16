@@ -477,7 +477,12 @@ impl WorkflowPanel {
     }
 
     fn import_n8n(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let Some(profile) = self.builder.library.as_ref().map(|library| library.profile) else {
+        let Some((profile, workspace)) = self
+            .builder
+            .library
+            .as_ref()
+            .map(|library| (library.profile, library.workspace))
+        else {
             self.transfer_failed(&anyhow::anyhow!("Choose a profile before importing"), cx);
             return;
         };
@@ -494,7 +499,7 @@ impl WorkflowPanel {
         self.submit_scoped(
             cx,
             move || {
-                let path = crate::graph::import_n8n(&directory, profile, &bytes)?;
+                let path = crate::graph::import_n8n(&directory, profile, workspace, &bytes)?;
                 let graph = crate::graph::open_n8n(&path, profile)?;
                 workflow_data::ShellView::build(path, graph, &runtime_root, profile)
             },
@@ -621,12 +626,19 @@ impl WorkflowPanel {
         if !self.builder.enabled {
             self.create_from_template(WorkflowGraph::template_agents_skill_loop(), window, cx);
         } else {
+            let n8n_layout = self.builder.uses_n8n_layout();
+            if n8n_layout {
+                self.flush_node_edits(cx);
+            }
             self.status_message = self
                 .builder
                 .start("New workflow", &[])
                 .err()
                 .map(|error| (error.to_string().into(), true));
             if self.status_message.is_none() {
+                if n8n_layout {
+                    self.reset_open_workflow(cx);
+                }
                 self.open_builder(window, cx);
             }
             cx.notify();
@@ -1278,6 +1290,7 @@ impl WorkflowPanel {
 
     fn switch_root(&mut self, root: Option<PathBuf>, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.project_root != root {
+            self.flush_node_edits(cx);
             self.builder.bind_library(None);
             self.project_root = root;
             self.workflows.clear();

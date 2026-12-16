@@ -164,7 +164,7 @@ impl BuilderState {
     }
 
     #[cfg(unix)]
-    fn launch(&self, runtime_root: &std::path::Path) -> Result<crate::client::Launch> {
+    pub(super) fn launch(&self, runtime_root: &std::path::Path) -> Result<crate::client::Launch> {
         self.editable()?;
         let mut revision = self.graph()?.clone();
         ensure!(
@@ -180,7 +180,14 @@ impl BuilderState {
                 .any(|capability| capability == "run"),
             "Builder has no run capability"
         );
-        workflow_core::validate(&revision, &self.catalog()?)?;
+        // n8n nodes are not in the palette catalog; the profile catalog below resolves them.
+        if revision
+            .nodes
+            .iter()
+            .any(|node| !node.node_type.contains('.'))
+        {
+            workflow_core::validate(&revision, &self.catalog()?)?;
+        }
         for node in &mut revision.nodes {
             if node.node_type.starts_with("template:")
                 || package
@@ -2064,13 +2071,6 @@ impl BuilderCanvas {
                         ),
                 )
             })
-            .when(pinned, |card| {
-                card.child(
-                    div()
-                        .debug_selector(|| format!("pinned-{}", node.label))
-                        .absolute()
-                        .top(px(4. * zoom))
-                        .right(px(10. * zoom))
             .when(
                 node.source
                     .as_ref()
@@ -2092,6 +2092,13 @@ impl BuilderCanvas {
                     )
                 },
             )
+            .when(pinned, |card| {
+                card.child(
+                    div()
+                        .debug_selector(|| format!("pinned-{}", node.label))
+                        .absolute()
+                        .top(px(4. * zoom))
+                        .right(px(10. * zoom))
                         .child(
                             Typography::new("Pinned")
                                 .size(LabelSize::XSmall)
