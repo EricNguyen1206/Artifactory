@@ -1,6 +1,6 @@
 # n8n-compatible workflow rewrite
 
-Design for review · 2026-12-16 · Prototype: `docs/specs/2026-12-16-n8n-workflow.html` (to be created and approved before native UI edits)
+Design for review · 2026-12-16 · Prototype: `docs/specs/2026-12-16-n8n-workflow.html` (approved)
 
 Replaces [Workflow Builder for Wu](2026-12-13-workflow-builder-design.md) and its plan. The earlier design's installable-Builder, coordinator, worker-isolation and profile decisions still hold; the graph format, item model, node catalog and canvas are replaced here.
 
@@ -96,6 +96,28 @@ Profiles, coordinator pinning, recovery/reconciliation, approvals, run isolation
 ## What's left to the builder
 
 Crate-internal module layout, the shim's exact covered API list derived from the selected fixture packages, broker transport encoding, package installation mechanics inside the existing extension system, profile directory layout, evaluation cache implementation and profiling-driven canvas optimisations. Named fixture community-node packages must be chosen before Task 1 of the community runtime; recommendations in the plan, final list recorded there.
+
+## Delivered and open
+
+Status on branch `rewrite/n8n-workflow` against the acceptance criteria above. Counts and exit codes are in the review handoff, not here.
+
+Implemented: n8n file import and export with unknown keys preserved; items, expressions and the native core nodes; the schema-aware catalog with `typeVersion` ranges, error outputs and blocked nodes; per-port routing with continue-on-fail, retry and mixed success and error output; the credential store, broker, static data and local community package install; the Bun shim host with Code nodes and an HTTP Request node; the n8n-layout shell, node details view, executions view, import and export and legacy upgrade with backup; the rewritten canvas with a frame-budget test.
+
+Open:
+
+- Brokered and community HTTP requests fail closed in production: no profile endpoint allowlist source and no built-in credential kinds are wired into the production broker.
+- The credential form renders from the schema, but no entry or save editor exists. The prototype shows one.
+- Node details inputs, outputs and per-node steps have no artifact-backed source. Run history is in memory only.
+- Split in Batches loop state is not implemented: `done` fires per iteration and the back edge delivers nothing.
+- `onError` Continue drops error items. n8n merges them into the main output.
+- Retained card, wire and text caches are not built, so the spec sentence "no per-frame text shaping" is unmet. The frame budget held in the `release-fast` test window only. The real `--release` build and the 30 second replay on the reference desktop are unmeasured.
+- Bun and Docker behavior on the pinned image is unverified: real sandbox tests, a multi-MB Code result, a community fixture with one brokered call, timeout, cancel mid-run and a package that tries `fetch`, `import()` or `process.env`.
+- The workflow switcher in the top bar goes beyond the prototype.
+- Defect: `graph::tests::workflow_versions_mixed_directory_keeps_all_entries` fails deterministically on this branch with `recursion limit exceeded` and passes at the fork base. `load_workflows` now fails the whole listing on a deeply nested future-version file instead of listing it as unsupported. Not fixed in this task.
+- Formatting drift: `cargo fmt --check` fails in `workflow_core`, `workflow_runtime` and `ai_workflow`, and `git diff --check` flags `ndv.rs`. The fork base is clean. Clippy is not installed in the verification environment, so it has not run.
+- Carried from the superseded plan: the ComfyUI image and video smoke run and installed packaging on macOS, Windows and Linux. The native walkthrough was not run, and `./script/verify targeted` and `full` did not pass.
+
+Manual verification still required in Wu on a desktop: import a real n8n workflow; an unresolved node and a blocked branch; edit parameters and reopen; run; an error output; the executions view; the credential form; import and export; upgrade a v1 workflow with its backup; cancel a running Code node; reduced motion; both density extremes; enlarged text; the workflow switcher.
 
 ## Prototype
 

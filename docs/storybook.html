@@ -164,7 +164,11 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 {"path": "components/pages/agent_chat/src/model_picker.rs", "owner": "agent_chat", "domain": "agent_chat", "scope": "page"},
 {"path": "components/pages/agent_chat/src/usage_rings.rs", "owner": "agent_chat", "domain": "agent_chat", "scope": "page"},
 {"path": "components/pages/ai_workflow/src/canvas_view.rs", "owner": "ai_workflow", "domain": "workflow", "scope": "page"},
+{"path": "components/pages/ai_workflow/src/panel.rs", "owner": "ai_workflow", "domain": "workflow", "scope": "page"},
 {"path": "components/pages/ai_workflow/src/panel/builder.rs", "owner": "ai_workflow", "domain": "workflow", "scope": "page"},
+{"path": "components/pages/ai_workflow/src/panel/n8n.rs", "owner": "ai_workflow", "domain": "workflow", "scope": "page"},
+{"path": "components/pages/ai_workflow/src/panel/n8n/ndv.rs", "owner": "ai_workflow", "domain": "workflow", "scope": "page"},
+{"path": "components/pages/ai_workflow/src/panel/n8n/transfer.rs", "owner": "ai_workflow", "domain": "workflow", "scope": "page"},
 {"path": "components/pages/call_hierarchy/src/call_hierarchy.rs", "owner": "call_hierarchy", "domain": "call_hierarchy", "scope": "page"},
 {"path": "components/pages/command_palette/src/command_palette.rs", "owner": "command_palette", "domain": "command_palette", "scope": "page"},
 {"path": "components/pages/component_preview/src/component_preview.rs", "owner": "component_preview", "domain": "component_preview", "scope": "page"},
@@ -367,6 +371,8 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 {"path": "components/pages/agent_chat/src/usage_rings.rs", "symbol": "UsageCard", "kind": "Render", "owner": "agent_chat", "domain": "agent_chat", "scope": "page", "level": "Molecules", "role": "Card", "aliases": [], "story": ""},
 {"path": "components/pages/ai_workflow/src/canvas_view.rs", "symbol": "WorkflowView", "kind": "Render", "owner": "ai_workflow", "domain": "workflow", "scope": "page", "level": "Organisms", "role": "Wu-specific", "aliases": [], "story": "workflow.workflow_view"},
 {"path": "components/pages/ai_workflow/src/panel.rs", "symbol": "WorkflowPanel", "kind": "Render", "owner": "ai_workflow", "domain": "workflow", "scope": "page", "level": "Pages", "role": "Wu-specific", "aliases": [], "story": "workflow.workflow_panel"},
+{"path": "components/pages/ai_workflow/src/panel/n8n.rs", "symbol": "WorkflowShell", "kind": "Render", "owner": "ai_workflow", "domain": "workflow", "scope": "page", "level": "Organisms", "role": "Wu-specific", "aliases": [], "story": "workflow.workflow_shell"},
+{"path": "components/pages/ai_workflow/src/panel/n8n/ndv.rs", "symbol": "CredentialForm", "kind": "RenderOnce", "owner": "ai_workflow", "domain": "workflow", "scope": "page", "level": "Molecules", "role": "Wu-specific", "aliases": [], "story": "workflow.credential_form"},
 {"path": "components/pages/ai_workflow/src/performance.rs", "symbol": "Replay", "kind": "Render", "owner": "ai_workflow", "domain": "workflow", "scope": "page", "level": "Organisms", "role": "Wu-specific", "aliases": [], "story": "native(workflow_frames) The benchmark measures GPUI frame timing in a native window."},
 {"path": "components/pages/auto_update_ui/src/auto_update_ui.rs", "symbol": "AnnouncementToastNotification", "kind": "Render", "owner": "auto_update_ui", "domain": "auto_update_ui", "scope": "page", "level": "Molecules", "role": "Wu-specific", "aliases": [], "story": ""},
 {"path": "components/pages/call_hierarchy/src/call_hierarchy.rs", "symbol": "CallHierarchyView", "kind": "Render", "owner": "call_hierarchy", "domain": "call_hierarchy", "scope": "page", "level": "Pages", "role": "Wu-specific", "aliases": [], "story": "call_hierarchy.call_hierarchy_view"},
@@ -860,9 +866,26 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 ["render_iteration_record", "components/pages/ai_workflow/src/canvas_view.rs", 1436, "Helper"],
 ["render_workflow_summary", "components/pages/ai_workflow/src/canvas_view.rs", 1561, "Helper"],
 ["WorkflowView", "components/pages/ai_workflow/src/canvas_view.rs", 1681, "Render"],
-["WorkflowPanel", "components/pages/ai_workflow/src/panel.rs", 1351, "Render"],
-["render_builder", "components/pages/ai_workflow/src/panel/builder.rs", 2505, "Helper"],
-["Replay", "components/pages/ai_workflow/src/performance.rs", 139, "Render"],
+["WorkflowPanel", "components/pages/ai_workflow/src/panel.rs", 1548, "Render"],
+["render_n8n", "components/pages/ai_workflow/src/panel.rs", 1559, "Helper"],
+["render_legacy", "components/pages/ai_workflow/src/panel.rs", 1626, "Helper"],
+["render_builder", "components/pages/ai_workflow/src/panel/builder.rs", 2649, "Helper"],
+["WorkflowShell", "components/pages/ai_workflow/src/panel/n8n.rs", 533, "Render"],
+["render_shell", "components/pages/ai_workflow/src/panel/n8n.rs", 540, "Helper"],
+["render_top_bar", "components/pages/ai_workflow/src/panel/n8n.rs", 594, "Helper"],
+["render_switcher", "components/pages/ai_workflow/src/panel/n8n.rs", 658, "Helper"],
+["render_palette", "components/pages/ai_workflow/src/panel/n8n.rs", 691, "Helper"],
+["render_canvas_slot", "components/pages/ai_workflow/src/panel/n8n.rs", 747, "Helper"],
+["CredentialForm", "components/pages/ai_workflow/src/panel/n8n/ndv.rs", 344, "RenderOnce"],
+["render_credential_form", "components/pages/ai_workflow/src/panel/n8n/ndv.rs", 373, "Helper"],
+["render_executions", "components/pages/ai_workflow/src/panel/n8n/ndv.rs", 813, "Helper"],
+["render_item_blocks", "components/pages/ai_workflow/src/panel/n8n/ndv.rs", 893, "Helper"],
+["render_items", "components/pages/ai_workflow/src/panel/n8n/ndv.rs", 919, "Helper"],
+["render_parameters", "components/pages/ai_workflow/src/panel/n8n/ndv.rs", 1011, "Helper"],
+["render_settings", "components/pages/ai_workflow/src/panel/n8n/ndv.rs", 1080, "Helper"],
+["render_ndv", "components/pages/ai_workflow/src/panel/n8n/ndv.rs", 1192, "Helper"],
+["render_transfer", "components/pages/ai_workflow/src/panel/n8n/transfer.rs", 201, "Helper"],
+["Replay", "components/pages/ai_workflow/src/performance.rs", 321, "Render"],
 ["AnnouncementToastNotification", "components/pages/auto_update_ui/src/auto_update_ui.rs", 141, "Render"],
 ["CallHierarchyView", "components/pages/call_hierarchy/src/call_hierarchy.rs", 323, "Render"],
 ["render_footer", "components/pages/call_hierarchy/src/call_hierarchy.rs", 695, "Helper"],
@@ -1326,7 +1349,7 @@ details a{display:block;font:12px/1.65 ui-monospace,monospace;margin-top:7px}
 ["render_center", "components/pages/workspace/src/workspace.rs", 7614, "Helper"],
 ["DraggedDock", "components/pages/workspace/src/workspace.rs", 8174, "Render"],
 ["Workspace", "components/pages/workspace/src/workspace.rs", 8180, "Render"],
-["AboutWindow", "components/pages/wu_shell/src/about_window.rs", 65, "Render"],
+["AboutWindow", "components/pages/wu_shell/src/about_window.rs", 157, "Render"],
 ["InstallingZedModal", "components/pages/wu_shell/src/move_to_applications.rs", 81, "Render"],
 ["OpenUrlModal", "components/pages/wu_shell/src/open_url_modal.rs", 75, "Render"],
 ["QuickActionBar", "components/pages/wu_shell/src/quick_action_bar.rs", 88, "Render"],
@@ -1599,6 +1622,8 @@ if(location.protocol.startsWith('http')) loadSources().catch(()=>{
 <template data-story="agent_chat.model_picker"><div class="box"><input class="box" type="search" placeholder="Tìm mô hình…" aria-label="Mô hình" data-picker><div data-options><button>Codex</button> <button>Claude</button><span role="status" hidden>Không có kết quả</span></div><small>Esc · Đóng</small></div></template>
 <template data-story="workflow.workflow_view"><div class="box"><div class="between"><b>YouTube</b><button class="primary" data-action>Run</button></div><span><span class="pill">Script</span> → <span class="pill">ComfyUI</span></span><details><summary>Threads · 1 waiting</summary>Preview the render before approving the simulated upload.<br><button disabled>Approve</button></details></div></template>
 <template data-story="workflow.workflow_panel"><div class="box"><b>AI Workflows</b><span>Workflow Builder · Personal</span><div data-choice><button aria-pressed="true">YouTube</button> <button aria-pressed="false">Fullstack</button></div><div class="line"></div><span>AGENTS/Skill Loop</span><span>Preview upgrade · Personal</span></div></template>
+<template data-story="workflow.workflow_shell"><div class="box"><div class="between"><b>Order sync</b><span><button data-action>Run</button> <button disabled>Stop</button></span></div><div data-choice><button aria-pressed="true">Editor</button> <button aria-pressed="false">Executions</button></div><span><span class="pill">Webhook</span> → <span class="pill">IF · true / false</span> → <span class="pill">HTTP Request</span></span><span class="pill">Unknown node · blocked</span><div class="line"></div><details open><summary>Node details · Set</summary><div data-choice><button aria-pressed="true">Parameters</button> <button aria-pressed="false">Input</button> <button aria-pressed="false">Output</button> <button aria-pressed="false">Settings</button></div><span>name = Ada</span><small>Step data is not available for this run.</small></details></div></template>
+<template data-story="workflow.credential_form"><div class="box"><b>Credential · Bearer token</b><label>Name <input class="box" type="text" value="Billing API"></label><label>Token <input class="box" type="password" value="••••••••" aria-label="Token"></label><div class="between"><button disabled>Save</button><button>Cancel</button></div></div></template>
 <template data-story="workspace.breadcrumbs">crates <small>›</small> ui <small>›</small> ui.rs</template>
 <template data-story="call_hierarchy.call_hierarchy_view"><div class="box"><code>main()<br>　↳ run()</code></div></template>
 <template data-story="command_palette.command_palette"><div class="box"><input class="box" data-picker placeholder="Search…" aria-label="CommandPalette"><div data-options><button>Run task</button> <button>Open file</button><span hidden>Không có kết quả</span></div></div></template>

@@ -178,6 +178,8 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 | agent_chat | src/usage_rings.rs | * | Render | Molecules | Card | - | - |
 | ai_workflow | * | Replay | Render | Organisms | Wu-specific | - | native(workflow_frames) The benchmark measures GPUI frame timing in a native window. |
 | ai_workflow | * | WorkflowView | Render | Organisms | Wu-specific | - | workflow.workflow_view |
+| ai_workflow | * | WorkflowShell | Render | Organisms | Wu-specific | - | workflow.workflow_shell |
+| ai_workflow | * | CredentialForm | RenderOnce | Molecules | Wu-specific | - | workflow.credential_form |
 | ai_workflow | * | WorkflowPanel | Render | Pages | Wu-specific | - | workflow.workflow_panel |
 | auto_update_ui | * | AnnouncementToastNotification | Render | Molecules | Wu-specific | - | - |
 | breadcrumbs | * | Breadcrumbs | Render | Molecules | Breadcrumbs | - | workspace.breadcrumbs |
@@ -534,6 +536,16 @@ Use manifest-relative modules (website-relative for web). A wildcard module allo
 <!-- ui-rules:end -->
 
 Refresh the embedded index from the repository root after moving components. Use a disposable Python environment with `tree-sitter==0.27.0` (use `tree-sitter==0.25.2` on Python 3.10), `tree-sitter-rust==0.24.2` and `tree-sitter-typescript==0.23.2`, then run `python3 docs/scan_ui.py`. The scanner indexes explicit GPUI Render, RenderOnce and Element implementations, shared layout functions, typed render helpers and named TSX components. It excludes test and example paths. Macro-generated UI, inline compositions and runtime states may be absent. Review visual examples separately when implementations change.
+
+### n8n workflows
+
+The n8n-layout [shell](../components/pages/ai_workflow/src/panel/n8n.rs) follows the [approved prototype](specs/2026-12-16-n8n-workflow.html) with Wu `ui` and `theme` tokens and never n8n colors or fonts. Conventions that are not in the prototype or the [design](specs/2026-12-16-n8n-workflow-design.md):
+
+- A blocked node and its downstream wires draw with the warning color and a dashed border. Output ports carry labels: IF true and false, Split in Batches done and loop, Switch by number.
+- The node details view edits only values a single-line editor holds exactly: short single-line strings, numbers and booleans. Longer text, multi-line text, objects, arrays and null show read-only with a note so nothing truncated is written back. Settings are read-only on an unresolved node.
+- The credential form is generated from the credential type and masks secret fields.
+- The workflow name in the top bar opens a switcher of the library's visible workflows. Pending edits flush before the switch.
+- The executions view shows an explicit empty state when step data is unavailable.
 
 ## Visual evidence
 
