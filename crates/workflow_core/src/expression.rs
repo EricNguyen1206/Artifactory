@@ -50,7 +50,12 @@ pub fn compile(raw: &Value) -> Result<Compiled> {
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
         if start > 0 {
-            segments.push(Segment::Text(rest[..start].to_string()));
+            let text_segment = &rest[..start];
+            ensure!(
+                !text_segment.contains("}}"),
+                "Unbalanced `}}}}` in expression `{text}`"
+            );
+            segments.push(Segment::Text(text_segment.to_string()));
         }
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else {
@@ -97,8 +102,9 @@ pub fn evaluate(compiled: &Compiled, scope: &Scope) -> Result<Outcome> {
         match segment {
             Segment::Text(text) => rendered.push_str(text),
             Segment::Path(steps) => rendered.push_str(&as_text(&resolve(steps, scope)?)),
-            // Every script segment returned `NeedsScript` above.
-            Segment::Script(_) => {}
+            Segment::Script(source) => {
+                bail!("Expression `{source}` needs the script sandbox")
+            }
         }
     }
     Ok(Outcome::Value(Value::String(rendered)))
@@ -141,30 +147,29 @@ pub fn render(compiled: &Compiled, scope: &Scope, script_results: &[Value]) -> R
 
 fn resolve(steps: &[PathStep], scope: &Scope) -> Result<Value> {
     let expression = format_path(steps);
-    let mut remaining = match steps {
-        [PathStep::Key(root), ..] if root == "$json" => {
-            (scope.json.cloned().unwrap_or(Value::Null), 1)
-        }
+    let null = Value::Null;
+    let (mut current, consumed) = match steps {
+        [PathStep::Key(root), ..] if root == "$json" => (scope.json.unwrap_or(&null), 1),
         [PathStep::Key(root), PathStep::Key(name), PathStep::Key(_), ..] if root == "$node" => {
             let json = scope
                 .nodes
                 .get(name)
                 .and_then(|items| items.first())
-                .map_or(Value::Null, |item| item.json.clone());
+                .map_or(&null, |item| &item.json);
             (json, 3)
         }
         _ => bail!("Expression `{expression}` is not a supported path"),
     };
-    for step in &steps[remaining.1..] {
-        remaining.0 = match step {
-            PathStep::Key(key) => remaining.0.get(key).cloned().unwrap_or(Value::Null),
-            PathStep::Index(index) => match &remaining.0 {
-                Value::Array(items) => items.get(*index).cloned().unwrap_or(Value::Null),
+    for step in &steps[consumed..] {
+        current = match step {
+            PathStep::Key(key) => current.get(key).unwrap_or(&null),
+            PathStep::Index(index) => match current {
+                Value::Array(items) => items.get(*index).unwrap_or(&null),
                 _ => bail!("Expression `{expression}`: index applied to a non-array"),
             },
         };
     }
-    Ok(remaining.0)
+    Ok(current.clone())
 }
 
 fn parse_path(source: &str) -> Option<Vec<PathStep>> {
@@ -298,6 +303,17 @@ mod tests {
         assert!(message.is_some_and(|message| message.contains("$json.a[0]")));
         assert!(compile(&json!("{{ }}")).is_err());
         assert!(compile(&json!("a }} b")).is_err());
+        assert!(compile(&json!("a }} b {{ $json }}")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn render_interleaves_paths_and_scripts() -> Result<()> {
+        let compiled = compile(&json!("{{ $json.a }} and {{ $now }} on {{ $json.b }}"))?;
+        let nodes = BTreeMap::new();
+        let json = json!({"a":1,"b":2});
+        let scope = Scope { json: Some(&json), nodes: &nodes, parameters: &json!({}), now_ms: 0, execution_id: "e", workflow_name: "W" };
+        assert_eq!(render(&compiled, &scope, &[json!(42)])?, json!("1 and 42 on 2"));
         Ok(())
     }
 }
