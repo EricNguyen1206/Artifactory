@@ -1,3 +1,5 @@
+pub mod broker;
+pub mod credentials;
 #[cfg(all(unix, feature = "test-support"))]
 #[path = "../tests/journeys/fixtures.rs"]
 pub mod journeys;

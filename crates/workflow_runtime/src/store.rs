@@ -176,6 +176,10 @@ pub enum Effect {
 const MAX_ATTEMPTS: u32 = 3;
 
 impl Store {
+    pub fn credentials(&self) -> crate::credentials::Store {
+        crate::credentials::Store::new(self.pool.clone())
+    }
+
     pub async fn open(path: &Path) -> Result<Self> {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -228,6 +232,9 @@ CREATE INDEX IF NOT EXISTS attempt_states ON attempts(state,run);
         )
         .execute(&pool)
         .await?;
+        sqlx::query(crate::credentials::SCHEMA)
+            .execute(&pool)
+            .await?;
         Ok(Self {
             pool,
             now: || {
