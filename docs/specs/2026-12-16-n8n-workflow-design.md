@@ -99,4 +99,4 @@ Crate-internal module layout, the shim's exact covered API list derived from the
 
 ## Prototype
 
-[Interactive prototype](2026-12-16-n8n-workflow.html): pending user approval.
+[Interactive prototype](2026-12-16-n8n-workflow.html): approved by the user on 2026-12-16, no changes requested. Not yet exercised in a browser; native UI tasks compare against it.
