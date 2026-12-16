@@ -787,7 +787,7 @@ pub mod validation;
 pub use validation::{Catalog, ExecutionPlan, try_connect, validate};
 
 pub mod scheduler;
-pub use scheduler::{Attempt, Command, OutputRef, RunEvent, RunStatus, Scheduler};
+pub use scheduler::{Attempt, Command, OutputRef, RunEvent, RunStatus, Scheduler, port_branch};
 
 pub mod n8n;
 

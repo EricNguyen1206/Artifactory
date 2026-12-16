@@ -23,6 +23,7 @@ fn workload(state: &mut BuilderState, count: usize) -> Result<Activity> {
             attempt,
             condition: None,
             outputs: vec![],
+            error: false,
         }]);
         activity.dispatch(Uuid::new_v4(), target.id.clone());
     }

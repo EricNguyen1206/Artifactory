@@ -958,6 +958,7 @@ impl Server {
                     port: "output".into(),
                     revision,
                 }],
+                error: false,
             }
         };
         self.record(lease.run, event, None).await

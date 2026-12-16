@@ -1,4 +1,4 @@
-use crate::{EdgeBranch, EdgeKind, ExecutionPlan, ExecutionPolicy};
+use crate::{EdgeBranch, EdgeKind, ExecutionPlan, ExecutionPolicy, OnError, PortDirection};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -104,6 +104,8 @@ pub struct Attempt {
     pub flow_inputs: BTreeMap<String, OutputRef>,
     pub exchanges: Vec<Exchange>,
     pub async_parents: Vec<Uuid>,
+    #[serde(default)]
+    pub output_ports: Vec<String>,
 }
 
 impl Attempt {
@@ -118,6 +120,38 @@ pub struct Exchange {
     pub edge: String,
     pub max_turns: u32,
     pub timeout_ms: u64,
+}
+
+const MAX_ATTEMPTS: u32 = 3;
+
+/// `out` selects output 0 and `outN` output N; an error output has no index.
+pub fn port_branch(port: &str) -> Option<u32> {
+    match port.strip_prefix("out")? {
+        "" => Some(0),
+        digits => {
+            let index = digits.parse::<u32>().ok()?;
+            (index > 0).then_some(index)
+        }
+    }
+}
+
+/// n8n edges route by port name. Legacy Wu flow edges carry no produced port,
+/// so an attempt that reports none keeps the condition-based routing.
+fn port_taken(port: &str, outputs: &[OutputRef], errored: bool) -> bool {
+    if port == "error" {
+        return errored;
+    }
+    if errored {
+        return false;
+    }
+    let Some(index) = port_branch(port) else {
+        return true;
+    };
+    let produced = outputs
+        .iter()
+        .filter_map(|output| port_branch(&output.port))
+        .collect::<BTreeSet<_>>();
+    produced.is_empty() || produced.contains(&index)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +175,10 @@ pub enum RunEvent {
         attempt: Uuid,
         condition: Option<bool>,
         outputs: Vec<OutputRef>,
+        /// The attempt failed, but the node's `on_error` allowed the run to
+        /// continue and route to its error output.
+        #[serde(default)]
+        error: bool,
     },
     Failed(Uuid),
     Retry(Uuid),
@@ -179,7 +217,10 @@ pub enum Command {
 
 #[derive(Clone, Serialize, Deserialize)]
 enum Dependency {
-    Control(EdgeBranch),
+    Control {
+        branch: EdgeBranch,
+        port: String,
+    },
     Async,
     Data {
         port: String,
@@ -206,6 +247,9 @@ enum State {
     Done {
         condition: Option<bool>,
         outputs: Vec<OutputRef>,
+        /// The attempt failed and its error output was taken.
+        #[serde(default)]
+        error: bool,
     },
 }
 
@@ -213,6 +257,10 @@ enum State {
 struct Step {
     attempt: Attempt,
     policy: ExecutionPolicy,
+    #[serde(default)]
+    on_error: OnError,
+    #[serde(default)]
+    retry_on_fail: bool,
     limit: Option<u32>,
     has_negative: bool,
     dependencies: Vec<(Uuid, Dependency)>,
@@ -255,6 +303,11 @@ pub struct Scheduler {
     child_failed: bool,
     now: u64,
     capacity: usize,
+    /// The plan holds nodes the catalog cannot resolve. A fork copies steps
+    /// without their pending count, so the flag keeps the run reporting
+    /// `Blocked` instead of `Succeeded`.
+    #[serde(default)]
+    blocked: bool,
     steps: BTreeMap<Uuid, Step>,
     members: BTreeMap<Uuid, Vec<Uuid>>,
     pending: usize,
@@ -277,7 +330,10 @@ impl Scheduler {
             let (mut source, mut target) = (&edge.from.node, &edge.to.node);
             let dependency = match &edge.kind {
                 EdgeKind::Data => continue,
-                EdgeKind::Flow => Dependency::Control(edge.branch),
+                EdgeKind::Flow => Dependency::Control {
+                    branch: edge.branch,
+                    port: edge.from.port.clone(),
+                },
                 EdgeKind::Async => Dependency::Async,
                 EdgeKind::Bidi {
                     initiator,
@@ -382,8 +438,16 @@ impl Scheduler {
                         flow_inputs: BTreeMap::new(),
                         exchanges: vec![],
                         async_parents: vec![],
+                        output_ports: node
+                            .ports
+                            .iter()
+                            .filter(|port| port.direction == PortDirection::Output)
+                            .map(|port| port.name.clone())
+                            .collect(),
                     },
                     policy: node.policy,
+                    on_error: node.on_error,
+                    retry_on_fail: node.retry_on_fail,
                     limit,
                     has_negative: plan.graph.edges.iter().any(|edge| {
                         edge.from.node == node.id && edge.branch == EdgeBranch::OnFalse
@@ -399,6 +463,11 @@ impl Scheduler {
                     turns: BTreeMap::new(),
                 };
             step.create_attempt(run, 1);
+            if plan.blocked.contains(&node.id) {
+                // An unresolved node never runs. It keeps its pending count so
+                // the run reports `Blocked`; its consumers are skipped.
+                step.state = State::Excluded;
+            }
             ids.insert(node.id.clone(), step.attempt.id);
             order.push(step.attempt.id);
             steps.insert(step.attempt.id, step);
@@ -418,6 +487,7 @@ impl Scheduler {
             child_failed: false,
             now: 0,
             capacity: 0,
+            blocked: !plan.blocked.is_empty(),
             steps,
             members: BTreeMap::new(),
             pending: 0,
@@ -470,13 +540,17 @@ impl Scheduler {
                 .get_mut(id)
                 .context("Missing checkpoint attempt")?;
             ensure!(
-                matches!(step.state, State::Pending),
+                matches!(step.state, State::Pending | State::Excluded),
                 "Overlapping loop checkpoints cannot be reused"
             );
             // Later repairs must distinguish an inactive branch from unfinished
             // work that was outside the confirmed scope.
             step.state = match &previous.state {
-                State::Done { condition, outputs } => State::Done {
+                State::Done {
+                    condition,
+                    outputs,
+                    error,
+                } => State::Done {
                     condition: *condition,
                     outputs: outputs
                         .iter()
@@ -485,6 +559,7 @@ impl Scheduler {
                             ..output.clone()
                         })
                         .collect(),
+                    error: *error,
                 },
                 State::Skipped => State::Skipped,
                 _ => State::Excluded,
@@ -563,6 +638,7 @@ impl Scheduler {
                     step.state = State::Done {
                         condition: Some(false),
                         outputs: vec![],
+                        error: false,
                     };
                     self.resolve(id);
                 } else {
@@ -592,64 +668,93 @@ impl Scheduler {
                 }
             }
             RunEvent::Failed(id) => {
-                let step = self.running(id)?;
-                step.state = State::Failed;
-                let independent = step.attempt.async_parents.is_empty();
-                self.resolve(id);
-                if independent {
-                    return Ok(self.stop(RunStatus::Failed));
+                if let Some(stop) = self.fail(id)? {
+                    return Ok(stop);
                 }
-                self.child_failed = true;
             }
-            RunEvent::Retry(id) => {
-                let run = self.run;
-                let step = self.running(id)?;
-                let number = step
-                    .attempt
-                    .number
-                    .checked_add(1)
-                    .context("Attempt overflow")?;
-                step.create_attempt(run, number);
-                let replacement = step.clone();
-                self.running.remove(&id);
-                if let Some(deadline) = self.deadlines.remove(&id) {
-                    self.deadlines.insert(replacement.attempt.id, deadline);
-                }
-                self.replace(vec![(id, replacement)], false);
-            }
+            RunEvent::Retry(id) => self.retry(id)?,
             RunEvent::Succeeded {
                 attempt,
                 mut condition,
                 outputs,
+                error,
             } => {
                 let step = self.running(attempt)?;
-                let gate = step.attempt.node.clone();
-                let count = step.attempt.iteration.get(&gate).copied();
-                if let Some(limit) = step.limit {
-                    condition = Some(
-                        condition.context("Missing gate condition")?
-                            && !step.attempt.iteration_limit_reached(limit),
-                    );
+                if error && step.on_error == OnError::Stop {
+                    if let Some(stop) = self.fail(attempt)? {
+                        return Ok(stop);
+                    }
+                } else {
+                    let step = self.running(attempt)?;
+                    let gate = step.attempt.node.clone();
+                    let count = step.attempt.iteration.get(&gate).copied();
+                    if let Some(limit) = step.limit {
+                        condition = Some(
+                            condition.context("Missing gate condition")?
+                                && !step.attempt.iteration_limit_reached(limit),
+                        );
+                    }
+                    for exchange in &step.attempt.exchanges {
+                        commands.push(Command::Reply {
+                            caller: exchange.caller,
+                            attempt,
+                            outputs: outputs.clone(),
+                        });
+                    }
+                    step.state = State::Done {
+                        condition,
+                        outputs,
+                        error,
+                    };
+                    if condition == Some(true)
+                        && let Some(count) = count
+                    {
+                        let frame = step.attempt.iteration.clone();
+                        self.repeat(attempt, &gate, &frame, count + 1);
+                    }
+                    self.resolve(attempt);
                 }
-                for exchange in &step.attempt.exchanges {
-                    commands.push(Command::Reply {
-                        caller: exchange.caller,
-                        attempt,
-                        outputs: outputs.clone(),
-                    });
-                }
-                step.state = State::Done { condition, outputs };
-                if condition == Some(true)
-                    && let Some(count) = count
-                {
-                    let frame = step.attempt.iteration.clone();
-                    self.repeat(attempt, &gate, &frame, count + 1);
-                }
-                self.resolve(attempt);
             }
         }
         self.schedule(capacity, &mut commands);
         Ok(commands)
+    }
+
+    /// Fails the attempt, re-dispatching it when the node asked for retries.
+    /// Returns the stop commands when the whole run must end.
+    fn fail(&mut self, id: Uuid) -> Result<Option<Vec<Command>>> {
+        let step = self.running(id)?;
+        if step.retry_on_fail && step.attempt.number < MAX_ATTEMPTS {
+            self.retry(id)?;
+            return Ok(None);
+        }
+        let step = self.running(id)?;
+        step.state = State::Failed;
+        let independent = step.attempt.async_parents.is_empty();
+        self.resolve(id);
+        if independent {
+            return Ok(Some(self.stop(RunStatus::Failed)));
+        }
+        self.child_failed = true;
+        Ok(None)
+    }
+
+    fn retry(&mut self, id: Uuid) -> Result<()> {
+        let run = self.run;
+        let step = self.running(id)?;
+        let number = step
+            .attempt
+            .number
+            .checked_add(1)
+            .context("Attempt overflow")?;
+        step.create_attempt(run, number);
+        let replacement = step.clone();
+        self.running.remove(&id);
+        if let Some(deadline) = self.deadlines.remove(&id) {
+            self.deadlines.insert(replacement.attempt.id, deadline);
+        }
+        self.replace(vec![(id, replacement)], false);
+        Ok(())
     }
 
     fn running(&mut self, id: Uuid) -> Result<&mut Step> {
@@ -834,7 +939,9 @@ impl Scheduler {
             controls += usize::from(control);
             match self.steps.get(source).map(|producer| &producer.state) {
                 Some(State::Failed) => dependency_failed = true,
-                Some(State::Done { .. } | State::Skipped) => {}
+                // An excluded prerequisite is resolved: it was never going to
+                // run, so it must not hold or fail its consumers.
+                Some(State::Done { .. } | State::Skipped | State::Excluded) => {}
                 _ => {
                     remaining += 1;
                     remaining_controls += usize::from(control);
@@ -940,7 +1047,7 @@ impl Scheduler {
             self.finished = true;
             commands.push(Command::Finish(if self.child_failed {
                 RunStatus::Failed
-            } else if self.pending > 0 {
+            } else if self.pending > 0 || self.blocked {
                 RunStatus::Blocked
             } else {
                 RunStatus::Succeeded
@@ -966,34 +1073,44 @@ impl Scheduler {
         for (id, dependency) in &step.dependencies {
             let source = self.steps.get(id)?;
             if matches!(dependency, Dependency::Data { .. })
-                && !matches!(source.state, State::Done { .. } | State::Skipped)
+                && !matches!(
+                    source.state,
+                    State::Done { .. } | State::Skipped | State::Excluded
+                )
             {
                 missing = true;
                 continue;
             }
             let result = match &source.state {
-                State::Skipped => None,
-                State::Done { condition, outputs } => Some((*condition, outputs)),
+                State::Skipped | State::Excluded => None,
+                State::Done {
+                    condition,
+                    outputs,
+                    error,
+                } => Some((*condition, outputs, *error)),
                 _ => return None,
             };
             let previously_taken = taken;
             match dependency {
                 Dependency::Async => {
                     controls += 1;
-                    if let Some((condition, _)) = result
+                    if let Some((condition, _, error)) = result
                         && condition != Some(false)
+                        && !error
                     {
                         taken += 1;
                         attempt.async_parents.push(*id);
                     }
                 }
-                Dependency::Control(branch) => {
+                Dependency::Control { branch, port } => {
                     controls += 1;
-                    if let Some((condition, _)) = result
+                    if let Some((condition, outputs, error)) = result
                         && match branch {
-                            EdgeBranch::Always => condition != Some(false),
                             EdgeBranch::OnTrue => condition == Some(true),
                             EdgeBranch::OnFalse => condition == Some(false),
+                            EdgeBranch::Always => {
+                                condition != Some(false) && port_taken(port, outputs, error)
+                            }
                         }
                     {
                         taken += 1;
@@ -1005,8 +1122,9 @@ impl Scheduler {
                     timeout_ms,
                 } => {
                     controls += 1;
-                    if let Some((condition, _)) = result
+                    if let Some((condition, _, error)) = result
                         && condition != Some(false)
+                        && !error
                     {
                         taken += 1;
                         attempt.exchanges.push(Exchange {
@@ -1023,7 +1141,7 @@ impl Scheduler {
                     required,
                     revision,
                 } => {
-                    if let Some(output) = result.and_then(|(_, outputs)| {
+                    if let Some(output) = result.and_then(|(_, outputs, _)| {
                         outputs
                             .iter()
                             .find(|output| output.port == *port && output.revision == *revision)
@@ -1036,8 +1154,8 @@ impl Scheduler {
             }
             if taken > previously_taken {
                 // Keep the exact activating output when parallel loop frames overlap.
-                if matches!(dependency, Dependency::Control(_) | Dependency::Async)
-                    && let Some((_, outputs)) = result
+                if matches!(dependency, Dependency::Control { .. } | Dependency::Async)
+                    && let Some((_, outputs, _)) = result
                     && let Some(output) = outputs.iter().find(|output| output.port == "output")
                 {
                     attempt
@@ -1127,7 +1245,259 @@ mod schedule_branches {
             attempt,
             condition: Some(true),
             outputs: vec![],
+            error: false,
         }
+    }
+
+    fn attempt_number(commands: &[Command]) -> Result<u32> {
+        commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Dispatch(attempt) => Some(attempt.number),
+                _ => None,
+            })
+            .context("missing dispatch")
+    }
+
+    fn error_plan(on_error: OnError, error_edge: bool) -> Result<ExecutionPlan> {
+        let mut graph = graph(
+            &["http", "success", "recover"],
+            &[("http", "success", Always)],
+        )?;
+        let http = graph.nodes.first_mut().context("http")?;
+        http.node_type = "http".into();
+        http.on_error = on_error;
+        http.ports = crate::n8n::n8n_ports("http", 1);
+        if error_edge {
+            graph.edges.push(crate::Edge {
+                id: "recover".into(),
+                from: crate::Endpoint {
+                    node: "http".into(),
+                    port: "error".into(),
+                },
+                to: crate::Endpoint {
+                    node: "recover".into(),
+                    port: "in".into(),
+                },
+                branch: Always,
+                kind: EdgeKind::Flow,
+            });
+        } else {
+            graph.nodes.retain(|node| node.id != "recover");
+        }
+        let mut catalog = Catalog::default();
+        catalog.register_node(crate::validation::NodeSchema {
+            node_type: "http".into(),
+            versions: 1..=1,
+            ports: crate::n8n::n8n_ports("http", 1),
+            credentials: vec![],
+            error_output: true,
+        })?;
+        validate(&graph, &catalog)
+    }
+
+    fn plan_with_error_output() -> Result<ExecutionPlan> {
+        error_plan(OnError::ErrorOutput, true)
+    }
+
+    fn plan_with_error_output_stop() -> Result<ExecutionPlan> {
+        error_plan(OnError::Stop, false)
+    }
+
+    fn plan_with_retry() -> Result<ExecutionPlan> {
+        let mut graph = graph(&["http"], &[])?;
+        graph.nodes.first_mut().context("http")?.retry_on_fail = true;
+        validate(&graph, &Catalog::default())
+    }
+
+    fn failed_attempt(attempt: Uuid) -> RunEvent {
+        RunEvent::Succeeded {
+            attempt,
+            condition: None,
+            outputs: vec![],
+            error: true,
+        }
+    }
+
+    #[test]
+    fn error_output_continues_and_routes() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_error_output()?)?;
+        let dispatched = scheduler.advance(RunEvent::Start, 4)?;
+        let first = dispatch(&dispatched, "http")?;
+        let commands = scheduler.advance(failed_attempt(first), 4)?;
+        assert!(commands.iter().any(
+            |command| matches!(command, Command::Dispatch(attempt) if attempt.node == "recover")
+        ));
+        assert!(!commands.iter().any(
+            |command| matches!(command, Command::Dispatch(attempt) if attempt.node == "success")
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn stop_on_error_fails_run() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_error_output_stop()?)?;
+        let dispatched = scheduler.advance(RunEvent::Start, 4)?;
+        let first = dispatch(&dispatched, "http")?;
+        let commands = scheduler.advance(failed_attempt(first), 4)?;
+        assert!(matches!(
+            commands.last(),
+            Some(Command::Finish(RunStatus::Failed))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn retry_on_fail_redispatches_up_to_three() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_retry()?)?;
+        let mut attempt = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        for expected in 2..=3 {
+            let commands = scheduler.advance(RunEvent::Failed(attempt), 4)?;
+            assert_eq!(attempt_number(&commands)?, expected);
+            attempt = dispatch(&commands, "http")?;
+        }
+        let commands = scheduler.advance(RunEvent::Failed(attempt), 4)?;
+        assert!(matches!(
+            commands.last(),
+            Some(Command::Finish(RunStatus::Failed))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn port_branch_reads_n8n_output_names() {
+        assert_eq!(port_branch("out"), Some(0));
+        assert_eq!(port_branch("out1"), Some(1));
+        assert_eq!(port_branch("out12"), Some(12));
+        assert_eq!(port_branch("out0"), None);
+        assert_eq!(port_branch("error"), None);
+        assert_eq!(port_branch("output"), None);
+    }
+
+    #[test]
+    fn success_routes_by_output_port() -> Result<()> {
+        let mut graph = graph(
+            &["branch", "left", "right"],
+            &[("branch", "left", Always), ("branch", "right", Always)],
+        )?;
+        graph.edges[1].from.port = "out1".into();
+        let branch = graph.nodes.first_mut().context("branch")?;
+        branch.node_type = "branch".into();
+        branch.ports = crate::n8n::n8n_ports("branch", 2);
+        let mut catalog = Catalog::default();
+        catalog.register_node(crate::validation::NodeSchema {
+            node_type: "branch".into(),
+            versions: 1..=1,
+            ports: crate::n8n::n8n_ports("branch", 2),
+            credentials: vec![],
+            error_output: false,
+        })?;
+        let plan = validate(&graph, &catalog)?;
+        for (port, expected) in [("out", "left"), ("out1", "right")] {
+            let mut run = Scheduler::new(Uuid::new_v4(), plan.clone())?;
+            let first = dispatch(&run.advance(RunEvent::Start, 4)?, "branch")?;
+            let commands = run.advance(
+                RunEvent::Succeeded {
+                    attempt: first,
+                    condition: None,
+                    outputs: vec![OutputRef {
+                        id: Uuid::new_v4(),
+                        port: port.into(),
+                        revision: 1,
+                    }],
+                    error: false,
+                },
+                4,
+            )?;
+            let nodes: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Dispatch(attempt) => Some(attempt.node.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(nodes, [expected]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn continue_on_error_skips_normal_output() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), error_plan(OnError::Continue, false)?)?;
+        let first = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        let commands = scheduler.advance(failed_attempt(first), 4)?;
+        assert!(!commands.iter().any(
+            |command| matches!(command, Command::Dispatch(attempt) if attempt.node == "success")
+        ));
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, Command::Skipped(_)))
+        );
+        assert_eq!(
+            commands.last(),
+            Some(&Command::Finish(RunStatus::Succeeded))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn success_does_not_reach_the_error_branch() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_error_output()?)?;
+        let first = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        let commands = scheduler.advance(
+            RunEvent::Succeeded {
+                attempt: first,
+                condition: None,
+                outputs: vec![OutputRef {
+                    id: Uuid::new_v4(),
+                    port: "out".into(),
+                    revision: 1,
+                }],
+                error: false,
+            },
+            4,
+        )?;
+        assert!(commands.iter().any(
+            |command| matches!(command, Command::Dispatch(attempt) if attempt.node == "success")
+        ));
+        assert!(!commands.iter().any(
+            |command| matches!(command, Command::Dispatch(attempt) if attempt.node == "recover")
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn blocked_node_is_excluded_and_run_finishes_blocked() -> Result<()> {
+        let mut graph = graph(
+            &["blocked_node", "downstream", "other"],
+            &[("blocked_node", "downstream", Always)],
+        )?;
+        graph.nodes.first_mut().context("blocked")?.node_type = "unresolved".into();
+        let plan = validate(&graph, &Catalog::default())?;
+        assert_eq!(
+            plan.blocked,
+            std::collections::HashSet::from(["blocked_node".into()])
+        );
+        let mut run = Scheduler::new(Uuid::new_v4(), plan)?;
+        let commands = run.advance(RunEvent::Start, 2)?;
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, Command::Dispatch(attempt)
+                    if attempt.node == "blocked_node"))
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, Command::Skipped(_)))
+        );
+        let other = dispatch(&commands, "other")?;
+        assert_eq!(
+            run.advance(success(other), 2)?,
+            [Command::Finish(RunStatus::Blocked)]
+        );
+        Ok(())
     }
 
     #[test]
@@ -1273,6 +1643,7 @@ mod schedule_branches {
                 attempt: first,
                 condition: None,
                 outputs: vec![artifact.clone()],
+                error: false,
             },
             1,
         )?;
@@ -1529,6 +1900,7 @@ mod schedule_branches {
                     attempt: dispatch(&commands, "gate_choice")?,
                     condition: Some(branch == "left"),
                     outputs: vec![],
+                    error: false,
                 },
                 1,
             )?;
@@ -1542,6 +1914,7 @@ mod schedule_branches {
                     attempt: dispatch(&commands, branch)?,
                     condition: None,
                     outputs: vec![output.clone()],
+                    error: false,
                 },
                 1,
             )?;
@@ -1582,6 +1955,7 @@ mod schedule_branches {
                 attempt: body,
                 condition: None,
                 outputs: vec![original.clone()],
+                error: false,
             },
             2,
         )?;
@@ -1598,6 +1972,7 @@ mod schedule_branches {
                 attempt: next_body,
                 condition: None,
                 outputs: vec![newer.clone()],
+                error: false,
             },
             3,
         )?;
@@ -1683,6 +2058,7 @@ mod schedule_branches {
                     attempt: dispatch(&first, "source")?,
                     condition: None,
                     outputs: vec![output.clone()],
+                    error: false,
                 },
                 2,
             )?;

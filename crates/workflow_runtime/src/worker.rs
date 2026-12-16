@@ -455,6 +455,7 @@ impl Worker {
                     attempt: attempt.id,
                     outputs,
                     condition,
+                    error: false,
                 }
             }
             Err(error) if !matches!(execution.phase, Phase::Claimed) => return Err(error),

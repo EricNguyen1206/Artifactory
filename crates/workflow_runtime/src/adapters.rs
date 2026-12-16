@@ -1079,6 +1079,7 @@ mod adapter_contract {
                 number: 1,
                 exchanges: vec![],
                 async_parents: vec![],
+                output_ports: vec![],
             },
             inputs: vec![],
             deadline: SystemTime::now() + Duration::from_secs(5),

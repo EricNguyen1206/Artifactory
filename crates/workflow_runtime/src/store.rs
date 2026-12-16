@@ -1060,6 +1060,7 @@ mod recover_attempts {
             attempt,
             condition: None,
             outputs: vec![],
+            error: false,
         }
     }
 

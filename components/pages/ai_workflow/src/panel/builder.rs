@@ -3148,6 +3148,7 @@ mod builder_canvas {
             attempt: source,
             condition: None,
             outputs: vec![],
+            error: false,
         }]);
         let target = Uuid::new_v4();
         activity.dispatch(target, edge.to.node.clone());
@@ -3660,6 +3661,7 @@ mod builder_canvas {
                     attempt: source,
                     condition: None,
                     outputs: vec![],
+                    error: false,
                 }],
                 dispatch: Some((target, edge.to.node)),
             });
