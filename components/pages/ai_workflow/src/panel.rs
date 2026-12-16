@@ -47,6 +47,8 @@ pub(crate) struct BuilderState {
     pub document: Option<GraphV2>,
     pub saved: Option<GraphV2>,
     pub selected: Option<String>,
+    /// Nodes downstream of an unresolved node, from the import report computed when the file opened.
+    pub(crate) blocked: std::collections::HashSet<String>,
     editing: Option<TemplateForm>,
     upgrade: Option<crate::graph::UpgradePreview>,
     proposal: Option<Node>,
@@ -155,6 +157,7 @@ impl BuilderState {
             "Choose a workflow in this workspace"
         );
         self.undo.clear();
+        self.blocked.clear();
         self.selected = graph.nodes.first().map(|node| node.id.clone());
         self.proposal = None;
         self.saved = saved.then(|| graph.clone());

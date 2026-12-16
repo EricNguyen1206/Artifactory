@@ -5,14 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn frame_fixture(nodes: usize, edges: usize, active: usize) -> GraphV2 {
-    let root = tempfile::tempdir().expect("fixture root");
-    let mut state = builder_canvas::fixture(root.path()).expect("fixture");
+pub fn frame_fixture(nodes: usize, edges: usize, active: usize) -> Result<GraphV2> {
+    let root = tempfile::tempdir()?;
+    let mut state = builder_canvas::fixture(root.path())?;
     state.saved = state.document.clone();
-    state
-        .start("Frame budget", &vec!["agent".into(); nodes])
-        .expect("start");
-    let mut graph = state.document.take().expect("graph");
+    state.start("Frame budget", &vec!["agent".into(); nodes])?;
+    let mut graph = state.document.take().context("graph")?;
     let columns = if nodes >= 200 { 50 } else { 10 };
     for (index, node) in graph.nodes.iter_mut().enumerate() {
         node.x = (index % columns) as f32 * 300.;
@@ -42,8 +40,8 @@ pub fn frame_fixture(nodes: usize, edges: usize, active: usize) -> GraphV2 {
         })
         .collect();
     graph.edges.extend(shortcuts);
-    assert!(active * 2 <= graph.nodes.len());
-    graph
+    ensure!(active * 2 <= graph.nodes.len(), "More active nodes than pairs");
+    Ok(graph)
 }
 
 pub(crate) fn frame_activity(graph: &GraphV2, active: usize) -> Activity {
@@ -99,7 +97,7 @@ fn measure_frames(
     active: usize,
     comfortable: bool,
     reduced: bool,
-) -> (GraphV2, FrameReport) {
+) -> Result<(GraphV2, FrameReport)> {
     use futures::{FutureExt, StreamExt};
     let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
     cx.update(|_, cx| {
@@ -114,7 +112,7 @@ fn measure_frames(
             })
         });
     });
-    let graph = frame_fixture(nodes, edges, active);
+    let graph = frame_fixture(nodes, edges, active)?;
     panel.update(cx, |panel, cx| {
         panel.builder.document = Some(graph.clone());
         panel.builder.saved = panel.builder.document.clone();
@@ -177,11 +175,11 @@ fn measure_frames(
         idle_redraws,
         peak_rss: peak_rss(),
     };
-    (graph, report)
+    Ok((graph, report))
 }
 
-async fn budget_fixture(cx: &mut gpui::TestAppContext) -> (GraphV2, u32) {
-    let (graph, report) = measure_frames(cx, 500, 750, 20, false, true);
+async fn budget_fixture(cx: &mut gpui::TestAppContext) -> Result<(GraphV2, u32)> {
+    let (graph, report) = measure_frames(cx, 500, 750, 20, false, true)?;
     println!(
         "frames p50={:.2}ms p95={:.2}ms max={:.2}ms idle_redraws={} peak_rss={}MiB",
         report.p50_ms,
@@ -192,29 +190,34 @@ async fn budget_fixture(cx: &mut gpui::TestAppContext) -> (GraphV2, u32) {
     );
     // Debug builds are several times slower than the shipping renderer.
     #[cfg(not(debug_assertions))]
-    assert!(report.p95_ms <= 16.7, "p95 {:.2} ms", report.p95_ms);
-    (graph, report.idle_redraws)
+    ensure!(report.p95_ms <= 16.7, "p95 {:.2} ms", report.p95_ms);
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "frame-budget p95 NOT asserted in a debug build; run: cargo test --profile release-fast -p ai_workflow workflow_frame_budget"
+    );
+    Ok((graph, report.idle_redraws))
 }
 
 #[gpui::test]
-async fn workflow_frame_budget_holds_for_large_graphs(cx: &mut gpui::TestAppContext) {
-    let (graph, idle) = budget_fixture(cx).await;
+async fn workflow_frame_budget_holds_for_large_graphs(cx: &mut gpui::TestAppContext) -> Result<()> {
+    let (graph, idle) = budget_fixture(cx).await?;
     assert_eq!(graph.nodes.len(), 500);
     assert_eq!(graph.edges.len(), 750);
     assert_eq!(idle, 0);
+    Ok(())
 }
 
 #[gpui::test]
 #[ignore = "prints the frame matrix; run with --ignored --nocapture"]
-fn workflow_frame_matrix(cx: &mut gpui::TestAppContext) {
-    let (_, animated) = measure_frames(cx, 500, 750, 20, false, false);
+fn workflow_frame_matrix(cx: &mut gpui::TestAppContext) -> Result<()> {
+    let (_, animated) = measure_frames(cx, 500, 750, 20, false, false)?;
     println!(
         "matrix nodes=500 edges=750 comfortable=false reduced=false running=20 p50={:.2}ms p95={:.2}ms max={:.2}ms (animating by design)",
         animated.p50_ms, animated.p95_ms, animated.max_ms
     );
     for (nodes, edges) in [(500, 750), (60, 90)] {
         for comfortable in [false, true] {
-            let (_, report) = measure_frames(cx, nodes, edges, 20, comfortable, true);
+            let (_, report) = measure_frames(cx, nodes, edges, 20, comfortable, true)?;
             println!(
                 "matrix nodes={nodes} edges={edges} comfortable={comfortable} reduced=true p50={:.2}ms p95={:.2}ms max={:.2}ms idle_redraws={} peak_rss={}MiB",
                 report.p50_ms,
@@ -225,6 +228,7 @@ fn workflow_frame_matrix(cx: &mut gpui::TestAppContext) {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -250,7 +254,7 @@ fn workflow_frame_budget(cx: &mut gpui::TestAppContext) {
     let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
     cx.run_until_parked();
     let activity = panel.update(cx, |panel, cx| {
-        let fixture = frame_fixture(500, 750, 20);
+        let fixture = frame_fixture(500, 750, 20).expect("fixture");
         let activity = frame_activity(&fixture, 20);
         panel.builder.document = Some(fixture);
         panel.builder.saved = panel.builder.document.clone();
@@ -419,7 +423,7 @@ pub(crate) fn run() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().to_owned();
     let mut state = builder_canvas::fixture(&path)?;
-    let fixture = frame_fixture(count, count * 3 / 2, 20);
+    let fixture = frame_fixture(count, count * 3 / 2, 20)?;
     let activity = frame_activity(&fixture, 20);
     state.document = Some(fixture);
     state.saved = state.document.clone();
@@ -496,9 +500,9 @@ pub(crate) fn run() -> Result<()> {
 }
 
 #[gpui::test]
-fn offscreen_nodes_build_no_cards(cx: &mut gpui::TestAppContext) {
+fn offscreen_nodes_build_no_cards(cx: &mut gpui::TestAppContext) -> Result<()> {
     let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
-    let graph = frame_fixture(500, 750, 20);
+    let graph = frame_fixture(500, 750, 20)?;
     panel.update(cx, |panel, cx| {
         panel.builder.document = Some(graph.clone());
         panel.builder.saved = panel.builder.document.clone();
@@ -529,63 +533,86 @@ fn offscreen_nodes_build_no_cards(cx: &mut gpui::TestAppContext) {
         assert!(expected > 0 && expected < 60, "{expected} visible");
         assert_eq!(built, expected, "cards are built for visible nodes only");
     }
+    Ok(())
 }
 
 #[gpui::test]
-fn idle_graph_requests_no_frames_with_or_without_reduced_motion(cx: &mut gpui::TestAppContext) {
+fn idle_graph_requests_no_frames_with_or_without_reduced_motion(
+    cx: &mut gpui::TestAppContext,
+) -> Result<()> {
     for (reduced, running) in [(true, 20), (true, 0), (false, 0)] {
-        let (_, report) = measure_frames(cx, 60, 90, running, false, reduced);
+        let (_, report) = measure_frames(cx, 60, 90, running, false, reduced)?;
         assert_eq!(
             report.idle_redraws, 0,
             "reduced={reduced} running={running}"
         );
     }
+    Ok(())
 }
 
-#[test]
-fn event_batches_report_one_change() {
-    let graph = frame_fixture(60, 90, 0);
-    let mut activity = frame_activity(&graph, 0);
-    let first = Uuid::new_v4();
-    let second = Uuid::new_v4();
-    activity.dispatch(first, graph.nodes[0].id.clone());
-    activity.dispatch(second, graph.nodes[1].id.clone());
-    let batch = [
+#[gpui::test]
+fn event_batches_notify_once_per_batch(cx: &mut gpui::TestAppContext) -> Result<()> {
+    use futures::{FutureExt, StreamExt};
+    let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
+    let graph = frame_fixture(60, 90, 0)?;
+    panel.update(cx, |panel, cx| {
+        panel.builder.document = Some(graph.clone());
+        panel.builder.saved = panel.builder.document.clone();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let attempts = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    view.update(cx, |view, _| {
+        let activity = &mut view.builder.as_mut().expect("board").activity;
+        activity.start(&graph);
+        for (attempt, node) in attempts.iter().zip(&graph.nodes) {
+            activity.dispatch(*attempt, node.id.clone());
+        }
+    });
+    cx.run_until_parked();
+    let mut notifications = Box::pin(cx.notifications(&view));
+    fn count(notifications: &mut (impl futures::Stream<Item = ()> + Unpin)) -> usize {
+        let mut count = 0;
+        while notifications.next().now_or_never().flatten().is_some() {
+            count += 1;
+        }
+        count
+    }
+    count(&mut notifications);
+    let first = [
         RunEvent::Succeeded {
-            attempt: first,
+            attempt: attempts[0],
             condition: None,
             outputs: vec![],
             error: false,
         },
-        RunEvent::Failed(second),
+        RunEvent::Failed(attempts[1]),
+        RunEvent::Failed(attempts[2]),
     ];
-    assert!(activity.apply_event_batch(&batch));
-    assert!(!activity.apply_event_batch(&batch), "replaying changes nothing");
+    view.update(cx, |view, cx| view.apply_events(&first, cx));
+    cx.run_until_parked();
+    assert_eq!(count(&mut notifications), 1, "three events, one notify");
+    view.update(cx, |view, cx| view.apply_events(&first, cx));
+    cx.run_until_parked();
+    assert_eq!(count(&mut notifications), 0, "replayed events change nothing");
+    view.update(cx, |view, cx| view.apply_events(&[RunEvent::Pause], cx));
+    view.update(cx, |view, cx| view.apply_events(&[RunEvent::Resume], cx));
+    cx.run_until_parked();
+    assert_eq!(count(&mut notifications), 2, "two batches, two notifies");
+    Ok(())
 }
 
 #[gpui::test]
-fn n8n_cards_label_branches_errors_pins_and_unresolved_nodes(cx: &mut gpui::TestAppContext) {
-    use workflow_core::{Port, PortDirection, PortType};
+fn n8n_cards_label_branches_errors_pins_and_unresolved_nodes(
+    cx: &mut gpui::TestAppContext,
+) -> Result<()> {
     let (_root, panel, _view, cx) = builder_canvas::native_fixture(cx);
-    let mut graph = frame_fixture(2, 1, 0);
+    let mut graph = frame_fixture(2, 1, 0)?;
     graph.edges.clear();
     graph.source = Some(serde_json::json!({"pinData": {"Fetch": [{"json": {}}]}}));
     let node = &mut graph.nodes[0];
     node.label = "Fetch".into();
-    node.ports = [
-        ("in", PortDirection::Input),
-        ("out", PortDirection::Output),
-        ("out1", PortDirection::Output),
-        ("error", PortDirection::Output),
-    ]
-    .into_iter()
-    .map(|(name, direction)| Port {
-        name: name.into(),
-        direction,
-        kind: PortType::Flow,
-        required: false,
-    })
-    .collect();
+    node.ports = n8n_test_ports(&["out", "out1", "error"]);
     panel.update(cx, |panel, cx| {
         panel.builder.document = Some(graph.clone());
         panel.builder.saved = panel.builder.document.clone();
@@ -601,4 +628,90 @@ fn n8n_cards_label_branches_errors_pins_and_unresolved_nodes(cx: &mut gpui::Test
         assert!(cx.debug_bounds(selector).is_some(), "{selector}");
     }
     assert!(cx.debug_bounds("label-agent-in").is_none());
+    Ok(())
+}
+
+fn n8n_test_ports(outputs: &[&str]) -> Vec<workflow_core::Port> {
+    use workflow_core::{Port, PortDirection, PortType};
+    std::iter::once(("in", PortDirection::Input))
+        .chain(outputs.iter().map(|name| (*name, PortDirection::Output)))
+        .map(|(name, direction)| Port {
+            name: name.into(),
+            direction,
+            kind: PortType::Flow,
+            required: false,
+        })
+        .collect()
+}
+
+#[test]
+fn n8n_outputs_are_labelled_by_node_type() -> Result<()> {
+    let mut node = frame_fixture(2, 1, 0)?.nodes.remove(0);
+    let labels = |node: &Node, names: &[&str]| {
+        names
+            .iter()
+            .map(|name| n8n_output_label(node, name, names.len()))
+            .collect::<Vec<_>>()
+    };
+    node.node_type = "n8n-nodes-base.if".into();
+    assert_eq!(labels(&node, &["out", "out1"]), ["true", "false"]);
+    node.node_type = "n8n-nodes-base.splitInBatches".into();
+    assert_eq!(labels(&node, &["out", "out1"]), ["done", "loop"]);
+    node.node_type = "n8n-nodes-base.filter".into();
+    assert_eq!(labels(&node, &["out"]), ["kept"]);
+    assert_eq!(labels(&node, &["out", "out1"]), ["kept", "discarded"]);
+    node.node_type = "n8n-nodes-base.switch".into();
+    node.parameters = serde_json::json!({"rules": {"values": [{}, {}]}});
+    assert_eq!(labels(&node, &["out", "out1", "out2"]), ["0", "1", "fallback"]);
+    node.parameters = serde_json::json!({"rules": {"values": [{}, {}]}, "options": {"fallbackOutput": "none"}});
+    assert_eq!(labels(&node, &["out", "out1"]), ["0", "1"]);
+    node.parameters = serde_json::json!({});
+    assert_eq!(labels(&node, &["out", "out1", "out2"]), ["0", "1", "2"]);
+    node.node_type = "n8n-nodes-base.set".into();
+    assert_eq!(labels(&node, &["out"]), [""]);
+    assert_eq!(labels(&node, &["out", "out1"]), ["1", "2"]);
+    Ok(())
+}
+
+#[gpui::test]
+fn blocked_downstream_cards_are_drawn_blocked_without_changing_card_counts(
+    cx: &mut gpui::TestAppContext,
+) -> Result<()> {
+    let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
+    let mut graph = frame_fixture(4, 3, 0)?;
+    for (node, label) in graph.nodes.iter_mut().zip(["Head", "Blocked", "Beside", "Tail"]) {
+        node.label = label.into();
+    }
+    let blocked = graph.nodes[1].id.clone();
+    panel.update(cx, |panel, cx| {
+        panel.builder.document = Some(graph.clone());
+        panel.builder.saved = panel.builder.document.clone();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let mut redraw = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.builder.as_mut().expect("board").cards_built.set(0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            view.builder.as_ref().expect("board").cards_built.get()
+        })
+    };
+    let drawn = redraw(cx);
+    for selector in ["blocked-Head", "blocked-Blocked", "blocked-Beside", "blocked-Tail"] {
+        assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+    }
+    panel.update(cx, |panel, cx| {
+        panel.builder.blocked.insert(blocked);
+        cx.notify();
+    });
+    let redrawn = redraw(cx);
+    assert!(cx.debug_bounds("blocked-Blocked").is_some());
+    for selector in ["blocked-Head", "blocked-Beside", "blocked-Tail"] {
+        assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+    }
+    assert_eq!(redrawn, drawn, "blocked state adds and removes no cards");
+    Ok(())
 }

@@ -173,6 +173,7 @@ impl WorkflowPanel {
 
     pub(super) fn reset_open_workflow(&mut self, cx: &mut Context<Self>) {
         self.edit = EditState::default();
+        self.builder.blocked.clear();
         self.run_history.clear();
         self.catalog_notice = None;
         self.shell.update(cx, |shell, cx| {
@@ -223,6 +224,10 @@ impl WorkflowPanel {
             skipped,
         } = view;
         self.builder.undo.clear();
+        self.builder.blocked = match &report {
+            ImportReport::Blocked(nodes) => nodes.iter().cloned().collect(),
+            _ => Default::default(),
+        };
         self.builder.proposal = None;
         self.builder.selected = graph.nodes.first().map(|node| node.id.clone());
         self.builder.saved = Some(graph.clone());
@@ -891,6 +896,38 @@ mod tests {
         assert_eq!(file["nodes"][0]["parameters"]["url"], "https://sibling.test");
         assert_eq!(file["nodes"][0]["siblingField"], json!({"keep": true}));
         assert!(file["nodes"][0].get("futureField").is_none());
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn the_canvas_blocked_set_comes_from_the_import_report(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
+        let fixture = fixture(cx)?;
+        let workflow = br#"{"name":"Blocked","nodes":[
+          {"parameters":{},"type":"vendor.mystery","typeVersion":1,"position":[0,0],"id":"u","name":"Mystery"},
+          {"parameters":{"url":"https://x.test"},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[200,0],"id":"d","name":"Down"},
+          {"parameters":{"url":"https://x.test"},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[400,0],"id":"e","name":"Further"},
+          {"parameters":{"url":"https://x.test"},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[0,200],"id":"s","name":"Aside"}],
+          "connections":{"Mystery":{"main":[[{"node":"Down","type":"main","index":0}]]},
+                         "Down":{"main":[[{"node":"Further","type":"main","index":0}]]}}}"#;
+        let path = graph::import_n8n(fixture.directory.path(), fixture.profile, workflow)?;
+        let id = graph::open_n8n(&path, fixture.profile)?.id;
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.refresh_workflow_list(cx));
+        cx.run_until_parked();
+        fixture.panel.update(cx, |panel, cx| panel.select_workflow(id, cx));
+        cx.run_until_parked();
+        fixture.panel.read_with(cx, |panel, _| {
+            let mut blocked: Vec<_> = panel.builder.blocked.iter().cloned().collect();
+            blocked.sort();
+            assert_eq!(blocked, ["d", "e"], "downstream only; the unresolved node has its own style");
+        });
+        open(&fixture, cx);
+        fixture
+            .panel
+            .read_with(cx, |panel, _| assert!(panel.builder.blocked.is_empty()));
         Ok(())
     }
 

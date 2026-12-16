@@ -1792,6 +1792,51 @@ fn graph_bounds(graph: &GraphV2) -> Option<Bounds<Pixels>> {
         .reduce(|a, b| a.union(&b))
 }
 
+/// Output labels for n8n-imported nodes (ports `out`, `out1`, ...), by node type.
+fn n8n_output_label(node: &Node, name: &str, outputs: usize) -> String {
+    let index = match name.strip_prefix("out") {
+        Some("") => 0,
+        Some(digits) => digits.parse::<usize>().unwrap_or(usize::MAX),
+        None => return if outputs > 1 { name.to_string() } else { String::new() },
+    };
+    let kind = node.node_type.strip_prefix("n8n-nodes-base.").unwrap_or_default();
+    let named = match (kind, index) {
+        ("if", 0) => Some("true"),
+        ("if", 1) => Some("false"),
+        ("splitInBatches", 0) => Some("done"),
+        ("splitInBatches", 1) => Some("loop"),
+        ("filter", 0) => Some("kept"),
+        ("filter", 1) => Some("discarded"),
+        _ => None,
+    };
+    if let Some(named) = named {
+        return named.to_string();
+    }
+    if kind == "switch" && index.checked_add(1) == Some(outputs) {
+        let parameters = &node.parameters;
+        let rules = parameters
+            .pointer("/rules/values")
+            .or_else(|| parameters.get("rules"))
+            .and_then(|rules| rules.as_array())
+            .map(Vec::len);
+        let fallback = parameters
+            .pointer("/options/fallbackOutput")
+            .or_else(|| parameters.get("fallbackOutput"));
+        let last_is_fallback = rules == outputs.checked_sub(1)
+            && !matches!(fallback, Some(value) if value.as_str().is_some_and(|text| text == "none") || value.is_number() || value.as_str().is_some_and(|text| text.trim().parse::<usize>().is_ok()));
+        if last_is_fallback {
+            return "fallback".to_string();
+        }
+    }
+    if kind == "switch" {
+        index.to_string()
+    } else if outputs > 1 {
+        index.saturating_add(1).to_string()
+    } else {
+        String::new()
+    }
+}
+
 impl Status {
     fn color(self, cx: &App) -> Hsla {
         let status = cx.theme().status();
@@ -1819,6 +1864,7 @@ fn paint_wire(
     start: Point<Pixels>,
     end: Point<Pixels>,
     color: Hsla,
+    dashed: bool,
     bidi: bool,
     packets: u8,
     phase: f32,
@@ -1828,6 +1874,9 @@ fn paint_wire(
     let first = point(start.x + span, start.y);
     let last = point(end.x - span, end.y);
     let mut stroke = PathBuilder::stroke(px(2.5));
+    if dashed {
+        stroke = stroke.dash_array(&[px(5.), px(4.)]);
+    }
     stroke.move_to(start);
     stroke.cubic_bezier_to(end, first, last);
     if let Ok(path) = stroke.build() {
@@ -1863,6 +1912,7 @@ impl BuilderCanvas {
         selected: bool,
         resolved: bool,
         pinned: bool,
+        blocked: bool,
         cx: &Context<WorkflowView>,
     ) -> AnyElement {
         #[cfg(test)]
@@ -1876,6 +1926,8 @@ impl BuilderCanvas {
             status.color(cx)
         } else if selected {
             colors.border_focused
+        } else if blocked {
+            cx.theme().status().warning
         } else if trigger {
             cx.theme().status().success
         } else if diamond(node) {
@@ -1883,7 +1935,11 @@ impl BuilderCanvas {
         } else {
             colors.border
         };
-        let background = colors.elevated_surface_background;
+        let background = if blocked && status.is_none() {
+            cx.theme().status().warning_background
+        } else {
+            colors.elevated_surface_background
+        };
         let id = node.id.clone();
         let mut element = v_flex()
             .absolute()
@@ -1937,7 +1993,7 @@ impl BuilderCanvas {
                 .bg(background)
                 .border_2()
                 .border_color(color)
-                .when(!resolved, |card| card.border_dashed())
+                .when(!resolved || blocked, |card| card.border_dashed())
                 .rounded(px(if trigger { height(node) } else { 18. } * zoom));
         }
         if zoom < 0.65 {
@@ -1977,6 +2033,20 @@ impl BuilderCanvas {
                     .truncate()
                     .child(node.label.clone()),
             )
+            .when(blocked, |card| {
+                card.child(
+                    div()
+                        .debug_selector(|| format!("blocked-{}", node.label))
+                        .absolute()
+                        .top(px(-9. * zoom))
+                        .left(px(10. * zoom))
+                        .child(
+                            Typography::new("Blocked")
+                                .size(LabelSize::XSmall)
+                                .color(Color::Warning),
+                        ),
+                )
+            })
             .when(pinned, |card| {
                 card.child(
                     div()
@@ -2025,10 +2095,7 @@ impl BuilderCanvas {
                 "true" => "Yes".to_string(),
                 "false" => "No".to_string(),
                 "error" => "Error".to_string(),
-                name if output && branches > 1 => name
-                    .strip_prefix("out")
-                    .and_then(|suffix| suffix.parse::<usize>().ok().or(suffix.is_empty().then_some(0)))
-                    .map_or_else(|| name.to_string(), |branch| (branch + 1).to_string()),
+                name if output => n8n_output_label(node, name, branches),
                 _ => String::new(),
             };
             let fill = if active {
@@ -2310,10 +2377,13 @@ impl BuilderCanvas {
             };
             let chosen = self.wire.as_ref() == Some(&edge.id);
             let active = self.activity.active(edge);
+            let blocked = state.blocked.contains(&edge.to.node);
             let color = if active {
                 Status::Active.color(cx)
             } else if chosen {
                 colors.text_accent
+            } else if blocked {
+                cx.theme().status().warning
             } else if edge.kind == EdgeKind::Data {
                 cx.theme().status().warning
             } else {
@@ -2338,6 +2408,7 @@ impl BuilderCanvas {
                 color,
                 matches!(edge.kind, EdgeKind::Bidi { .. }),
                 self.activity.packets(edge, cx.reduce_motion()),
+                blocked,
             ));
             if self.viewport.zoom < 0.65 && !chosen {
                 continue;
@@ -2417,7 +2488,7 @@ impl BuilderCanvas {
             && let Some(start) = self.source.as_ref().and_then(lookup)
         {
             let start = self.viewport.screen(start);
-            wires.push((start, start + *delta, colors.text_accent, false, 0));
+            wires.push((start, start + *delta, colors.text_accent, false, 0, false));
         }
         let phase = (self.clock.elapsed().as_secs_f64() / 1.2).fract() as f32;
         let previous = self.board_bounds;
@@ -2449,11 +2520,12 @@ impl BuilderCanvas {
                         if wires.iter().any(|wire| wire.4 > 0) {
                             window.request_animation_frame();
                         }
-                        for (start, end, color, bidi, packets) in wires {
+                        for (start, end, color, bidi, packets, dashed) in wires {
                             paint_wire(
                                 bounds.origin + start,
                                 bounds.origin + end,
                                 color,
+                                dashed,
                                 bidi,
                                 packets,
                                 phase,
@@ -2478,6 +2550,7 @@ impl BuilderCanvas {
                             state.selected.as_ref() == Some(&node.id),
                             state.resolved(node),
                             pinned.contains(node.label.as_str()),
+                            state.blocked.contains(&node.id),
                             cx,
                         )
                     }),
