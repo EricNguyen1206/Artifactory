@@ -237,6 +237,9 @@ impl WorkflowPanel {
         self.shell.update(cx, |shell, cx| {
             shell.set_catalog(&catalog, cx);
             shell.set_nodes(graph.nodes.iter().map(|node| node.id.clone()).collect(), cx);
+            // Models equal up to `source` are treated as unchanged, so a different
+            // workflow must start from none or it would keep the previous file's `source`.
+            shell.set_node_models(Vec::new(), cx);
             shell.set_node_models(graph.nodes.clone(), cx);
             shell.set_current_workflow(Some((path, graph)), cx);
             shell.set_import_report(report, cx);
@@ -857,6 +860,37 @@ mod tests {
             assert_eq!(panel.builder.document.as_ref().map(|graph| graph.id), Some(fixture.second.0));
         });
         shell.read_with(cx, |shell, _| assert_eq!(shell.current_path(), Some(&fixture.second.1)));
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn editing_the_second_workflow_keeps_its_own_unknown_keys(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
+        let fixture = fixture(cx)?;
+        let sibling = std::str::from_utf8(WORKFLOW)?.replace("futureField", "siblingField");
+        let sibling_path =
+            graph::import_n8n(fixture.directory.path(), fixture.profile, sibling.as_bytes())?;
+        let sibling_id = graph::open_n8n(&sibling_path, fixture.profile)?.id;
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.refresh_workflow_list(cx));
+        cx.run_until_parked();
+        open(&fixture, cx);
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.select_workflow(sibling_id, cx));
+        cx.run_until_parked();
+        let shell = shell(&fixture, cx);
+        shell.update(cx, |shell, cx| {
+            shell.select("a".into(), cx);
+            shell.edit_parameter_text("a", "url", "https://sibling.test", cx);
+        });
+        settle(cx);
+        let file = stored(&sibling_path)?;
+        assert_eq!(file["nodes"][0]["parameters"]["url"], "https://sibling.test");
+        assert_eq!(file["nodes"][0]["siblingField"], json!({"keep": true}));
+        assert!(file["nodes"][0].get("futureField").is_none());
         Ok(())
     }
 

@@ -246,7 +246,7 @@ impl Monitor {
 
     fn advance(&mut self, delta: client::RunDelta) {
         self.checkpoint_events += self.latest.events.len();
-        self.previous.apply(&self.latest.events);
+        self.previous.apply_event_batch(&self.latest.events);
         if let Some((id, node)) = self.latest.dispatch.take() {
             self.previous.dispatch(id, node);
         }
@@ -795,6 +795,8 @@ pub(crate) struct BuilderCanvas {
     #[cfg(unix)]
     thread_input: Option<Entity<Editor>>,
     error: Option<String>,
+    #[cfg(test)]
+    cards_built: std::cell::Cell<usize>,
 }
 enum Drag {
     Map(MapDrag),
@@ -1236,6 +1238,8 @@ impl WorkflowView {
                 port: 0,
                 palette: None,
                 error: None,
+                #[cfg(test)]
+                cards_built: Default::default(),
             });
         #[cfg(unix)]
         view.sync_activity(panel, cx);
@@ -1858,8 +1862,11 @@ impl BuilderCanvas {
         node: &Node,
         selected: bool,
         resolved: bool,
+        pinned: bool,
         cx: &Context<WorkflowView>,
     ) -> AnyElement {
+        #[cfg(test)]
+        self.cards_built.set(self.cards_built.get() + 1);
         let zoom = self.viewport.zoom;
         let origin = self.viewport.screen(position(node));
         let colors = cx.theme().colors();
@@ -1930,6 +1937,7 @@ impl BuilderCanvas {
                 .bg(background)
                 .border_2()
                 .border_color(color)
+                .when(!resolved, |card| card.border_dashed())
                 .rounded(px(if trigger { height(node) } else { 18. } * zoom));
         }
         if zoom < 0.65 {
@@ -1969,6 +1977,20 @@ impl BuilderCanvas {
                     .truncate()
                     .child(node.label.clone()),
             )
+            .when(pinned, |card| {
+                card.child(
+                    div()
+                        .debug_selector(|| format!("pinned-{}", node.label))
+                        .absolute()
+                        .top(px(4. * zoom))
+                        .right(px(10. * zoom))
+                        .child(
+                            Typography::new("Pinned")
+                                .size(LabelSize::XSmall)
+                                .color(Color::Info),
+                        ),
+                )
+            })
             .child(
                 Typography::new(if let Some(status) = status {
                     status.label()
@@ -1982,6 +2004,11 @@ impl BuilderCanvas {
                 .size(LabelSize::XSmall)
                 .color(if resolved { Color::Muted } else { Color::Error }),
             );
+        let branches = node
+            .ports
+            .iter()
+            .filter(|port| port.direction == PortDirection::Output && port.name != "error")
+            .count();
         for (index, port) in node.ports.iter().enumerate() {
             let endpoint = Endpoint {
                 node: node.id.clone(),
@@ -1993,13 +2020,21 @@ impl BuilderCanvas {
                 || (selected && self.port % node.ports.len() == index);
             let flow = port.kind == PortType::Flow;
             let output = port.direction == PortDirection::Output;
+            let failure = output && port.name == "error";
             let label = match port.name.as_str() {
-                "true" => "Yes",
-                "false" => "No",
-                _ => "",
+                "true" => "Yes".to_string(),
+                "false" => "No".to_string(),
+                "error" => "Error".to_string(),
+                name if output && branches > 1 => name
+                    .strip_prefix("out")
+                    .and_then(|suffix| suffix.parse::<usize>().ok().or(suffix.is_empty().then_some(0)))
+                    .map_or_else(|| name.to_string(), |branch| (branch + 1).to_string()),
+                _ => String::new(),
             };
             let fill = if active {
                 colors.text_accent
+            } else if failure {
+                cx.theme().status().error
             } else if !flow {
                 cx.theme().status().warning
             } else {
@@ -2029,10 +2064,13 @@ impl BuilderCanvas {
                     .when(!label.is_empty(), |element| {
                         element.child(
                             div()
+                                .debug_selector(|| format!("label-{}-{}", node.node_type, port.name))
                                 .absolute()
                                 .left(px(21.))
                                 .bg(colors.editor_background)
-                                .child(Typography::new(label).size(LabelSize::XSmall)),
+                                .child(Typography::new(label).size(LabelSize::XSmall).color(
+                                    if failure { Color::Error } else { Color::Default },
+                                )),
                         )
                     })
                     .on_mouse_down(
@@ -2231,6 +2269,13 @@ impl BuilderCanvas {
         } else {
             graph
         };
+        let pinned: HashSet<&str> = graph
+            .source
+            .as_ref()
+            .and_then(|source| source.get("pinData"))
+            .and_then(|pins| pins.as_object())
+            .map(|pins| pins.keys().map(String::as_str).collect())
+            .unwrap_or_default();
         let mut points = std::collections::HashMap::with_capacity(graph.nodes.len() * 2);
         for node in &graph.nodes {
             for port in &node.ports {
@@ -2432,6 +2477,7 @@ impl BuilderCanvas {
                             node,
                             state.selected.as_ref() == Some(&node.id),
                             state.resolved(node),
+                            pinned.contains(node.label.as_str()),
                             cx,
                         )
                     }),
@@ -3162,7 +3208,7 @@ mod builder_canvas {
         assert_eq!(activity.packets(&edge, false), 0);
         let source = Uuid::new_v4();
         activity.dispatch(source, edge.from.node.clone());
-        activity.apply(&[RunEvent::Succeeded {
+        activity.apply_event_batch(&[RunEvent::Succeeded {
             attempt: source,
             condition: None,
             outputs: vec![],
@@ -3179,7 +3225,7 @@ mod builder_canvas {
         assert_eq!(activity.packets(&edge, false), 2);
         assert_eq!(activity.packets(&edge, true), 0);
         assert_eq!(activity.status(&edge.to.node), Some(Status::Active));
-        activity.apply(&[RunEvent::Failed(target), RunEvent::Cancel]);
+        activity.apply_event_batch(&[RunEvent::Failed(target), RunEvent::Cancel]);
         assert_eq!(activity.status(&edge.to.node), Some(Status::Failed));
         assert_eq!(activity.packets(&edge, false), 0);
         Ok(())
@@ -4523,7 +4569,7 @@ echo '{"type":"result","subtype":"success","result":"finished","session_id":"fak
         let mut packets = Vec::new();
         let report = approved
             .execute(client.clone(), CancellationToken::new(), |delta| {
-                activity.apply(&delta.events);
+                activity.apply_event_batch(&delta.events);
                 if let Some((id, node)) = delta.dispatch {
                     activity.dispatch(id, node.clone());
                     packets.push((

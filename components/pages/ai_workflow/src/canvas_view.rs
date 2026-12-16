@@ -1932,7 +1932,7 @@ impl Activity {
         changed
     }
 
-    pub(crate) fn apply(&mut self, events: &[RunEvent]) -> bool {
+    pub(crate) fn apply_event_batch(&mut self, events: &[RunEvent]) -> bool {
         let paused = self.paused;
         let mut changed = false;
         for event in events {
@@ -2000,7 +2000,7 @@ impl Activity {
 impl WorkflowView {
     pub fn apply_events(&mut self, events: &[RunEvent], cx: &mut Context<Self>) {
         if let Some(canvas) = self.builder.as_mut()
-            && canvas.activity.apply(events)
+            && canvas.activity.apply_event_batch(events)
         {
             cx.notify();
         }
