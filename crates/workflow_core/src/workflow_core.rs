@@ -565,6 +565,7 @@ pub struct GraphV2 {
 pub enum Document {
     Legacy(WorkflowGraph),
     V2(GraphV2),
+    N8n(n8n::WorkflowFile),
     Unsupported { version: u64, name: Option<String> },
 }
 
@@ -573,6 +574,7 @@ impl Document {
         match self {
             Self::Legacy(graph) => &graph.name,
             Self::V2(graph) => &graph.name,
+            Self::N8n(file) => &file.name,
             Self::Unsupported { name, .. } => name.as_deref().unwrap_or("Unknown workflow"),
         }
     }
@@ -586,6 +588,10 @@ pub fn read_document(bytes: &[u8]) -> Result<Document> {
     }
     fn legacy_version() -> u64 {
         1
+    }
+
+    if n8n::is_n8n(&serde_json::from_slice(bytes)?) {
+        return Ok(Document::N8n(n8n::read(bytes)?));
     }
 
     match serde_json::from_slice::<Header>(bytes)?.version {
@@ -741,3 +747,5 @@ pub use validation::{Catalog, ExecutionPlan, try_connect, validate};
 
 pub mod scheduler;
 pub use scheduler::{Attempt, Command, OutputRef, RunEvent, RunStatus, Scheduler};
+
+pub mod n8n;

@@ -1427,11 +1427,12 @@ impl Render for WorkflowPanel {
                         }))
                         .into_any_element();
                     }
-                    Document::V2(_) | Document::Unsupported { .. } => {
+                    Document::V2(_) | Document::N8n(_) | Document::Unsupported { .. } => {
                         let badge = match document {
                             Document::Unsupported { version, .. } => {
                                 format!("Unsupported v{version}")
                             }
+                            Document::N8n(_) => "n8n · Read only".to_owned(),
                             _ => "V2 · Read only".to_owned(),
                         };
                         return ListItem::new(SharedString::from(format!("wf-readonly-{index}")))
