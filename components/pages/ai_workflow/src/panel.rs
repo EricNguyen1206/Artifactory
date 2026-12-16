@@ -1,5 +1,6 @@
 pub mod n8n;
 pub(crate) mod builder;
+mod workflow_data;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
@@ -428,6 +429,10 @@ pub struct WorkflowPanel {
     focus_handle: FocusHandle,
     shell: Entity<n8n::WorkflowShell>,
     pending_upgrade: Option<crate::graph::N8nUpgradePreview>,
+    runtime_root: PathBuf,
+    edit: workflow_data::EditState,
+    run_history: Vec<n8n::RunRecord>,
+    catalog_notice: Option<SharedString>,
     _shell_events: gpui::Subscription,
     position: DockPosition,
     workflows_dir: PathBuf,
@@ -470,24 +475,28 @@ impl WorkflowPanel {
             self.transfer_failed(&anyhow::anyhow!("Choose a profile before importing"), cx);
             return;
         };
+        if self.pending_edits() {
+            self.flush_node_edits(cx);
+            self.transfer_failed(
+                &anyhow::anyhow!("Saving your edits. Import again once they are saved"),
+                cx,
+            );
+            return;
+        }
         let directory = self.workflows_dir.clone();
+        let runtime_root = self.runtime_root.clone();
         self.submit_scoped(
             cx,
             move || {
                 let path = crate::graph::import_n8n(&directory, profile, &bytes)?;
                 let graph = crate::graph::open_n8n(&path, profile)?;
-                let report = crate::graph::ImportReport::of(
-                    &graph,
-                    &workflow_runtime::worker::runtime_catalog()?,
-                )?;
-                Ok((path, graph, report))
+                workflow_data::ShellView::build(path, graph, &runtime_root, profile)
             },
             |panel, result, cx| match result {
-                Ok((path, graph, report)) => {
-                    let name = graph.name.clone();
+                Ok(view) => {
+                    let name = view.graph.name.clone();
+                    panel.show_in_shell(view, cx);
                     panel.shell.update(cx, |shell, cx| {
-                        shell.set_current_workflow(Some((path, graph)), cx);
-                        shell.set_import_report(report, cx);
                         shell.set_transfer_outcome(
                             n8n::TransferOutcome::Info(format!("Imported {name}")),
                             false,
@@ -508,6 +517,14 @@ impl WorkflowPanel {
             self.transfer_failed(&anyhow::anyhow!("Open a workflow in a profile first"), cx);
             return;
         };
+        if self.pending_edits() {
+            self.flush_node_edits(cx);
+            self.transfer_failed(
+                &anyhow::anyhow!("Saving your edits. Preview the upgrade again once they are saved"),
+                cx,
+            );
+            return;
+        }
         self.submit_scoped(
             cx,
             move || crate::graph::preview_upgrade_n8n(&path, profile),
@@ -537,16 +554,22 @@ impl WorkflowPanel {
             return;
         };
         let path = self.shell.read(cx).current_path().cloned();
+        let profile = self.builder.library.as_ref().map(|library| library.profile);
+        let (Some(path), Some(profile)) = (path, profile) else {
+            self.transfer_failed(&anyhow::anyhow!("Open a workflow in a profile first"), cx);
+            return;
+        };
+        let runtime_root = self.runtime_root.clone();
         self.submit_scoped(
             cx,
-            move || preview.confirm(),
+            move || {
+                let graph = preview.confirm()?;
+                workflow_data::ShellView::build(path, graph, &runtime_root, profile)
+            },
             move |panel, result, cx| match result {
-                Ok(graph) => {
-                    let Some(path) = path else {
-                        return;
-                    };
+                Ok(view) => {
+                    panel.show_in_shell(view, cx);
                     panel.shell.update(cx, |shell, cx| {
-                        shell.set_current_workflow(Some((path, graph)), cx);
                         shell.set_transfer_outcome(
                             n8n::TransferOutcome::Info("Upgraded. The backup was kept.".into()),
                             false,
@@ -1190,8 +1213,8 @@ impl WorkflowPanel {
                     cx.notify();
                 }
                 n8n::ShellEvent::FitView => {}
-                // Persisting NodeChanged and feeding runs, outputs and credentials is wired by the canvas task (Task 16).
-                n8n::ShellEvent::NodeChanged(_) => {}
+                n8n::ShellEvent::NodeChanged(node) => panel.apply_node_change(node, cx),
+                n8n::ShellEvent::Deselected => panel.flush_node_edits(cx),
                 n8n::ShellEvent::ImportConfirmed(bytes) => panel.import_n8n(bytes.clone(), cx),
                 n8n::ShellEvent::UpgradePreviewRequested => panel.preview_n8n_upgrade(cx),
                 n8n::ShellEvent::UpgradeConfirmed => panel.confirm_n8n_upgrade(cx),
@@ -1207,6 +1230,7 @@ impl WorkflowPanel {
                     let package = store.read(cx).workflow_contribution();
                     panel.builder.package = package;
                     panel.set_builder_enabled(panel.builder.package.is_some(), cx);
+                    panel.open_first_workflow(cx);
                 })
             }),
             persistence: WorkflowIo::new(workspace.clone()),
@@ -1214,6 +1238,10 @@ impl WorkflowPanel {
             focus_handle: cx.focus_handle(),
             shell,
             pending_upgrade: None,
+            runtime_root: paths::state_dir().join("workflows"),
+            edit: Default::default(),
+            run_history: Vec::new(),
+            catalog_notice: None,
             _shell_events: shell_events,
             position: DockPosition::Left,
             workflows_dir,
@@ -1245,6 +1273,7 @@ impl WorkflowPanel {
             self.workflows.clear();
             self.discovered_context_files.clear();
             self.status_message = None;
+            self.reset_open_workflow(cx);
         } else if self.builder.busy {
             return;
         }
@@ -1272,7 +1301,7 @@ impl WorkflowPanel {
                     .unwrap_or_default();
                 Ok((library, workflows, files))
             },
-            |panel, result, _| {
+            |panel, result, cx| {
                 panel.builder.busy = false;
                 match result {
                     Ok((library, workflows, files)) => {
@@ -1281,6 +1310,7 @@ impl WorkflowPanel {
                         panel.builder.bind_library(library);
                         panel.workflows = workflows;
                         panel.discovered_context_files = files;
+                        panel.open_first_workflow(cx);
                     }
                     Err(error) => {
                         panel.builder.refresh_failed = true;
@@ -1500,6 +1530,12 @@ impl Panel for WorkflowPanel {
     fn activation_priority(&self) -> u32 {
         12
     }
+
+    fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if !active {
+            self.flush_node_edits(cx);
+        }
+    }
 }
 
 impl Render for WorkflowPanel {
@@ -1565,6 +1601,15 @@ impl WorkflowPanel {
                         Typography::new(message)
                             .size(LabelSize::XSmall)
                             .color(if is_error { Color::Error } else { Color::Muted }),
+                    ),
+                )
+            })
+            .when_some(self.catalog_notice.clone(), |this, notice| {
+                this.child(
+                    div().px_2().py_1().child(
+                        Typography::new(notice)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Warning),
                     ),
                 )
             })

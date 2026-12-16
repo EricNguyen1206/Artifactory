@@ -75,7 +75,10 @@ impl Broker {
         Ok(Self {
             profile,
             allowed: Vec::new(),
-            types: BTreeMap::new(),
+            types: crate::credentials::builtin_types()
+                .into_iter()
+                .map(|kind| (kind.name.clone(), kind))
+                .collect(),
             credentials: Store::open_lazy(&root.join("credentials.db"), secrets)?,
             client: tokio::sync::OnceCell::new(),
         })
@@ -271,6 +274,39 @@ mod tests {
     };
 
     const SECRET: &str = "s3cret-token";
+
+    #[tokio::test]
+    async fn production_broker_resolves_the_builtin_credential_kinds() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let broker = Broker::with_secrets(root.path(), profile, SecretStore::memory())?;
+        for (kind, expected) in [
+            ("httpBearerAuth", Injection::Bearer),
+            ("httpBasicAuth", Injection::Basic),
+        ] {
+            let credential = Credential {
+                id: Uuid::new_v4(),
+                profile,
+                kind: kind.into(),
+                values: BTreeMap::new(),
+            };
+            broker.credentials().put(&credential).await?;
+            assert_eq!(broker.resolve(credential.id).await?.0, expected);
+        }
+        for (kind, query) in [("httpHeaderAuth", false), ("httpQueryAuth", true)] {
+            let credential = Credential {
+                id: Uuid::new_v4(),
+                profile,
+                kind: kind.into(),
+                values: BTreeMap::new(),
+            };
+            broker.credentials().put(&credential).await?;
+            let injection = broker.resolve(credential.id).await?.0;
+            assert_eq!(matches!(injection, Injection::Query(_)), query);
+            assert_eq!(matches!(injection, Injection::Header(_)), !query);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn broker_refuses_unlisted_hosts_and_never_leaks_secret() -> Result<()> {

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use editor::{Editor, EditorEvent};
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -395,11 +397,16 @@ impl WorkflowShell {
         if self.supplied_models == nodes {
             return;
         }
-        self.models = nodes
+        let incoming: BTreeMap<String, Node> = nodes
             .iter()
             .map(|node| (node.id.clone(), node.clone()))
             .collect();
         self.supplied_models = nodes;
+        // The owner echoing back an edit made here must not rebuild the editor being typed in.
+        if incoming == self.models {
+            return;
+        }
+        self.models = incoming;
         self.node_editors = None;
         cx.notify();
     }
@@ -418,6 +425,14 @@ impl WorkflowShell {
         self.credentials = choices;
         self.credential_types = types;
         cx.notify();
+    }
+
+    pub fn credential_choices(&self) -> &[CredentialChoice] {
+        &self.credentials
+    }
+
+    pub fn credential_types(&self) -> &[CredentialType] {
+        &self.credential_types
     }
 
     pub fn node_model(&self, node_id: &str) -> Option<&Node> {

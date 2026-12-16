@@ -386,6 +386,7 @@ impl WorkflowPanel {
             None
         };
         let window = window.window_handle();
+        let started_ms = super::workflow_data::now_ms();
         let store = ExtensionStore::try_global(cx).context("Extension host unavailable")?;
         let token = CancellationToken::new();
         self.builder.run.active = Some((approved.clone(), token.clone()));
@@ -538,6 +539,16 @@ impl WorkflowPanel {
                 Ok(())
             };
             if let Err(error) = this.update(cx, |panel, cx| {
+                if let Ok(Some(report)) = &result
+                    && panel
+                        .builder
+                        .run
+                        .active
+                        .as_ref()
+                        .is_some_and(|(run, _)| run.launch.key == key)
+                {
+                    panel.record_run(report, started_ms, cx);
+                }
                 let controls = &mut panel.builder.run;
                 if !controls
                     .active

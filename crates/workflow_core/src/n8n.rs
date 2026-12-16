@@ -11,6 +11,8 @@ use crate::{
 };
 
 pub const WU_KEY: &str = "wu";
+/// Node key holding the Wu credential id; n8n files have no place for it, so export drops it.
+pub const CREDENTIAL_KEY: &str = "wuCredential";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WuMeta {
@@ -144,7 +146,10 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
                 .get("alwaysOutputData")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            credential: None,
+            credential: object
+                .get(CREDENTIAL_KEY)
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok()),
             configuration: Value::Null,
             x: coordinate(0),
             y: coordinate(1),
@@ -307,6 +312,14 @@ pub fn from_graph(graph: &GraphV2) -> Result<WorkflowFile> {
             Value::Array(vec![coordinate_value(node.x), coordinate_value(node.y)]),
         );
         object.remove("continueOnFail");
+        match node.credential {
+            Some(credential) => {
+                object.insert(CREDENTIAL_KEY.into(), json!(credential));
+            }
+            None => {
+                object.remove(CREDENTIAL_KEY);
+            }
+        }
         match node.on_error {
             OnError::Stop => {
                 object.remove("onError");
@@ -740,6 +753,27 @@ mod tests {
         for key in ["settings", "pinData", "versionId", "meta"] {
             assert_eq!(exported[key], original[key], "{key}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn credential_choice_survives_a_write_and_read() -> Result<()> {
+        let source = br#"{"name":"W","nodes":[{"parameters":{},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[0,0],"id":"a","name":"A"}],"connections":{}}"#;
+        let mut graph = to_graph(&read(source)?, Uuid::new_v4())?;
+        let chosen = Uuid::new_v4();
+        graph.nodes[0].credential = Some(chosen);
+        let stored = write(&from_graph(&graph)?)?;
+        let reread = to_graph(&read(&stored)?, graph.profile)?;
+        assert_eq!(reread.nodes[0].credential, Some(chosen));
+        reread_clears(&reread)?;
+        Ok(())
+    }
+
+    fn reread_clears(graph: &GraphV2) -> Result<()> {
+        let mut cleared = graph.clone();
+        cleared.nodes[0].credential = None;
+        let object = serde_json::to_value(from_graph(&cleared)?)?;
+        assert!(object["nodes"][0].get(CREDENTIAL_KEY).is_none());
         Ok(())
     }
 

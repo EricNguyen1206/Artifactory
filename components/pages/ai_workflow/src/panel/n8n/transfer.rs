@@ -96,6 +96,14 @@ impl WorkflowShell {
         cx.notify();
     }
 
+    /// Keeps Export in step with edits made in the detail panel.
+    pub fn update_current_graph(&mut self, graph: GraphV2, cx: &mut Context<Self>) {
+        if let Some((_, current)) = &mut self.current {
+            *current = graph;
+            cx.notify();
+        }
+    }
+
     pub fn set_import_report(&mut self, report: ImportReport, cx: &mut Context<Self>) {
         self.report = Some(report);
         cx.notify();

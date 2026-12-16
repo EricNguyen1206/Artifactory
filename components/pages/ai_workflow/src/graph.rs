@@ -416,7 +416,8 @@ impl N8nPreview {
 }
 
 // Keys Wu models or that the n8n editor itself owns; anything else is carried through verbatim.
-const MODELLED_NODE_KEYS: [&str; 14] = [
+const MODELLED_NODE_KEYS: [&str; 15] = [
+    n8n::CREDENTIAL_KEY,
     "id",
     "name",
     "type",
@@ -520,6 +521,7 @@ pub fn export_n8n(graph: &GraphV2) -> Result<Vec<u8>> {
         {
             for node in nodes.iter_mut().filter_map(serde_json::Value::as_object_mut) {
                 node.remove("credentials");
+                node.remove(n8n::CREDENTIAL_KEY);
             }
         }
     }
@@ -579,6 +581,17 @@ fn graph_of_document(path: &Path, bytes: &[u8], profile: Uuid) -> Result<(GraphV
 
 pub fn open_n8n(path: &Path, profile: Uuid) -> Result<GraphV2> {
     Ok(graph_of_document(path, &fs::read(path)?, profile)?.0)
+}
+
+/// Opens a stored workflow for the n8n editor. Legacy files must be upgraded first because the
+/// editor saves in the file's own format and a legacy file has no place for n8n edits.
+pub fn open_for_editing(path: &Path, profile: Uuid) -> Result<GraphV2> {
+    let bytes = fs::read(path)?;
+    ensure!(
+        matches!(read_document(&bytes)?, Document::N8n(_) | Document::V2(_)),
+        "Upgrade this workflow before editing it"
+    );
+    Ok(graph_of_document(path, &bytes, profile)?.0)
 }
 
 pub fn import_report(path: &Path, profile: Uuid) -> Result<ImportReport> {
@@ -655,6 +668,44 @@ impl N8nUpgradePreview {
 
 pub fn upgrade_to_n8n(path: &Path, profile: Uuid) -> Result<GraphV2> {
     preview_upgrade_n8n(path, profile)?.confirm()
+}
+
+/// The runtime catalog plus the profile's installed community nodes. The second value lists
+/// installed records that could not be registered, for the caller to show.
+pub fn profile_catalog(runtime_root: &Path, profile: Uuid) -> Result<(Catalog, Vec<String>)> {
+    let mut catalog = workflow_runtime::worker::runtime_catalog()?;
+    let skipped = workflow_runtime::community::register(&mut catalog, runtime_root, profile)?;
+    Ok((catalog, skipped))
+}
+
+/// Writes an edited graph back in the format the file already has. The file must still hold
+/// `previous`, so a change made elsewhere is refused instead of overwritten. Returns the graph
+/// as it reads back, which is what the next save has to compare against.
+pub fn save_open_workflow(path: &Path, previous: &GraphV2, graph: &GraphV2) -> Result<GraphV2> {
+    ensure!(
+        previous.id == graph.id
+            && previous.profile == graph.profile
+            && previous.workspace == graph.workspace,
+        "Workflow belongs to another workspace"
+    );
+    let _guard = lock_directory(path)?;
+    let original = fs::read(path)?;
+    let (mut current, _) = graph_of_document(path, &original, graph.profile)?;
+    // An n8n file without Wu metadata gets a fresh id on every read until its first save.
+    current.id = previous.id;
+    ensure!(
+        &current == previous,
+        "Workflow changed on disk. Reopen it before saving"
+    );
+    let stored = match read_document(&original)? {
+        Document::N8n(_) => n8n::write(&n8n::from_graph(graph)?)?,
+        Document::V2(_) => serde_json::to_vec_pretty(graph)?,
+        Document::Legacy(_) | Document::Unsupported { .. } => {
+            anyhow::bail!("Upgrade this workflow before editing it")
+        }
+    };
+    atomic_write(path, &stored)?;
+    Ok(graph_of_document(path, &stored, graph.profile)?.0)
 }
 
 #[cfg(test)]
@@ -1148,6 +1199,42 @@ mod tests {
         assert!(exported["nodes"][0].get("credentials").is_none());
         let text = String::from_utf8(export_n8n(&graph)?)?;
         assert!(!text.contains("Prod key") && !text.contains("httpHeaderAuth"));
+        Ok(())
+    }
+
+    #[test]
+    fn saved_edits_keep_unknown_keys_and_reject_stale_writers() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let bytes = br#"{"name":"Real","nodes":[
+          {"parameters":{"url":"https://x.test","future":{"keep":1}},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[10,20],"id":"a","name":"Fetch","credentials":{"httpHeaderAuth":{"id":"7","name":"Prod key"}},"futureField":{"keep":true}}],
+          "connections":{},"pinData":{"Fetch":[{"json":{"p":1}}]},"meta":{"templateId":"42"}}"#;
+        let path = import_n8n(root.path(), profile, bytes)?;
+        let opened = open_n8n(&path, profile)?;
+        let mut edited = opened.clone();
+        edited.revision += 1;
+        edited.nodes[0].parameters["url"] = serde_json::json!("https://y.test");
+        let credential = Uuid::new_v4();
+        edited.nodes[0].credential = Some(credential);
+        let saved = save_open_workflow(&path, &opened, &edited)?;
+        assert_eq!(saved.nodes[0].parameters["url"], "https://y.test");
+        assert_eq!(saved.nodes[0].credential, Some(credential));
+        assert!(save_open_workflow(&path, &opened, &edited).is_err(), "stale writer");
+
+        let mut again = saved.clone();
+        again.revision += 1;
+        again.nodes[0].retry_on_fail = true;
+        let latest = save_open_workflow(&path, &saved, &again)?;
+        assert!(open_n8n(&path, profile)? == latest);
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let original: serde_json::Value = serde_json::from_slice(bytes)?;
+        assert_eq!(stored["nodes"][0]["parameters"]["future"], original["nodes"][0]["parameters"]["future"]);
+        assert_eq!(stored["nodes"][0]["futureField"], original["nodes"][0]["futureField"]);
+        assert_eq!(stored["nodes"][0]["credentials"], original["nodes"][0]["credentials"]);
+        assert_eq!(stored["pinData"], original["pinData"]);
+        assert_eq!(stored["meta"], original["meta"]);
+        let exported = String::from_utf8(export_n8n(&latest)?)?;
+        assert!(!exported.contains(&credential.to_string()));
         Ok(())
     }
 

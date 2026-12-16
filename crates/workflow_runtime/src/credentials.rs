@@ -15,6 +15,58 @@ pub use workflow_core::validation::{
     CredentialField, CredentialFieldKind, CredentialType, Injection,
 };
 
+/// The four injection kinds a node can reference. Header and query names are fixed per
+/// type because `Injection` carries the name; a differently named header needs its own type.
+pub fn builtin_types() -> Vec<CredentialType> {
+    let secret = |name: &str| CredentialField {
+        name: name.into(),
+        kind: CredentialFieldKind::Secret,
+        required: true,
+    };
+    vec![
+        CredentialType {
+            name: "httpHeaderAuth".into(),
+            fields: vec![secret("value")],
+            inject: Injection::Header("X-API-Key".into()),
+        },
+        CredentialType {
+            name: "httpBearerAuth".into(),
+            fields: vec![secret("token")],
+            inject: Injection::Bearer,
+        },
+        CredentialType {
+            name: "httpBasicAuth".into(),
+            fields: vec![
+                CredentialField {
+                    name: "username".into(),
+                    kind: CredentialFieldKind::Text,
+                    required: true,
+                },
+                secret("password"),
+            ],
+            inject: Injection::Basic,
+        },
+        CredentialType {
+            name: "httpQueryAuth".into(),
+            fields: vec![secret("value")],
+            inject: Injection::Query("api_key".into()),
+        },
+    ]
+}
+
+/// Ids and kinds of a profile's credentials. Never reads secret values, so the UI process
+/// can list credentials without holding them.
+pub async fn list_kinds(root: &Path, profile: Uuid) -> Result<Vec<(Uuid, String)>> {
+    let path = root.join("credentials.db");
+    // Listing must not create the database; a profile with no credentials has no file yet.
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    Store::open_lazy(&path, SecretStore::Keyring)?
+        .kinds(profile)
+        .await
+}
+
 /// `values` is a SQL keyword, so every statement quotes it. The column holds only the
 /// field names; secret values live in the host secret storage.
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS credentials (id BLOB PRIMARY KEY, profile BLOB NOT NULL, kind TEXT NOT NULL, \"values\" TEXT NOT NULL)";
@@ -217,6 +269,16 @@ impl Store {
         })
     }
 
+    pub(crate) async fn kinds(&self, profile: Uuid) -> Result<Vec<(Uuid, String)>> {
+        self.ensure().await?;
+        Ok(sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, kind FROM credentials WHERE profile = ? ORDER BY id",
+        )
+        .bind(profile)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn list(&self, profile: Uuid) -> Result<Vec<Credential>> {
         self.ensure().await?;
         let rows = sqlx::query_as::<_, (Uuid, String)>(
@@ -320,6 +382,34 @@ mod tests {
         assert!(store.delete(mine.profile, mine.id).await?);
         assert!(secrets.get(mine.id).await.is_err());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn kinds_list_ids_without_secret_access() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let secrets = SecretStore::memory();
+        let store = Store::open_lazy(&root.path().join("c.db"), secrets.clone())?;
+        let (personal, company) = (Uuid::new_v4(), Uuid::new_v4());
+        let mine = credential(personal, "s3cret-value");
+        store.put(&mine).await?;
+        store.put(&credential(company, "other")).await?;
+        // Dropping the secret must not matter: `kinds` never touches secret storage.
+        secrets.remove(mine.id).await?;
+        assert_eq!(
+            store.kinds(personal).await?,
+            vec![(mine.id, "api".to_owned())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn builtin_types_cover_the_four_injections() {
+        let injections: Vec<Injection> =
+            builtin_types().into_iter().map(|kind| kind.inject).collect();
+        assert!(injections.contains(&Injection::Bearer));
+        assert!(injections.contains(&Injection::Basic));
+        assert!(injections.iter().any(|inject| matches!(inject, Injection::Header(_))));
+        assert!(injections.iter().any(|inject| matches!(inject, Injection::Query(_))));
     }
 
     #[test]

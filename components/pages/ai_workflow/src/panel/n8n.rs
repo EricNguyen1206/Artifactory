@@ -94,6 +94,8 @@ pub enum ShellEvent {
     FitView,
     /// A node was edited in the detail panel. The panel owns persistence.
     NodeChanged(Box<Node>),
+    /// The detail panel was closed; the owner flushes pending edits.
+    Deselected,
     ImportConfirmed(Vec<u8>),
     UpgradePreviewRequested,
     UpgradeConfirmed,
@@ -206,13 +208,6 @@ impl Focusable for WorkflowShell {
 
 impl WorkflowShell {
     pub fn new(catalog: &Catalog, cx: &mut Context<Self>) -> Self {
-        let mut entries: Vec<PaletteEntry> = catalog
-            .node_schemas()
-            .map(|schema| PaletteEntry::new(&schema.node_type))
-            .collect();
-        entries.sort_by(|left, right| {
-            (left.category, &left.node_type).cmp(&(right.category, &right.node_type))
-        });
         Self {
             tab: Tab::Editor,
             palette_open: false,
@@ -222,7 +217,7 @@ impl WorkflowShell {
             item_view: ItemView::Json,
             expanded_run: None,
             palette_highlight: 0,
-            entries,
+            entries: Self::palette_entries(catalog),
             nodes: Vec::new(),
             catalog: catalog.clone(),
             supplied_models: Vec::new(),
@@ -242,6 +237,26 @@ impl WorkflowShell {
             _subscriptions: Vec::new(),
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    fn palette_entries(catalog: &Catalog) -> Vec<PaletteEntry> {
+        let mut entries: Vec<PaletteEntry> = catalog
+            .node_schemas()
+            .map(|schema| PaletteEntry::new(&schema.node_type))
+            .collect();
+        entries.sort_by(|left, right| {
+            (left.category, &left.node_type).cmp(&(right.category, &right.node_type))
+        });
+        entries
+    }
+
+    /// Replaces the catalog behind the palette and the detail panel, for example once the
+    /// profile's installed community nodes are known.
+    pub fn set_catalog(&mut self, catalog: &Catalog, cx: &mut Context<Self>) {
+        self.entries = Self::palette_entries(catalog);
+        self.catalog = catalog.clone();
+        self.palette_highlight = 0;
+        cx.notify();
     }
 
     pub fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -337,6 +352,7 @@ impl WorkflowShell {
         self.selected = None;
         self.node_editors = None;
         self.edit_error = None;
+        cx.emit(ShellEvent::Deselected);
         cx.notify();
     }
 
