@@ -1,3 +1,4 @@
+pub mod n8n;
 pub(crate) mod builder;
 use std::path::PathBuf;
 
@@ -96,6 +97,12 @@ impl BuilderState {
             };
         }
         self.library = library;
+    }
+
+    pub fn uses_n8n_layout(&self) -> bool {
+        self.package
+            .as_ref()
+            .is_some_and(|package| package.api_version == 2)
     }
 
     fn set_enabled(&mut self, enabled: bool) {
@@ -419,6 +426,8 @@ pub struct WorkflowPanel {
     _host: Option<gpui::Subscription>,
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
+    shell: Entity<n8n::WorkflowShell>,
+    _shell_events: gpui::Subscription,
     position: DockPosition,
     workflows_dir: PathBuf,
     workflows: Vec<Document>,
@@ -446,6 +455,17 @@ impl WorkflowPanel {
                     ));
                 }
             });
+    }
+
+    pub fn shell(&self) -> &Entity<n8n::WorkflowShell> {
+        &self.shell
+    }
+
+    fn report(&mut self, result: Result<()>, cx: &mut Context<Self>) {
+        if let Err(error) = result {
+            self.status_message = Some((error.to_string().into(), true));
+            cx.notify();
+        }
     }
 
     pub fn set_builder_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1052,6 +1072,23 @@ impl WorkflowPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let host = ExtensionStore::try_global(cx);
+        let catalog = workflow_runtime::worker::runtime_catalog().unwrap_or_else(|error| {
+            log::warn!("workflow palette catalog unavailable: {error:#}");
+            workflow_core::Catalog::default()
+        });
+        let shell = cx.new(|cx| n8n::WorkflowShell::new(&catalog, cx));
+        let shell_events = cx.subscribe(&shell, |panel, _, event: &n8n::ShellEvent, cx| {
+            match event {
+                n8n::ShellEvent::AddNode(node_type) => {
+                    panel.status_message = Some((
+                        format!("Adding {node_type} arrives with the new canvas").into(),
+                        true,
+                    ));
+                    cx.notify();
+                }
+                n8n::ShellEvent::FitView => {}
+            }
+        });
         let mut panel = Self {
             project_root,
             scope_epoch: Uuid::new_v4(),
@@ -1067,6 +1104,8 @@ impl WorkflowPanel {
             persistence: WorkflowIo::new(workspace.clone()),
             workspace,
             focus_handle: cx.focus_handle(),
+            shell,
+            _shell_events: shell_events,
             position: DockPosition::Left,
             workflows_dir,
             workflows: Vec::new(),
@@ -1350,7 +1389,67 @@ impl Panel for WorkflowPanel {
 }
 
 impl Render for WorkflowPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.builder.uses_n8n_layout() {
+            self.render_n8n(cx).into_any_element()
+        } else {
+            self.render_legacy(window, cx).into_any_element()
+        }
+    }
+}
+
+impl WorkflowPanel {
+    fn render_n8n(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let nodes = self
+            .builder
+            .document
+            .as_ref()
+            .map(|graph| graph.nodes.iter().map(|node| node.id.clone()).collect())
+            .unwrap_or_default();
+        self.shell
+            .update(cx, |shell, cx| shell.set_nodes(nodes, cx));
+        v_flex()
+            .key_context(WORKFLOW_PANEL_KEY)
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(cx.theme().colors().panel_background)
+            .on_action(cx.listener(|panel, _: &crate::RunWorkflow, window, cx| {
+                #[cfg(unix)]
+                {
+                    let result = panel.launch_builder(window, cx);
+                    panel.report(result, cx);
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = window;
+                    panel.report(Err(anyhow::anyhow!("Runs need a Unix host")), cx);
+                }
+            }))
+            .on_action(cx.listener(|panel, _: &n8n::StopRun, _, cx| {
+                #[cfg(unix)]
+                {
+                    let result = panel.stop_builder(cx);
+                    panel.report(result, cx);
+                }
+                #[cfg(not(unix))]
+                panel.report(Err(anyhow::anyhow!("Runs need a Unix host")), cx);
+            }))
+            .on_action(cx.listener(|panel, _: &n8n::OpenCanvas, window, cx| {
+                panel.open_builder(window, cx);
+            }))
+            .when_some(self.status_message.clone(), |this, (message, is_error)| {
+                this.child(
+                    div().px_2().py_1().child(
+                        Typography::new(message)
+                            .size(LabelSize::XSmall)
+                            .color(if is_error { Color::Error } else { Color::Muted }),
+                    ),
+                )
+            })
+            .child(self.shell.clone())
+    }
+
+    fn render_legacy(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border_color = cx.theme().colors().border;
         let panel_bg = cx.theme().colors().panel_background;
 

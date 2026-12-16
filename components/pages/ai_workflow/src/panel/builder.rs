@@ -269,7 +269,7 @@ impl Drop for RunControls {
 
 #[cfg(unix)]
 impl WorkflowPanel {
-    fn launch_builder(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn launch_builder(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         self.launch_builder_with(ApprovedRun::connect_and_submit, window, cx)
     }
 
@@ -596,7 +596,7 @@ impl WorkflowPanel {
         Ok(())
     }
 
-    fn stop_builder(&mut self, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn stop_builder(&mut self, cx: &mut Context<Self>) -> Result<()> {
         self.stop_builder_with(client::connect_local, cx)
     }
 

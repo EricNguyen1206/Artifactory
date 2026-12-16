@@ -25,6 +25,10 @@ actions!(
         NewWorkflow,
         /// Run the active AI workflow graph.
         RunWorkflow,
+        /// Open or close the add-node palette in the workflow shell.
+        TogglePalette,
+        /// Switch the workflow shell between the Editor and Executions tabs.
+        ToggleExecutions,
     ]
 );
 
@@ -42,6 +46,22 @@ pub fn init(cx: &mut App) -> bool {
             .register_action(|workspace, _: &ToggleFocus, window, cx| {
                 workspace.toggle_panel_focus::<WorkflowPanel>(window, cx);
             })
+            .register_action(|workspace, _: &TogglePalette, window, cx| {
+                workspace.focus_panel::<WorkflowPanel>(window, cx);
+                if let Some(panel) = workspace.panel::<WorkflowPanel>(cx) {
+                    panel.update(cx, |panel, cx| {
+                        panel.shell().update(cx, |shell, cx| shell.toggle_palette(cx));
+                    });
+                }
+            })
+            .register_action(|workspace, _: &ToggleExecutions, window, cx| {
+                workspace.focus_panel::<WorkflowPanel>(window, cx);
+                if let Some(panel) = workspace.panel::<WorkflowPanel>(cx) {
+                    panel.update(cx, |panel, cx| {
+                        panel.shell().update(cx, |shell, cx| shell.toggle_executions(cx));
+                    });
+                }
+            })
             .register_action(|workspace, _: &NewWorkflow, window, cx| {
                 workspace.focus_panel::<WorkflowPanel>(window, cx);
                 if let Some(panel) = workspace.panel::<WorkflowPanel>(cx) {
@@ -51,6 +71,7 @@ pub fn init(cx: &mut App) -> bool {
                 }
             });
     });
+    panel::n8n::bind_keys(cx);
     cx.set_global(WorkflowActions {
         _registration: subscription,
     });

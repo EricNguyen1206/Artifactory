@@ -129,6 +129,10 @@ impl Catalog {
         *versions.start() as f64 <= version && version < *versions.end() as f64 + 1.0
     }
 
+    pub fn node_schemas(&self) -> impl Iterator<Item = &NodeSchema> {
+        self.nodes.values()
+    }
+
     pub fn resolve_version(&self, node_type: &str, version: f64) -> Option<&NodeSchema> {
         self.nodes
             .get(node_type)
