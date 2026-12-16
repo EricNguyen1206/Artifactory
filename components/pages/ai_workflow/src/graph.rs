@@ -573,6 +573,9 @@ fn graph_of_document(path: &Path, bytes: &[u8], profile: Uuid) -> Result<(GraphV
             Ok((graph, "v2.bak"))
         }
         Document::N8n(file) => Ok((n8n::to_graph(&file, profile)?, "v2.bak")),
+        Document::Unsupported { version, .. } if version <= 2 => anyhow::bail!(
+            "Workflow is nested too deeply to load and was left unchanged"
+        ),
         Document::Unsupported { version, .. } => anyhow::bail!(
             "Workflow format {version} is newer than this build and was left unchanged"
         ),
@@ -1383,6 +1386,71 @@ mod tests {
         assert!(import_n8n(empty.path(), profile, cycle).is_err());
         assert_eq!(fs::read_dir(empty.path())?.count(), 0);
         import_n8n(empty.path(), profile, MISSING_NODE_FILE)?;
+        Ok(())
+    }
+
+    #[test]
+    fn deeply_nested_files_of_every_format_stay_listed_and_untouched() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let deep = format!("{}true{}", "[".repeat(512), "]".repeat(512));
+        let n8n_id = Uuid::new_v4();
+        let v2_id = Uuid::new_v4();
+        let files = [
+            (
+                n8n_id,
+                format!(
+                    r#"{{"name":"Deep n8n","nodes":[{{"parameters":{{"d":{deep}}},"type":"community.x","typeVersion":1,"position":[0,0],"id":"n"}}],"connections":{{}}}}"#
+                ),
+            ),
+            (
+                Uuid::new_v4(),
+                format!(r#"{{"version":9,"name":"Deep future","opaque":{deep}}}"#),
+            ),
+            (
+                v2_id,
+                format!(
+                    r#"{{"version":2,"id":"{v2_id}","name":"Deep v2","profile":"{profile}","coordinator":"local","revision":1,"nodes":[],"edges":[],"source":{deep}}}"#
+                ),
+            ),
+        ];
+        for (id, body) in &files {
+            fs::write(root.path().join(format!("{id}.json")), body)?;
+        }
+        let entries = load_workflows(root.path())?;
+        assert_eq!(entries.len(), 3);
+        for name in ["Deep n8n", "Deep future", "Deep v2"] {
+            assert!(
+                entries.iter().any(|entry| matches!(
+                    entry,
+                    Document::Unsupported { name: Some(found), .. } if found == name
+                )),
+                "{name} is listed as read-only"
+            );
+        }
+        assert!(
+            entries
+                .iter()
+                .any(|entry| matches!(entry, Document::Unsupported { version: 9, .. }))
+        );
+
+        let before: Vec<_> = files
+            .iter()
+            .map(|(id, _)| fs::read(root.path().join(format!("{id}.json"))))
+            .collect::<std::io::Result<_>>()?;
+        for (id, _) in &files {
+            let path = root.path().join(format!("{id}.json"));
+            assert!(upgrade_to_n8n(&path, profile).is_err());
+        }
+        let fresh = tempfile::tempdir()?;
+        assert!(import_n8n(fresh.path(), profile, files[0].1.as_bytes()).is_err());
+        assert_eq!(fs::read_dir(fresh.path())?.count(), 0);
+        let after: Vec<_> = files
+            .iter()
+            .map(|(id, _)| fs::read(root.path().join(format!("{id}.json"))))
+            .collect::<std::io::Result<_>>()?;
+        assert_eq!(before, after);
+        assert_eq!(fs::read_dir(root.path())?.count(), 3, "no backup or temp files");
         Ok(())
     }
 }

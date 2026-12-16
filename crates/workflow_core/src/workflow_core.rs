@@ -623,14 +623,42 @@ pub fn read_document(bytes: &[u8]) -> Result<Document> {
         1
     }
 
-    if n8n::is_n8n(&serde_json::from_slice(bytes)?) {
-        return Ok(Document::N8n(n8n::read(bytes)?));
+    // A file nested past serde_json's depth limit cannot be loaded, but it must
+    // still be listed; it is classified from its header and kept read-only.
+    fn too_deep(error: &serde_json::Error) -> bool {
+        error.to_string().contains("recursion limit exceeded")
+    }
+    fn unsupported(version: u64, bytes: &[u8]) -> Document {
+        #[derive(Deserialize)]
+        struct DisplayName {
+            name: Option<String>,
+        }
+
+        // Future formats may change even the type of the optional display name.
+        let name = serde_json::from_slice::<DisplayName>(bytes)
+            .ok()
+            .and_then(|metadata| metadata.name);
+        Document::Unsupported { version, name }
     }
 
-    match serde_json::from_slice::<Header>(bytes)?.version {
-        1 => Ok(Document::Legacy(serde_json::from_slice(bytes)?)),
-        2 => {
-            let graph: GraphV2 = serde_json::from_slice(bytes)?;
+    if n8n::looks_like_n8n(bytes)? {
+        return match n8n::read(bytes) {
+            Ok(file) => Ok(Document::N8n(file)),
+            Err(error) if error.downcast_ref::<serde_json::Error>().is_some_and(too_deep) => {
+                Ok(unsupported(0, bytes))
+            }
+            Err(error) => Err(error),
+        };
+    }
+
+    let version = serde_json::from_slice::<Header>(bytes)?.version;
+    let parsed = match version {
+        1 => serde_json::from_slice(bytes).map(Document::Legacy),
+        2 => serde_json::from_slice::<GraphV2>(bytes).map(Document::V2),
+        _ => return Ok(unsupported(version, bytes)),
+    };
+    match parsed {
+        Ok(Document::V2(graph)) => {
             ensure!(!graph.profile.is_nil(), "Missing workflow profile");
             if let CoordinatorRef::Server { profile, server } = graph.coordinator {
                 ensure!(
@@ -640,18 +668,9 @@ pub fn read_document(bytes: &[u8]) -> Result<Document> {
             }
             Ok(Document::V2(graph))
         }
-        version => {
-            #[derive(Deserialize)]
-            struct DisplayName {
-                name: Option<String>,
-            }
-
-            // Future formats may change even the type of the optional display name.
-            let name = serde_json::from_slice::<DisplayName>(bytes)
-                .ok()
-                .and_then(|metadata| metadata.name);
-            Ok(Document::Unsupported { version, name })
-        }
+        Ok(document) => Ok(document),
+        Err(error) if too_deep(&error) => Ok(unsupported(version, bytes)),
+        Err(error) => Err(error.into()),
     }
 }
 

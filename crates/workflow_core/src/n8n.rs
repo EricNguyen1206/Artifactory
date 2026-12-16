@@ -62,6 +62,235 @@ pub fn is_n8n(value: &serde_json::Value) -> bool {
             .is_some_and(serde_json::Value::is_object)
 }
 
+/// Classifies bytes as n8n without building a `Value`: serde_json's recursion
+/// limit would reject a deeply nested file that the format probe must still
+/// be able to classify.
+pub fn looks_like_n8n(bytes: &[u8]) -> Result<bool> {
+    use serde::Deserializer;
+    use serde::de::{Deserialize, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Want {
+        Text,
+        Object,
+    }
+
+    struct Is(Want);
+
+    impl<'de> Visitor<'de> for Is {
+        type Value = bool;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("any JSON value")
+        }
+
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(self.0 == Want::Text)
+        }
+
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(self.0 == Want::Object)
+        }
+    }
+
+    struct Field(Want);
+
+    impl<'de> serde::de::DeserializeSeed<'de> for Field {
+        type Value = bool;
+
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<bool, D::Error> {
+            deserializer.deserialize_any(Is(self.0))
+        }
+    }
+
+    #[derive(Default)]
+    struct FirstNode {
+        text_type: bool,
+        object_parameters: bool,
+    }
+
+    impl<'de> Deserialize<'de> for FirstNode {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct NodeVisitor;
+            impl<'de> Visitor<'de> for NodeVisitor {
+                type Value = FirstNode;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                    formatter.write_str("a node")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<FirstNode, A::Error> {
+                    let mut node = FirstNode::default();
+                    while let Some(key) = map.next_key::<String>()? {
+                        match key.as_str() {
+                            "type" => node.text_type = map.next_value_seed(Field(Want::Text))?,
+                            "parameters" => {
+                                node.object_parameters = map.next_value_seed(Field(Want::Object))?
+                            }
+                            _ => {
+                                map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    Ok(node)
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<FirstNode, A::Error> {
+                    while seq.next_element::<IgnoredAny>()?.is_some() {}
+                    Ok(FirstNode::default())
+                }
+
+                fn visit_bool<E>(self, _: bool) -> Result<FirstNode, E> {
+                    Ok(FirstNode::default())
+                }
+
+                fn visit_i64<E>(self, _: i64) -> Result<FirstNode, E> {
+                    Ok(FirstNode::default())
+                }
+
+                fn visit_u64<E>(self, _: u64) -> Result<FirstNode, E> {
+                    Ok(FirstNode::default())
+                }
+
+                fn visit_f64<E>(self, _: f64) -> Result<FirstNode, E> {
+                    Ok(FirstNode::default())
+                }
+
+                fn visit_str<E>(self, _: &str) -> Result<FirstNode, E> {
+                    Ok(FirstNode::default())
+                }
+
+                fn visit_unit<E>(self) -> Result<FirstNode, E> {
+                    Ok(FirstNode::default())
+                }
+            }
+            deserializer.deserialize_any(NodeVisitor)
+        }
+    }
+
+    struct FirstOnly(Option<FirstNode>);
+
+    impl<'de> Deserialize<'de> for FirstOnly {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ListVisitor;
+            impl<'de> Visitor<'de> for ListVisitor {
+                type Value = FirstOnly;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                    formatter.write_str("any JSON value")
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<FirstOnly, A::Error> {
+                    let first = seq.next_element::<FirstNode>()?;
+                    while seq.next_element::<IgnoredAny>()?.is_some() {}
+                    Ok(FirstOnly(first))
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<FirstOnly, A::Error> {
+                    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                    Ok(FirstOnly(None))
+                }
+
+                fn visit_bool<E>(self, _: bool) -> Result<FirstOnly, E> {
+                    Ok(FirstOnly(None))
+                }
+
+                fn visit_i64<E>(self, _: i64) -> Result<FirstOnly, E> {
+                    Ok(FirstOnly(None))
+                }
+
+                fn visit_u64<E>(self, _: u64) -> Result<FirstOnly, E> {
+                    Ok(FirstOnly(None))
+                }
+
+                fn visit_f64<E>(self, _: f64) -> Result<FirstOnly, E> {
+                    Ok(FirstOnly(None))
+                }
+
+                fn visit_str<E>(self, _: &str) -> Result<FirstOnly, E> {
+                    Ok(FirstOnly(None))
+                }
+
+                fn visit_unit<E>(self) -> Result<FirstOnly, E> {
+                    Ok(FirstOnly(None))
+                }
+            }
+            deserializer.deserialize_any(ListVisitor)
+        }
+    }
+
+    struct Probe {
+        first: Option<FirstNode>,
+        connections_object: bool,
+    }
+
+    impl<'de> Deserialize<'de> for Probe {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ProbeVisitor;
+            impl<'de> Visitor<'de> for ProbeVisitor {
+                type Value = Probe;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                    formatter.write_str("a workflow")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Probe, A::Error> {
+                    let mut probe = Probe {
+                        first: None,
+                        connections_object: false,
+                    };
+                    while let Some(key) = map.next_key::<String>()? {
+                        match key.as_str() {
+                            "nodes" => probe.first = map.next_value::<FirstOnly>()?.0,
+                            "connections" => {
+                                probe.connections_object = map.next_value_seed(Field(Want::Object))?
+                            }
+                            _ => {
+                                map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    Ok(probe)
+                }
+            }
+            deserializer.deserialize_map(ProbeVisitor)
+        }
+    }
+
+    let probe: Probe = serde_json::from_slice(bytes)?;
+    Ok(probe.connections_object
+        && probe
+            .first
+            .is_some_and(|node| node.text_type && node.object_parameters))
+}
+
 pub fn read(bytes: &[u8]) -> Result<WorkflowFile> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
     ensure!(is_n8n(&value), "Not an n8n workflow");
