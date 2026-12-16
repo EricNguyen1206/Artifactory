@@ -802,7 +802,6 @@ mod tests {
         ] {
             let root = tempfile::tempdir()?;
             let _cleanup = Cleanup(root.path().to_path_buf());
-        let _cleanup = Cleanup(root.path().to_path_buf());
             let package = fixture(root.path(), &manifest_json(name, nodes, credentials, api))?;
             assert!(install(&package, profile).is_err(), "{name} {nodes} {credentials} {api}");
         }

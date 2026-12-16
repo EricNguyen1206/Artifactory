@@ -2622,6 +2622,16 @@ mod core_nodes {
         workflow: Value,
         edit: impl FnOnce(&mut workflow_core::GraphV2),
     ) -> Result<(Vec<String>, Option<RunStatus>)> {
+        let (dispatched, finished, _) = drive_with(workflow, edit, None).await?;
+        Ok((dispatched, finished))
+    }
+
+    /// Also allowlists `port` on the brokers and returns the `in` items each node received.
+    async fn drive_with(
+        workflow: Value,
+        edit: impl FnOnce(&mut workflow_core::GraphV2),
+        port: Option<u16>,
+    ) -> Result<(Vec<String>, Option<RunStatus>, BTreeMap<String, Items>)> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().join("project");
         fs::create_dir(&root)?;
@@ -2649,6 +2659,7 @@ mod core_nodes {
         let graph = store.graph(run).await?;
         let mut queue = store.commands(run, 1).await?;
         let (mut dispatched, mut finished) = (Vec::new(), None);
+        let mut received = BTreeMap::new();
         while !queue.is_empty() {
             match queue.remove(0) {
                 Command::Dispatch(attempt) => {
@@ -2671,11 +2682,30 @@ mod core_nodes {
                         credential: None,
                         quota: 1 << 20,
                     };
-                    let worker = Worker::trusted(
-                        grant,
-                        directory.path().join("cache"),
-                        core_service(directory.path()).await?,
-                    )?;
+                    let mut service = core_service(directory.path()).await?;
+                    if let Service::Core { broker, .. } = &mut service {
+                        *broker = Broker::with_secrets(
+                            directory.path(),
+                            profile,
+                            SecretStore::memory(),
+                        )?;
+                        if let Some(port) = port {
+                            broker.allow(crate::broker::AllowedEndpoint {
+                                scheme: "http".into(),
+                                host: "127.0.0.1".into(),
+                                port,
+                            });
+                        }
+                    }
+                    let worker = Worker::trusted(grant, directory.path().join("cache"), service)?;
+                    if let Some(output) = attempt.inputs.get("in") {
+                        let artifact = worker.artifacts.lookup(output.id).await?;
+                        let bytes = worker.artifacts.read(&artifact, 1 << 20).await?;
+                        received.insert(
+                            attempt.node.clone(),
+                            serde_json::from_slice::<Stored>(&bytes)?.items,
+                        );
+                    }
                     queue.extend(
                         worker
                             .dispatch(
@@ -2691,7 +2721,7 @@ mod core_nodes {
                 _ => {}
             }
         }
-        Ok((dispatched, finished))
+        Ok((dispatched, finished, received))
     }
 
     fn workflow(expected: &str) -> Value {
@@ -2800,6 +2830,79 @@ mod core_nodes {
         assert!(dispatched.contains(&"recover".to_owned()), "{dispatched:?}");
         assert!(!dispatched.contains(&"ok".to_owned()), "{dispatched:?}");
         assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mixed_http_results_reach_both_consumers() -> Result<()> {
+        let server = serve_raw(vec![
+            raw("200 OK", "", br#"{"n":1}"#),
+            raw("500 Internal Server Error", "", b"echoed-secret"),
+            raw("200 OK", "", br#"{"n":3}"#),
+        ])
+        .await?;
+        let mut http = plain(
+            "h",
+            "n8n-nodes-base.httpRequest",
+            json!({"url": format!("http://127.0.0.1:{}/x", server.port)}),
+        );
+        http["onError"] = json!("continueErrorOutput");
+        http["typeVersion"] = json!(4);
+        let mut triggers = Vec::new();
+        for id in ["t1", "t2", "t3"] {
+            let mut trigger = plain(id, "n8n-nodes-base.manualTrigger", json!({}));
+            trigger["alwaysOutputData"] = json!(true);
+            triggers.push(trigger);
+        }
+        let link = |node: &str, index: u32| json!({"node": node, "type": "main", "index": index});
+        let mut nodes = triggers;
+        nodes.extend([
+            plain("m", "n8n-nodes-base.merge", json!({"mode":"append"})),
+            http,
+            plain("ok", "n8n-nodes-base.noOp", json!({})),
+            plain("recover", "n8n-nodes-base.noOp", json!({})),
+        ]);
+        let (dispatched, finished, received) = drive_with(
+            json!({
+                "name": "Mixed",
+                "nodes": nodes,
+                "connections": {
+                    "t1": {"main":[[link("m", 0)]]},
+                    "t2": {"main":[[link("m", 1)]]},
+                    "t3": {"main":[[link("m", 2)]]},
+                    "m": {"main":[[link("h", 0)]]},
+                    "h": {"main":[[link("ok", 0)]]}
+                }
+            }),
+            |graph| {
+                graph.edges.push(workflow_core::Edge {
+                    id: "h-error-recover".into(),
+                    from: workflow_core::Endpoint {
+                        node: "h".into(),
+                        port: "error".into(),
+                    },
+                    to: workflow_core::Endpoint {
+                        node: "recover".into(),
+                        port: "in".into(),
+                    },
+                    branch: workflow_core::EdgeBranch::Always,
+                    kind: workflow_core::EdgeKind::Flow,
+                });
+            },
+            Some(server.port),
+        )
+        .await?;
+        assert!(dispatched.contains(&"ok".to_owned()), "{dispatched:?}");
+        assert!(dispatched.contains(&"recover".to_owned()), "{dispatched:?}");
+        assert!(matches!(finished, Some(RunStatus::Succeeded)), "{finished:?}");
+        let json_of = |node: &str| -> Vec<Value> {
+            received[node].iter().map(|entry| entry.json.clone()).collect()
+        };
+        assert_eq!(json_of("ok"), vec![json!({"n":1}), json!({"n":3})]);
+        let failure = json_of("recover");
+        assert_eq!(failure.len(), 1);
+        assert_eq!(failure[0]["item"], json!(1));
+        assert!(!failure[0].to_string().contains("echoed-secret"));
         Ok(())
     }
 

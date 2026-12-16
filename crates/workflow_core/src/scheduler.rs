@@ -135,17 +135,18 @@ pub fn port_branch(port: &str) -> Option<u32> {
     }
 }
 
-/// n8n edges route by port name. Legacy Wu flow edges carry no produced port,
-/// so an attempt that reports none keeps the condition-based routing.
+/// n8n edges route by port name and are ref-driven: a port is taken when the
+/// attempt produced a ref for it. `errored` additionally takes the `error` edge for
+/// callers that only set the flag, but never suppresses refs that were produced, so
+/// an attempt can feed `out` and `error` at once. Legacy Wu flow edges carry no
+/// produced port, so an attempt that reports none keeps the condition-based routing
+/// unless it errored.
 fn port_taken(port: &str, outputs: &[OutputRef], declared: &[String], errored: bool) -> bool {
     if port == "error" {
-        return errored;
-    }
-    if errored {
-        return false;
+        return errored || outputs.iter().any(|output| output.port == "error");
     }
     let Some(index) = port_branch(port) else {
-        return true;
+        return !errored;
     };
     let produced = outputs
         .iter()
@@ -154,7 +155,7 @@ fn port_taken(port: &str, outputs: &[OutputRef], declared: &[String], errored: b
     // Migrated Wu nodes always declare `out` beside a text `output`, so `out`
     // alone cannot tell them from n8n nodes; only they may omit output refs.
     let legacy = declared.iter().any(|name| name == "output");
-    produced.contains(&index) || (produced.is_empty() && legacy)
+    produced.contains(&index) || (produced.is_empty() && legacy && !errored)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1407,6 +1408,69 @@ mod schedule_branches {
             })
             .context("recover")?;
         assert_eq!(recover.inputs.get("in"), Some(&error));
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_success_and_error_refs_activate_both_branches() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_error_output()?)?;
+        let dispatched = scheduler.advance(RunEvent::Start, 4)?;
+        let first = dispatch(&dispatched, "http")?;
+        let (out, error) = (output_ref("out"), output_ref("error"));
+        let commands = scheduler.advance(
+            RunEvent::Succeeded {
+                attempt: first,
+                condition: None,
+                outputs: vec![out.clone(), error.clone()],
+                error: true,
+            },
+            4,
+        )?;
+        let input_of = |node: &str| {
+            commands.iter().find_map(|command| match command {
+                Command::Dispatch(attempt) if attempt.node == node => {
+                    Some(attempt.inputs.get("in").cloned())
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(input_of("success"), Some(Some(out)));
+        assert_eq!(input_of("recover"), Some(Some(error)));
+        Ok(())
+    }
+
+    #[test]
+    fn error_flag_without_refs_takes_only_the_error_edge() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_error_output()?)?;
+        let first = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        let commands = scheduler.advance(failed_attempt(first), 4)?;
+        let dispatched: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Dispatch(attempt) => Some(attempt.node.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dispatched, ["recover"]);
+        Ok(())
+    }
+
+    #[test]
+    fn error_ref_without_the_flag_still_takes_the_error_edge() -> Result<()> {
+        let mut scheduler = Scheduler::new(Uuid::new_v4(), plan_with_error_output()?)?;
+        let first = dispatch(&scheduler.advance(RunEvent::Start, 4)?, "http")?;
+        let commands = scheduler.advance(
+            RunEvent::Succeeded {
+                attempt: first,
+                condition: None,
+                outputs: vec![output_ref("error")],
+                error: false,
+            },
+            4,
+        )?;
+        assert!(commands.iter().any(
+            |command| matches!(command, Command::Dispatch(attempt) if attempt.node == "recover")
+        ));
         Ok(())
     }
 
