@@ -4353,6 +4353,25 @@ async fn install_builder(
 }
 
 #[gpui::test]
+async fn workflow_package_accepts_api_version_two(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    install_builder(
+        &store,
+        &fs,
+        &BUILDER_MANIFEST.replace("api_version = 1", "api_version = 2"),
+        BUILDER_ENTRY,
+        cx,
+    )
+    .await
+    .expect("workflow operation failed");
+    let package = store
+        .read_with(cx, |store, _| store.workflow_contribution())
+        .expect("missing package");
+    assert_eq!(package.api_version, 2);
+}
+
+#[gpui::test]
 async fn workflow_package_failed_upgrade_keeps_old_digest(cx: &mut TestAppContext) {
     init_test(cx);
     let (store, fs) = create_extension_store(cx);
@@ -4370,7 +4389,11 @@ async fn workflow_package_failed_upgrade_keeps_old_digest(cx: &mut TestAppContex
         json!([{"name":"","direction":"input","kind":"text","required":true}]);
     for (manifest, entry) in [
         (
-            upgrade.replace("api_version = 1", "api_version = 2"),
+            upgrade.replace("api_version = 1", "api_version = 3"),
+            BUILDER_ENTRY.into(),
+        ),
+        (
+            upgrade.replace("api_version = 1", "api_version = 0"),
             BUILDER_ENTRY.into(),
         ),
         (

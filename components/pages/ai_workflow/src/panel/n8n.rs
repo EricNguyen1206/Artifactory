@@ -82,19 +82,58 @@ pub enum ShellEvent {
     FitView,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Category {
+    Triggers,
+    Core,
+    WuNodes,
+    Community,
+    AiMedia,
+}
+
+impl Category {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Triggers => "Triggers",
+            Self::Core => "Core",
+            Self::WuNodes => "Wu nodes",
+            Self::Community => "Community",
+            Self::AiMedia => "AI / Media",
+        }
+    }
+
+    fn of(node_type: &str) -> Self {
+        match node_type.strip_prefix("n8n-nodes-base.") {
+            Some(base) if base.ends_with("Trigger") || base == "webhook" => Self::Triggers,
+            Some(_) => Self::Core,
+            None if node_type.contains('.') || node_type.starts_with('@') => Self::Community,
+            None if matches!(node_type, "comfyui" | "render" | "voiceover" | "music") => {
+                Self::AiMedia
+            }
+            None => Self::WuNodes,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PaletteEntry {
     node_type: String,
     display_name: String,
+    category: Category,
 }
 
 impl PaletteEntry {
     fn new(node_type: &str) -> Self {
         let base = node_type.rsplit('.').next().unwrap_or(node_type);
         let mut display_name = String::new();
-        for (index, character) in base.chars().enumerate() {
-            if index == 0 {
+        let mut word_start = true;
+        for character in base.chars() {
+            if character == '_' || character == '-' {
+                display_name.push(' ');
+                word_start = true;
+            } else if word_start {
                 display_name.extend(character.to_uppercase());
+                word_start = false;
             } else {
                 if character.is_uppercase() {
                     display_name.push(' ');
@@ -105,6 +144,7 @@ impl PaletteEntry {
         Self {
             node_type: node_type.into(),
             display_name,
+            category: Category::of(node_type),
         }
     }
 }
@@ -135,7 +175,9 @@ impl WorkflowShell {
             .node_schemas()
             .map(|schema| PaletteEntry::new(&schema.node_type))
             .collect();
-        entries.sort_by(|left, right| left.node_type.cmp(&right.node_type));
+        entries.sort_by(|left, right| {
+            (left.category, &left.node_type).cmp(&(right.category, &right.node_type))
+        });
         Self {
             tab: Tab::Editor,
             palette_open: false,
@@ -443,7 +485,16 @@ fn render_palette(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
         )
         .children(matches.iter().enumerate().map(|(index, entry)| {
             let node_type = entry.node_type.clone();
-            div()
+            let starts_group = index == 0 || matches[index - 1].category != entry.category;
+            v_flex()
+                .when(starts_group, |this| {
+                    this.child(
+                        Typography::new(entry.category.label())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                })
+                .child(div()
                 .id(("palette-entry", index))
                 .px_2()
                 .py_1()
@@ -456,7 +507,7 @@ fn render_palette(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
                     shell.close_palette(cx);
                     cx.emit(ShellEvent::AddNode(node_type.clone()));
                 }))
-                .child(Typography::new(entry.display_name.clone()).size(LabelSize::Small))
+                .child(Typography::new(entry.display_name.clone()).size(LabelSize::Small)))
         }))
         .when(matches.is_empty(), |this| {
             this.child(
@@ -562,6 +613,22 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    fn package(api_version: u32) -> extension_host::WorkflowContribution {
+        extension_host::WorkflowContribution {
+            api_version,
+            version: "1.0.0".into(),
+            digest: "0".repeat(64),
+            entry: "workflow.json".into(),
+            capabilities: Vec::new(),
+            configuration: Arc::new(extension_host::WorkflowConfiguration {
+                panel: String::new(),
+                commands: BTreeMap::new(),
+                palette: Vec::new(),
+                templates: Vec::new(),
+            }),
+        }
+    }
+
     pub(crate) fn init_shell(cx: &mut gpui::TestAppContext) -> gpui::Entity<WorkflowShell> {
         cx.update(|cx| {
             let settings = settings::SettingsStore::test(cx);
@@ -596,6 +663,77 @@ mod tests {
             shell.select("n1".into(), cx);
             shell.set_ndv_tab(NdvTab::Output, cx);
             assert_eq!(shell.ndv_tab, NdvTab::Output);
+        });
+    }
+
+    #[test]
+    fn categories_follow_node_type() {
+        for (node_type, category) in [
+            ("n8n-nodes-base.manualTrigger", Category::Triggers),
+            ("n8n-nodes-base.webhook", Category::Triggers),
+            ("n8n-nodes-base.set", Category::Core),
+            ("skill", Category::WuNodes),
+            ("document", Category::WuNodes),
+            ("voiceover", Category::AiMedia),
+            ("comfyui", Category::AiMedia),
+            ("acme-pdf.extract", Category::Community),
+        ] {
+            assert_eq!(Category::of(node_type), category, "{node_type}");
+        }
+        assert_eq!(PaletteEntry::new("context_file").display_name, "Context File");
+    }
+
+    #[gpui::test]
+    async fn palette_groups_hide_when_empty(cx: &mut gpui::TestAppContext) {
+        let shell = init_shell(cx);
+        shell.update(cx, |shell, cx| {
+            let categories = |shell: &WorkflowShell| -> Vec<Category> {
+                let mut found: Vec<Category> =
+                    shell.matching_entries().map(|entry| entry.category).collect();
+                found.dedup();
+                found
+            };
+            assert!(categories(shell).contains(&Category::Triggers));
+            assert!(categories(shell).contains(&Category::Core));
+            assert!(categories(shell).windows(2).all(|pair| pair[0] < pair[1]));
+            shell.set_palette_query("trigger", cx);
+            assert_eq!(categories(shell), vec![Category::Triggers]);
+        });
+    }
+
+    #[gpui::test]
+    async fn panel_focus_routes_real_keystrokes_to_shell(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            bind_keys(cx);
+        });
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = root.path().to_path_buf();
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            let mut panel = crate::WorkflowPanel::with_root(
+                gpui::WeakEntity::new_invalid(),
+                path.clone(),
+                Some(path.clone()),
+                path.clone(),
+                cx,
+            );
+            panel.builder.package = Some(package(2));
+            panel
+        });
+        cx.run_until_parked();
+        let handle = panel.read_with(cx, |panel, cx| panel.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.run_until_parked();
+        let shell = panel.read_with(cx, |panel, _| panel.shell().clone());
+        cx.simulate_keystrokes("a");
+        assert!(shell.read_with(cx, |shell, _| shell.palette_open));
+        cx.simulate_keystrokes("a");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.palette_open);
+            assert_eq!(shell.palette_query, "a");
         });
     }
 
@@ -681,19 +819,6 @@ mod tests {
 
     #[test]
     fn legacy_editor_stays_selected_unless_api_version_two() {
-        let package = |api_version| extension_host::WorkflowContribution {
-            api_version,
-            version: "1.0.0".into(),
-            digest: "0".repeat(64),
-            entry: "workflow.json".into(),
-            capabilities: Vec::new(),
-            configuration: Arc::new(extension_host::WorkflowConfiguration {
-                panel: String::new(),
-                commands: BTreeMap::new(),
-                palette: Vec::new(),
-                templates: Vec::new(),
-            }),
-        };
         let state = |package| crate::panel::BuilderState {
             package,
             ..Default::default()

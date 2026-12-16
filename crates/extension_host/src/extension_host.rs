@@ -473,7 +473,7 @@ impl WorkflowContribution {
         use sha2::{Digest, Sha256};
         Version::parse(&self.version).context("Invalid workflow package version")?;
         ensure!(
-            self.api_version == 1 && self.entry == "workflow.json",
+            matches!(self.api_version, 1 | 2) && self.entry == "workflow.json",
             "Unsupported workflow API or entry"
         );
         ensure!(

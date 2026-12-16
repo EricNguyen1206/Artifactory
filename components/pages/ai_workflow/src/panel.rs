@@ -1333,8 +1333,13 @@ fn resolve_workspace_cwd(workspace: &Workspace, cx: &App) -> PathBuf {
 }
 
 impl Focusable for WorkflowPanel {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        // The dock focuses this handle; the n8n shell owns the shortcut key contexts.
+        if self.builder.uses_n8n_layout() {
+            self.shell.read(cx).focus_handle(cx)
+        } else {
+            self.focus_handle.clone()
+        }
     }
 }
 
