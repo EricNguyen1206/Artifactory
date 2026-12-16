@@ -20,7 +20,7 @@ pub(crate) fn probe() -> anyhow::Result<()> {
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-pub(crate) use pilot::probe;
+pub(crate) use pilot::{probe, runtime};
 
 #[cfg(any(
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
@@ -117,17 +117,31 @@ mod pilot {
         }
     }
 
+    pub(crate) fn runtime() -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+        if option_env!("WU_BUNDLE_C") == Some("1") {
+            let executable = std::env::current_exe()?;
+            let root = executable
+                .parent()
+                .and_then(Path::parent)
+                .context("Missing Wu application directory")?;
+            let directory = root.join("ui/gpui-native");
+            return Ok((directory.join("bun"), directory));
+        }
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../ui/gpui-native")
+            .canonicalize()?;
+        Ok(("bun".into(), directory))
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "The standalone probe runs before GPUI and requires unchanged private stdio"
     )]
     pub(crate) fn probe() -> Result<()> {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../ui/gpui-native")
-            .canonicalize()?;
+        let (bun, directory) = runtime()?;
         let mut service = PilotService::acquire(&directory)?;
         let (output, writer) = UnixStream::pair()?;
-        let mut shell = Command::new("bun")
+        let mut shell = Command::new(bun)
             .current_dir(directory)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").context("Missing PATH")?)

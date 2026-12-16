@@ -93,7 +93,6 @@ fn run(view: AboutView, dev: bool) -> anyhow::Result<bool> {
     use std::{
         io::{self, Read},
         os::{fd::OwnedFd, unix::net::UnixStream},
-        path::Path,
         process::{Command, Stdio},
         time::Instant,
     };
@@ -110,11 +109,9 @@ fn run(view: AboutView, dev: bool) -> anyhow::Result<bool> {
         }
     }
 
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ui/gpui-native")
-        .canonicalize()?;
+    let (bun, directory) = crate::supervisor::runtime()?;
     let (output, writer) = UnixStream::pair()?;
-    let mut command = Command::new("bun");
+    let mut command = Command::new(bun);
     command
         .current_dir(directory)
         .env_clear()

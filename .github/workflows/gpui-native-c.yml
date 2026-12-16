@@ -95,3 +95,64 @@ jobs:
           bun install --frozen-lockfile --ignore-scripts
           tar -xzf "$RUNNER_TEMP/addon.tar.gz"
       - run: target/debug/wu --gpui-native-c-probe
+
+  linux-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      WU_BUNDLE_C: "1"
+      ZED_BUNDLE: "true"
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_FAST_STRIP: "symbols"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C symbol-mangling-version=v0 --cfg tokio_unstable -C link-arg=-fuse-ld=mold"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ./script/ci-linux-deps
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpui-native-c-release-linux
+          cache-on-failure: true
+      - name: Build editor, CLI and workflow runner
+        run: |
+          echo stable > crates/wu/RELEASE_CHANNEL
+          export RELEASE_VERSION="$(script/get-crate-version wu)"
+          cargo build --locked --profile release-fast -p wu -p cli -p workflow_runtime --bin wu --bin cli --bin wu-workflow
+          cd target/release-fast
+          tar -cf "$RUNNER_TEMP/programs.tar" wu cli wu-workflow
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intermediate-linux-programs
+          path: ${{ runner.temp }}/programs.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  linux-package:
+    needs: [linux-release, addon]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: ./script/ci-linux-deps
+      - uses: actions/download-artifact@v4
+        with:
+          name: intermediate-linux-programs
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpui-native-linux-x64-gnu
+          path: ${{ runner.temp }}
+      - run: sudo apt-get install -y gettext-base
+      - name: Package and verify relocated Wu
+        run: bash script/package-gpui-native-c
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wu-gpui-native-c-linux-x86_64
+          path: ${{ runner.temp }}/wu-gpui-native-c-linux-x86_64.tar.gz
+          retention-days: 14
+          if-no-files-found: error

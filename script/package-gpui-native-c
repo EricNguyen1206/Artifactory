@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+stage=$(mktemp -d)
+app="$stage/wu.app"
+runtime="$app/ui/gpui-native"
+mkdir -p "$runtime" "$stage/programs" "$app/share/applications"
+tar -xf "$RUNNER_TEMP/programs.tar" -C "$stage/programs"
+install -D "$stage/programs/cli" "$app/bin/wu"
+install -D "$stage/programs/wu" "$app/libexec/wu-editor"
+install -D "$stage/programs/wu-workflow" "$app/libexec/wu-workflow"
+install "$(command -v bun)" "$runtime/bun"
+cp -R ui/gpui-native/{src,package.json,bun.lock,tsconfig.json,about_registry.rs} "$runtime/"
+tar -xzf "$RUNNER_TEMP/addon.tar.gz" -C "$runtime"
+(cd "$runtime" && ./bun install --frozen-lockfile --ignore-scripts)
+cp LICENSE-APACHE LICENSE-GPL "$app/"
+git rev-parse HEAD > "$app/revision"
+for icon in app-icon.png app-icon-dev.png; do
+  install -Dm644 "crates/wu/resources/$icon" "$app/crates/wu/resources/$icon"
+done
+install -Dm644 crates/wu/resources/app-icon.png "$app/share/icons/hicolor/512x512/apps/wu.png"
+install -Dm644 crates/wu/resources/app-icon@2x.png "$app/share/icons/hicolor/1024x1024/apps/wu.png"
+export APP_NAME=Wu APP_CLI=wu APP_ICON=wu APP_ARGS='%U' DO_STARTUP_NOTIFY=true
+envsubst < crates/wu/resources/zed.desktop.in > "$app/share/applications/me.farshed.Wu.desktop"
+
+archive="$RUNNER_TEMP/wu-gpui-native-c-linux-x86_64.tar.gz"
+tar -czf "$archive" -C "$stage" wu.app
+check=$(mktemp -d)
+cd "$check"
+tar -xzf "$archive"
+export PATH=/usr/bin:/bin
+wu.app/bin/wu --version
+wu.app/libexec/wu-editor --gpui-native-c-probe
+cd wu.app/ui/gpui-native
+./bun --no-install --no-env-file src/smoke.ts
