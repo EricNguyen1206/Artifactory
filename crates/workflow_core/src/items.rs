@@ -13,7 +13,9 @@ pub struct BinaryRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub json: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub binary: Option<BTreeMap<String, BinaryRef>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub paired_item: Option<u32>,
 }
 
@@ -39,6 +41,7 @@ pub fn item(json: Value) -> Item {
     }
 }
 
+/// An out-of-range index reuses the last input (n8n-compatible).
 pub fn paired_item(inputs: &[Item], index: usize, produced: &Item) -> Item {
     let source = match inputs.get(index) {
         Some(_) => Some(index),
@@ -68,6 +71,15 @@ mod tests {
         assert_eq!(split_by_paired(&inputs, OutputMode::All).len(), 1);
         assert_eq!(split_by_paired(&inputs, OutputMode::All)[0].len(), 2);
         assert_eq!(split_by_paired(&inputs, OutputMode::Paired).len(), 2);
+        assert_eq!(
+            split_by_paired(&inputs, OutputMode::Paired)[1][0].json,
+            json!({"i":1})
+        );
+        assert_eq!(
+            split_by_paired(&[], OutputMode::All),
+            vec![Vec::<Item>::new()]
+        );
+        assert!(split_by_paired(&[], OutputMode::Paired).is_empty());
         let produced = item(json!({"o":9}));
         assert_eq!(paired_item(&inputs, 1, &produced).paired_item, Some(1));
         assert_eq!(paired_item(&inputs, 7, &produced).paired_item, Some(1));
