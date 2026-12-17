@@ -101,7 +101,7 @@ Crate-internal module layout, the shim's exact covered API list derived from the
 
 Status on branch `rewrite/n8n-workflow` against the acceptance criteria above. Counts and exit codes are in the review handoff, not here.
 
-Implemented: n8n file import and export with unknown keys preserved (bounded: connection indexes up to 255, files up to 8 MiB); items, expressions and the native core nodes, with triggers that emit one seed item; the schema-aware catalog with `typeVersion` ranges, error outputs and blocked nodes; per-port routing with continue-on-fail (Continue emits the error item on `out`, an imported `continueErrorOutput` branch maps to the `error` port), retry, disabled-node pass-through and mixed success and error output; the credential store, broker, static data and local community package install; the Bun shim host with Code nodes, and an HTTP Request node that reads the n8n v3 and v4 parameters; the n8n-layout shell, node details view, executions view, import and export and legacy upgrade with backup; the canvas additions with a frame-budget test.
+Implemented: n8n file import and export with unknown keys preserved (bounded: connection indexes up to 255, files up to 8 MiB); items, expressions and the native core nodes, with triggers that emit one seed item; the schema-aware catalog with `typeVersion` ranges, error outputs and blocked nodes; per-port routing with continue-on-fail (Continue emits the error item on `out`, an imported `continueErrorOutput` branch maps to the `error` port), retry, disabled-node pass-through and mixed success and error output; the credential store, broker, static data and local community package install; the Bun shim host with Code nodes, and an HTTP Request node that reads the n8n v3 and v4 parameters; the n8n-layout shell, node details view, executions view, import and export and legacy upgrade with backup; the canvas additions with a frame-budget test; the shipped Workflow Builder package declares `api_version = 2`, so the n8n shell is the default and the legacy editor remains the fallback for `api_version = 1` packages.
 
 Open:
 
@@ -115,7 +115,6 @@ Open:
 - Cross-node expression references (`$node[...]`, `$('Name')`) see an empty scope.
 - HTTP Request refuses `multipart-form-data` and binary bodies, and reads none of the v1 and v2 `*Ui` parameters. A disabled community or Code node still needs its package and Docker to be dispatched.
 - Workflows imported before this branch stored no workspace and cannot be launched until imported again.
-- The new shell is gated by `api_version = 2`, and the shipped `extensions/workflow-builder/extension.toml` still says 1. Whether the shell becomes the default is the user's decision.
 - The palette Add node action is a status-message stub: graph editing and Fit view are not wired in the shell.
 - The canvas is not embedded in the Editor tab. The Editor tab shows a node-button list and an Open canvas action. Wiring and moving nodes on an n8n file use the legacy builder canvas, whose save refuses n8n files. The "rewritten canvas" is additions to the existing builder canvas.
 - Upgrading a legacy file to n8n cannot be reversed from the UI: `restore_legacy` is unavailable and the backup is restored by hand.

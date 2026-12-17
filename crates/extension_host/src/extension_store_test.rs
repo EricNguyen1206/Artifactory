@@ -4353,13 +4353,26 @@ async fn install_builder(
 }
 
 #[gpui::test]
-async fn workflow_package_accepts_api_version_two(cx: &mut TestAppContext) {
+async fn shipped_workflow_package_declares_api_version_two(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (store, fs) = create_extension_store(cx);
+    install_builder(&store, &fs, BUILDER_MANIFEST, BUILDER_ENTRY, cx)
+        .await
+        .expect("workflow operation failed");
+    let package = store
+        .read_with(cx, |store, _| store.workflow_contribution())
+        .expect("missing package");
+    assert_eq!(package.api_version, 2);
+}
+
+#[gpui::test]
+async fn workflow_package_still_accepts_api_version_one(cx: &mut TestAppContext) {
     init_test(cx);
     let (store, fs) = create_extension_store(cx);
     install_builder(
         &store,
         &fs,
-        &BUILDER_MANIFEST.replace("api_version = 1", "api_version = 2"),
+        &BUILDER_MANIFEST.replace("api_version = 2", "api_version = 1"),
         BUILDER_ENTRY,
         cx,
     )
@@ -4368,7 +4381,7 @@ async fn workflow_package_accepts_api_version_two(cx: &mut TestAppContext) {
     let package = store
         .read_with(cx, |store, _| store.workflow_contribution())
         .expect("missing package");
-    assert_eq!(package.api_version, 2);
+    assert_eq!(package.api_version, 1);
 }
 
 #[gpui::test]
@@ -4389,11 +4402,11 @@ async fn workflow_package_failed_upgrade_keeps_old_digest(cx: &mut TestAppContex
         json!([{"name":"","direction":"input","kind":"text","required":true}]);
     for (manifest, entry) in [
         (
-            upgrade.replace("api_version = 1", "api_version = 3"),
+            upgrade.replace("api_version = 2", "api_version = 3"),
             BUILDER_ENTRY.into(),
         ),
         (
-            upgrade.replace("api_version = 1", "api_version = 0"),
+            upgrade.replace("api_version = 2", "api_version = 0"),
             BUILDER_ENTRY.into(),
         ),
         (
@@ -4629,7 +4642,7 @@ async fn workflow_package_rejects_duplicate_commands_and_redacts_invalid_manifes
             .await
             .is_err()
     );
-    let malformed = BUILDER_MANIFEST.replace("api_version = 1", "api_version = \"fixture-secret\"");
+    let malformed = BUILDER_MANIFEST.replace("api_version = 2", "api_version = \"fixture-secret\"");
     let error = install_builder(&store, &fs, &malformed, BUILDER_ENTRY, cx)
         .await
         .expect_err("invalid version");

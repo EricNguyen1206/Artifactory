@@ -3069,6 +3069,21 @@ mod builder_canvas {
         reconnect_after_edit(true, cx).await.expect("reconnect");
     }
 
+    #[gpui::test]
+    async fn the_shipped_package_selects_the_n8n_shell(cx: &mut gpui::TestAppContext) {
+        let (_root, _panel, _view, window) = native_fixture(cx);
+        install_builder(window).await.expect("install package");
+        let package = window
+            .update(|_, cx| ExtensionStore::global(cx).read(cx).workflow_contribution())
+            .expect("package");
+        assert_eq!(package.api_version, 2);
+        let state = crate::panel::BuilderState {
+            package: Some(package),
+            ..Default::default()
+        };
+        assert!(state.uses_n8n_layout());
+    }
+
     #[cfg(unix)]
     #[gpui::test]
     async fn coordinator_ownership_denial_after_commit(cx: &mut gpui::TestAppContext) {
