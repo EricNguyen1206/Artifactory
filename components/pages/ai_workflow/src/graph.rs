@@ -681,6 +681,10 @@ impl N8nUpgradePreview {
         &self.graph
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn backup_path(&self) -> PathBuf {
         self.path.with_extension(self.backup_extension)
     }

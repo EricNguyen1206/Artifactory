@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use gpui::Context;
 use uuid::Uuid;
-use workflow_core::{Catalog, GraphV2, Node};
+use workflow_core::{Catalog, Document, GraphV2, Node};
 
 use super::{WorkflowPanel, n8n};
 use crate::client::RunReport;
@@ -159,6 +159,25 @@ impl WorkflowPanel {
             .map(|(id, _)| id);
         if let Some(id) = first {
             self.select_workflow(id, cx);
+            return;
+        }
+        // The library belongs to this profile and workspace, so its legacy files do too.
+        let legacy = self.workflows.iter().find_map(|document| match document {
+            Document::Legacy(legacy) => Some(legacy.id),
+            _ => None,
+        });
+        if let Some(id) = legacy
+            && self.pending_upgrade.is_none()
+        {
+            self.legacy_upgrade_path = Some(self.workflows_dir.join(format!("{id}.json")));
+            self.status_message = Some((
+                "This library only has legacy workflows. Review the upgrade to open them here."
+                    .into(),
+                false,
+            ));
+            self.shell
+                .update(cx, |shell, cx| shell.open_upgrade_of_unopened_workflow(cx));
+            cx.notify();
         }
     }
 
@@ -483,6 +502,10 @@ mod tests {
     const WORKFLOW: &[u8] = br#"{"name":"Real","nodes":[
       {"parameters":{"url":"https://x.test","future":{"keep":1}},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[10,20],"id":"a","name":"Fetch","futureField":{"keep":true}}],
       "connections":{},"pinData":{"Fetch":[{"json":{"p":1}}]}}"#;
+
+    const WORKFLOW_NAMED: &str = r#"{"name":"NAME","nodes":[
+      {"parameters":{"url":"https://x.test"},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[0,0],"id":"a","name":"Fetch"}],
+      "connections":{}}"#;
 
     const SECOND: &[u8] = br#"{"name":"Second","nodes":[
       {"parameters":{"url":"https://second.test"},"type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[0,0],"id":"b","name":"Other"}],
@@ -918,6 +941,167 @@ mod tests {
                 panel.builder.document.as_ref().map(|graph| graph.id),
                 Some(fixture.id)
             );
+        });
+        Ok(())
+    }
+
+    fn library_panel(
+        cx: &mut TestAppContext,
+        root: &std::path::Path,
+    ) -> Result<Entity<WorkflowPanel>> {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            gpui_tokio::init(cx);
+        });
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                WorkflowPanel::with_root(
+                    WeakEntity::new_invalid(),
+                    root.to_path_buf(),
+                    Some(root.to_path_buf()),
+                    root.to_path_buf(),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, _| {
+            panel.builder.package = Some(package());
+            panel.runtime_root = root.join("runtime");
+        });
+        Ok(panel)
+    }
+
+    fn settle_until(
+        cx: &mut TestAppContext,
+        panel: &Entity<WorkflowPanel>,
+        done: impl Fn(&WorkflowPanel) -> bool,
+    ) {
+        for _ in 0..300 {
+            cx.run_until_parked();
+            if panel.read_with(cx, |panel, _| done(panel)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn legacy_workflow(name: &str) -> workflow_core::WorkflowGraph {
+        let mut legacy = workflow_core::WorkflowGraph::template_agents_skill_loop();
+        legacy.id = Uuid::new_v4();
+        legacy.name = name.into();
+        // A condition gate does not survive the upgrade round trip yet (listed open).
+        legacy
+            .nodes
+            .retain(|node| !matches!(node.kind, workflow_core::NodeKind::ConditionLoop { .. }));
+        let kept: Vec<String> = legacy.nodes.iter().map(|node| node.id.clone()).collect();
+        legacy
+            .edges
+            .retain(|edge| kept.contains(&edge.from) && kept.contains(&edge.to));
+        for edge in &mut legacy.edges {
+            edge.branch = workflow_core::EdgeBranch::Always;
+        }
+        legacy
+    }
+
+    #[gpui::test]
+    async fn a_library_with_only_legacy_files_offers_the_upgrade(cx: &mut TestAppContext) {
+        legacy_only_library_checked(cx)
+            .await
+            .expect("legacy_only_library");
+    }
+
+    async fn legacy_only_library_checked(cx: &mut TestAppContext) -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let library = TemplateStore::bind(root, root, Profile::Personal)?;
+        let mine = legacy_workflow("Mine");
+        graph::save_workflow(root, &mine)?;
+        // Another library (another profile or workspace) keeps its own directory.
+        let foreign = tempfile::tempdir()?;
+        TemplateStore::bind(foreign.path(), foreign.path(), Profile::Company)?;
+        graph::save_workflow(foreign.path(), &legacy_workflow("Aaa foreign"))?;
+        // An n8n file of another profile must not count as an openable workflow either.
+        graph::import_n8n(root, Uuid::new_v4(), library.workspace, SECOND)?;
+        let panel = library_panel(cx, root)?;
+        let shell = panel.read_with(cx, |panel, _| panel.shell().clone());
+        panel.update(cx, |panel, cx| panel.open_first_workflow(cx));
+        settle_until(cx, &panel, |panel| panel.pending_upgrade.is_some());
+        let path = root.join(format!("{}.json", mine.id));
+        panel.read_with(cx, |panel, _| {
+            let preview = panel.pending_upgrade.as_ref().expect("upgrade preview");
+            assert_eq!(preview.path(), path);
+            assert!(panel.builder.document.is_none());
+            let (message, is_error) = panel.status_message.clone().expect("status");
+            assert!(!is_error && message.contains("legacy"), "{message}");
+        });
+        shell.read_with(cx, |shell, _| assert!(shell.transfer_is_open()));
+
+        panel.update(cx, |panel, cx| panel.confirm_n8n_upgrade(cx));
+        settle_until(cx, &panel, |panel| panel.builder.document.is_some());
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(
+                panel.builder.document.as_ref().map(|graph| graph.id),
+                Some(mine.id)
+            );
+        });
+        assert!(path.with_extension("v1.bak").exists());
+        assert!(matches!(
+            graph::read_document(&std::fs::read(&path)?)?,
+            workflow_core::Document::N8n(_)
+        ));
+        let foreign_files: Vec<_> = std::fs::read_dir(foreign.path())?.collect();
+        assert!(
+            foreign_files
+                .iter()
+                .flatten()
+                .all(|entry| !entry.path().to_string_lossy().ends_with(".bak"))
+        );
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn a_hidden_workflow_that_sorts_first_is_skipped(cx: &mut TestAppContext) {
+        hidden_first_checked(cx).await.expect("hidden_first");
+    }
+
+    async fn hidden_first_checked(cx: &mut TestAppContext) -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let library = TemplateStore::bind(root, root, Profile::Personal)?;
+        let hidden = WORKFLOW_NAMED.replace("NAME", "Aaa hidden");
+        let other = graph::import_n8n(root, Uuid::new_v4(), library.workspace, hidden.as_bytes())?;
+        let shown = WORKFLOW_NAMED.replace("NAME", "Zzz shown");
+        let mine = graph::import_n8n(root, library.profile, library.workspace, shown.as_bytes())?;
+        let (other_id, mine_id) = (
+            graph::open_n8n(&other, Uuid::new_v4()).map(|graph| graph.id)?,
+            graph::open_n8n(&mine, library.profile)?.id,
+        );
+        let panel = library_panel(cx, root)?;
+        panel.read_with(cx, |panel, _| {
+            let names: Vec<String> = panel
+                .workflows
+                .iter()
+                .map(|d| d.name().to_owned())
+                .collect();
+            assert_eq!(names.first().map(String::as_str), Some("Aaa hidden"));
+            let visible = panel.visible_workflows();
+            assert_eq!(visible.len(), 1);
+            assert_eq!(visible[0].0, mine_id);
+            assert_ne!(visible[0].0, other_id);
+        });
+        panel.update(cx, |panel, cx| panel.open_first_workflow(cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(
+                panel.builder.document.as_ref().map(|graph| graph.id),
+                Some(mine_id)
+            );
+            assert!(panel.pending_upgrade.is_none());
         });
         Ok(())
     }

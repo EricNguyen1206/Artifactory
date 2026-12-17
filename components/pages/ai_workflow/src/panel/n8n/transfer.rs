@@ -62,6 +62,7 @@ impl WorkflowShell {
                 }
             },
             TransferMode::Upgrade => match &self.current {
+                None if self.upgrade_without_open => cx.emit(ShellEvent::UpgradePreviewRequested),
                 None => {
                     transfer.outcome = Some(TransferOutcome::Error(
                         "Open a workflow before upgrading.".into(),
@@ -74,6 +75,23 @@ impl WorkflowShell {
         self.transfer = Some(transfer);
         self.sync_transfer_text = true;
         cx.notify();
+    }
+
+    /// A library with only legacy workflows has nothing open to upgrade; the owner supplies the file.
+    pub fn open_upgrade_of_unopened_workflow(&mut self, cx: &mut Context<Self>) {
+        self.upgrade_without_open = true;
+        self.open_transfer(TransferMode::Upgrade, cx);
+        self.upgrade_without_open = false;
+    }
+
+    pub fn transfer_outcome(&self) -> Option<&TransferOutcome> {
+        self.transfer
+            .as_ref()
+            .and_then(|transfer| transfer.outcome.as_ref())
+    }
+
+    pub fn transfer_is_open(&self) -> bool {
+        self.transfer.is_some()
     }
 
     pub fn close_transfer(&mut self, cx: &mut Context<Self>) {

@@ -435,6 +435,8 @@ pub struct WorkflowPanel {
     focus_handle: FocusHandle,
     shell: Entity<n8n::WorkflowShell>,
     pending_upgrade: Option<crate::graph::N8nUpgradePreview>,
+    /// The legacy file offered for upgrade when the library has nothing the new editor can open.
+    legacy_upgrade_path: Option<PathBuf>,
     runtime_root: PathBuf,
     /// Where the other tools keep their logins. Tests leave it empty so none is ever read.
     linked_sources: Option<agent_harness::api_keys::Sources>,
@@ -524,7 +526,12 @@ impl WorkflowPanel {
     }
 
     fn preview_n8n_upgrade(&mut self, cx: &mut Context<Self>) {
-        let path = self.shell.read(cx).current_path().cloned();
+        let path = self
+            .shell
+            .read(cx)
+            .current_path()
+            .cloned()
+            .or_else(|| self.legacy_upgrade_path.clone());
         let profile = self.builder.library.as_ref().map(|library| library.profile);
         let (Some(path), Some(profile)) = (path, profile) else {
             self.transfer_failed(&anyhow::anyhow!("Open a workflow in a profile first"), cx);
@@ -568,12 +575,12 @@ impl WorkflowPanel {
             self.transfer_failed(&anyhow::anyhow!("Preview the upgrade first"), cx);
             return;
         };
-        let path = self.shell.read(cx).current_path().cloned();
-        let profile = self.builder.library.as_ref().map(|library| library.profile);
-        let (Some(path), Some(profile)) = (path, profile) else {
+        let path = preview.path().to_owned();
+        let Some(profile) = self.builder.library.as_ref().map(|library| library.profile) else {
             self.transfer_failed(&anyhow::anyhow!("Open a workflow in a profile first"), cx);
             return;
         };
+        self.legacy_upgrade_path = None;
         let runtime_root = self.runtime_root.clone();
         self.submit_scoped(
             cx,
@@ -1264,6 +1271,7 @@ impl WorkflowPanel {
             focus_handle: cx.focus_handle(),
             shell,
             pending_upgrade: None,
+            legacy_upgrade_path: None,
             runtime_root: paths::state_dir().join("workflows"),
             linked_sources: if cfg!(test) {
                 None

@@ -368,6 +368,14 @@ pub fn to_graph(file: &WorkflowFile, profile: Uuid) -> Result<GraphV2> {
             error_slots.insert(id.to_owned(), slot);
         }
         let mut ports = n8n_ports(&node_type, outputs);
+        // An upgraded legacy node keeps its declared schema, which has ports n8n cannot store.
+        if crate::Catalog::default().has_schema(&node_type) {
+            for port in crate::migrated_ports(&node_type) {
+                if !ports.contains(&port) {
+                    ports.push(port);
+                }
+            }
+        }
         if on_error == OnError::ErrorOutput {
             ports.push(flow_port("error", PortDirection::Output));
         }

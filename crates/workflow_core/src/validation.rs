@@ -91,6 +91,10 @@ fn unique_ports(node_type: &str, ports: &[Port]) -> Result<()> {
 }
 
 impl Catalog {
+    pub fn has_schema(&self, node_type: &str) -> bool {
+        self.schemas.contains_key(node_type)
+    }
+
     pub fn register(&mut self, node_type: &str, version: u32, ports: Vec<Port>) -> Result<()> {
         ensure!(
             !node_type.trim().is_empty() && version > 0,
