@@ -590,7 +590,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn opening_a_workflow_feeds_the_shell_so_export_works(
+    async fn opening_a_workflow_feeds_the_shell_so_export_works(cx: &mut TestAppContext) {
+        opening_a_workflow_feeds_the_shell_so_export_works_checked(cx)
+            .await
+            .expect("opening_a_workflow_feeds_the_shell_so_export_works");
+    }
+
+    async fn opening_a_workflow_feeds_the_shell_so_export_works_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx)?;
@@ -710,7 +716,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn ndv_edits_are_coalesced_then_persisted_with_unknown_keys(
+    async fn ndv_edits_are_coalesced_then_persisted_with_unknown_keys(cx: &mut TestAppContext) {
+        ndv_edits_are_coalesced_then_persisted_with_unknown_keys_checked(cx)
+            .await
+            .expect("ndv_edits_are_coalesced_then_persisted_with_unknown_keys");
+    }
+
+    async fn ndv_edits_are_coalesced_then_persisted_with_unknown_keys_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx)?;
@@ -759,7 +771,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn closing_the_detail_panel_saves_without_waiting(cx: &mut TestAppContext) -> Result<()> {
+    async fn closing_the_detail_panel_saves_without_waiting(cx: &mut TestAppContext) {
+        closing_the_detail_panel_saves_without_waiting_checked(cx)
+            .await
+            .expect("closing_the_detail_panel_saves_without_waiting");
+    }
+
+    async fn closing_the_detail_panel_saves_without_waiting_checked(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
         let fixture = fixture(cx)?;
         open(&fixture, cx);
         let shell = shell(&fixture, cx);
@@ -777,7 +797,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_save_that_cannot_happen_is_shown_and_loses_nothing_on_disk(
+    async fn a_save_that_cannot_happen_is_shown_and_loses_nothing_on_disk(cx: &mut TestAppContext) {
+        a_save_that_cannot_happen_is_shown_and_loses_nothing_on_disk_checked(cx)
+            .await
+            .expect("a_save_that_cannot_happen_is_shown_and_loses_nothing_on_disk");
+    }
+
+    async fn a_save_that_cannot_happen_is_shown_and_loses_nothing_on_disk_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx)?;
@@ -801,7 +827,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn unresolved_nodes_never_reach_persistence(cx: &mut TestAppContext) -> Result<()> {
+    async fn unresolved_nodes_never_reach_persistence(cx: &mut TestAppContext) {
+        unresolved_nodes_never_reach_persistence_checked(cx)
+            .await
+            .expect("unresolved_nodes_never_reach_persistence");
+    }
+
+    async fn unresolved_nodes_never_reach_persistence_checked(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
         let fixture = fixture(cx)?;
         let mut file = stored(&fixture.path)?;
         file["nodes"][0]["type"] = json!("acme.unknownThing");
@@ -822,6 +856,14 @@ mod tests {
 
     #[gpui::test]
     async fn installed_community_nodes_reach_the_palette_and_skips_are_shown(
+        cx: &mut TestAppContext,
+    ) {
+        installed_community_nodes_reach_the_palette_and_skips_are_shown_checked(cx)
+            .await
+            .expect("installed_community_nodes_reach_the_palette_and_skips_are_shown");
+    }
+
+    async fn installed_community_nodes_reach_the_palette_and_skips_are_shown_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx)?;
@@ -856,7 +898,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_first_workflow_opens_once_the_layout_is_known(
+    async fn the_first_workflow_opens_once_the_layout_is_known(cx: &mut TestAppContext) {
+        the_first_workflow_opens_once_the_layout_is_known_checked(cx)
+            .await
+            .expect("the_first_workflow_opens_once_the_layout_is_known");
+    }
+
+    async fn the_first_workflow_opens_once_the_layout_is_known_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx)?;
@@ -874,7 +922,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_finished_run_appears_in_executions(cx: &mut TestAppContext) -> Result<()> {
+    async fn a_finished_run_appears_in_executions(cx: &mut TestAppContext) {
+        a_finished_run_appears_in_executions_checked(cx)
+            .await
+            .expect("a_finished_run_appears_in_executions");
+    }
+
+    async fn a_finished_run_appears_in_executions_checked(cx: &mut TestAppContext) -> Result<()> {
         let fixture = fixture(cx)?;
         let shell = shell(&fixture, cx);
         let run = Uuid::new_v4();
@@ -898,7 +952,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_focused_editor_survives_the_save_that_follows_typing(
+    async fn the_focused_editor_survives_the_save_that_follows_typing(cx: &mut TestAppContext) {
+        the_focused_editor_survives_the_save_that_follows_typing_checked(cx)
+            .await
+            .expect("the_focused_editor_survives_the_save_that_follows_typing");
+    }
+
+    async fn the_focused_editor_survives_the_save_that_follows_typing_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         cx.executor().allow_parking();
@@ -974,7 +1034,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn empty_states_say_when_run_data_is_unavailable(cx: &mut TestAppContext) -> Result<()> {
+    async fn empty_states_say_when_run_data_is_unavailable(cx: &mut TestAppContext) {
+        empty_states_say_when_run_data_is_unavailable_checked(cx)
+            .await
+            .expect("empty_states_say_when_run_data_is_unavailable");
+    }
+
+    async fn empty_states_say_when_run_data_is_unavailable_checked(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
         let fixture = fixture(cx)?;
         let shell = shell(&fixture, cx);
         shell.read_with(cx, |shell, _| {
@@ -999,7 +1067,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn editing_the_second_workflow_keeps_its_own_unknown_keys(
+    async fn editing_the_second_workflow_keeps_its_own_unknown_keys(cx: &mut TestAppContext) {
+        editing_the_second_workflow_keeps_its_own_unknown_keys_checked(cx)
+            .await
+            .expect("editing_the_second_workflow_keeps_its_own_unknown_keys");
+    }
+
+    async fn editing_the_second_workflow_keeps_its_own_unknown_keys_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx)?;
@@ -1033,7 +1107,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_canvas_blocked_set_comes_from_the_import_report(
+    async fn the_canvas_blocked_set_comes_from_the_import_report(cx: &mut TestAppContext) {
+        the_canvas_blocked_set_comes_from_the_import_report_checked(cx)
+            .await
+            .expect("the_canvas_blocked_set_comes_from_the_import_report");
+    }
+
+    async fn the_canvas_blocked_set_comes_from_the_import_report_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx)?;
@@ -1072,7 +1152,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn workflows_outside_the_library_cannot_be_opened(cx: &mut TestAppContext) -> Result<()> {
+    async fn workflows_outside_the_library_cannot_be_opened(cx: &mut TestAppContext) {
+        workflows_outside_the_library_cannot_be_opened_checked(cx)
+            .await
+            .expect("workflows_outside_the_library_cannot_be_opened");
+    }
+
+    async fn workflows_outside_the_library_cannot_be_opened_checked(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
         let fixture = fixture(cx)?;
         open(&fixture, cx);
         for hidden in &fixture.hidden {
@@ -1096,7 +1184,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_new_library_drops_the_open_workflow(cx: &mut TestAppContext) -> Result<()> {
+    async fn a_new_library_drops_the_open_workflow(cx: &mut TestAppContext) {
+        a_new_library_drops_the_open_workflow_checked(cx)
+            .await
+            .expect("a_new_library_drops_the_open_workflow");
+    }
+
+    async fn a_new_library_drops_the_open_workflow_checked(cx: &mut TestAppContext) -> Result<()> {
         let fixture = fixture(cx)?;
         open(&fixture, cx);
         let shell = shell(&fixture, cx);
@@ -1117,7 +1211,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_save_finishing_after_a_library_switch_restores_nothing(
+    async fn a_save_finishing_after_a_library_switch_restores_nothing(cx: &mut TestAppContext) {
+        a_save_finishing_after_a_library_switch_restores_nothing_checked(cx)
+            .await
+            .expect("a_save_finishing_after_a_library_switch_restores_nothing");
+    }
+
+    async fn a_save_finishing_after_a_library_switch_restores_nothing_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx)?;
@@ -1147,7 +1247,13 @@ mod tests {
       "connections":{"Trigger":{"main":[[{"node":"Set","type":"main","index":0}]]}}}"#;
 
     #[gpui::test]
-    async fn an_imported_plain_n8n_file_launches_from_the_shell(
+    async fn an_imported_plain_n8n_file_launches_from_the_shell(cx: &mut TestAppContext) {
+        an_imported_plain_n8n_file_launches_from_the_shell_checked(cx)
+            .await
+            .expect("an_imported_plain_n8n_file_launches_from_the_shell");
+    }
+
+    async fn an_imported_plain_n8n_file_launches_from_the_shell_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         cx.executor().allow_parking();
@@ -1201,6 +1307,14 @@ mod tests {
     #[gpui::test]
     async fn a_new_draft_in_the_shell_layout_does_not_keep_the_previous_edit_state(
         cx: &mut TestAppContext,
+    ) {
+        a_new_draft_in_the_shell_layout_does_not_keep_the_previous_edit_state_checked(cx)
+            .await
+            .expect("a_new_draft_in_the_shell_layout_does_not_keep_the_previous_edit_state");
+    }
+
+    async fn a_new_draft_in_the_shell_layout_does_not_keep_the_previous_edit_state_checked(
+        cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx).expect("fixture");
         open(&fixture, cx);
@@ -1246,7 +1360,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn switching_the_library_saves_pending_edits_first(
+    async fn switching_the_library_saves_pending_edits_first(cx: &mut TestAppContext) {
+        switching_the_library_saves_pending_edits_first_checked(cx)
+            .await
+            .expect("switching_the_library_saves_pending_edits_first");
+    }
+
+    async fn switching_the_library_saves_pending_edits_first_checked(
         cx: &mut TestAppContext,
     ) -> Result<()> {
         let fixture = fixture(cx).expect("fixture");
@@ -1272,7 +1392,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn switching_the_root_saves_pending_edits_first(cx: &mut TestAppContext) -> Result<()> {
+    async fn switching_the_root_saves_pending_edits_first(cx: &mut TestAppContext) {
+        switching_the_root_saves_pending_edits_first_checked(cx)
+            .await
+            .expect("switching_the_root_saves_pending_edits_first");
+    }
+
+    async fn switching_the_root_saves_pending_edits_first_checked(
+        cx: &mut TestAppContext,
+    ) -> Result<()> {
         let fixture = fixture(cx).expect("fixture");
         open(&fixture, cx);
         let shell = shell(&fixture, cx);

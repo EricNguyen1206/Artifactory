@@ -209,7 +209,15 @@ async fn budget_fixture(cx: &mut gpui::TestAppContext) -> Result<(GraphV2, u32)>
 }
 
 #[gpui::test]
-async fn workflow_frame_budget_holds_for_large_graphs(cx: &mut gpui::TestAppContext) -> Result<()> {
+async fn workflow_frame_budget_holds_for_large_graphs(cx: &mut gpui::TestAppContext) {
+    workflow_frame_budget_holds_for_large_graphs_checked(cx)
+        .await
+        .expect("workflow_frame_budget_holds_for_large_graphs");
+}
+
+async fn workflow_frame_budget_holds_for_large_graphs_checked(
+    cx: &mut gpui::TestAppContext,
+) -> Result<()> {
     let (graph, idle) = budget_fixture(cx).await?;
     assert_eq!(graph.nodes.len(), 500);
     assert_eq!(graph.edges.len(), 750);
@@ -219,7 +227,11 @@ async fn workflow_frame_budget_holds_for_large_graphs(cx: &mut gpui::TestAppCont
 
 #[gpui::test]
 #[ignore = "prints the frame matrix; run with --ignored --nocapture"]
-fn workflow_frame_matrix(cx: &mut gpui::TestAppContext) -> Result<()> {
+fn workflow_frame_matrix(cx: &mut gpui::TestAppContext) {
+    workflow_frame_matrix_checked(cx).expect("workflow_frame_matrix");
+}
+
+fn workflow_frame_matrix_checked(cx: &mut gpui::TestAppContext) -> Result<()> {
     let (_, animated) = measure_frames(cx, 500, 750, 20, false, false)?;
     println!(
         "matrix nodes=500 edges=750 comfortable=false reduced=false running=20 p50={:.2}ms p95={:.2}ms max={:.2}ms (animating by design)",
@@ -510,7 +522,11 @@ pub(crate) fn run() -> Result<()> {
 }
 
 #[gpui::test]
-fn offscreen_nodes_build_no_cards(cx: &mut gpui::TestAppContext) -> Result<()> {
+fn offscreen_nodes_build_no_cards(cx: &mut gpui::TestAppContext) {
+    offscreen_nodes_build_no_cards_checked(cx).expect("offscreen_nodes_build_no_cards");
+}
+
+fn offscreen_nodes_build_no_cards_checked(cx: &mut gpui::TestAppContext) -> Result<()> {
     let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
     let graph = frame_fixture(500, 750, 20)?;
     panel.update(cx, |panel, cx| {
@@ -547,7 +563,12 @@ fn offscreen_nodes_build_no_cards(cx: &mut gpui::TestAppContext) -> Result<()> {
 }
 
 #[gpui::test]
-fn idle_graph_requests_no_frames_with_or_without_reduced_motion(
+fn idle_graph_requests_no_frames_with_or_without_reduced_motion(cx: &mut gpui::TestAppContext) {
+    idle_graph_requests_no_frames_with_or_without_reduced_motion_checked(cx)
+        .expect("idle_graph_requests_no_frames_with_or_without_reduced_motion");
+}
+
+fn idle_graph_requests_no_frames_with_or_without_reduced_motion_checked(
     cx: &mut gpui::TestAppContext,
 ) -> Result<()> {
     for (reduced, running) in [(true, 20), (true, 0), (false, 0)] {
@@ -561,7 +582,11 @@ fn idle_graph_requests_no_frames_with_or_without_reduced_motion(
 }
 
 #[gpui::test]
-fn event_batches_notify_once_per_batch(cx: &mut gpui::TestAppContext) -> Result<()> {
+fn event_batches_notify_once_per_batch(cx: &mut gpui::TestAppContext) {
+    event_batches_notify_once_per_batch_checked(cx).expect("event_batches_notify_once_per_batch");
+}
+
+fn event_batches_notify_once_per_batch_checked(cx: &mut gpui::TestAppContext) -> Result<()> {
     use futures::{FutureExt, StreamExt};
     let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
     let graph = frame_fixture(60, 90, 0)?;
@@ -617,7 +642,12 @@ fn event_batches_notify_once_per_batch(cx: &mut gpui::TestAppContext) -> Result<
 }
 
 #[gpui::test]
-fn n8n_cards_label_branches_errors_pins_and_unresolved_nodes(
+fn n8n_cards_label_branches_errors_pins_and_unresolved_nodes(cx: &mut gpui::TestAppContext) {
+    n8n_cards_label_branches_errors_pins_and_unresolved_nodes_checked(cx)
+        .expect("n8n_cards_label_branches_errors_pins_and_unresolved_nodes");
+}
+
+fn n8n_cards_label_branches_errors_pins_and_unresolved_nodes_checked(
     cx: &mut gpui::TestAppContext,
 ) -> Result<()> {
     let (_root, panel, _view, cx) = builder_canvas::native_fixture(cx);
@@ -693,6 +723,13 @@ fn n8n_outputs_are_labelled_by_node_type() -> Result<()> {
 
 #[gpui::test]
 fn blocked_downstream_cards_are_drawn_blocked_without_changing_card_counts(
+    cx: &mut gpui::TestAppContext,
+) {
+    blocked_downstream_cards_are_drawn_blocked_without_changing_card_counts_checked(cx)
+        .expect("blocked_downstream_cards_are_drawn_blocked_without_changing_card_counts");
+}
+
+fn blocked_downstream_cards_are_drawn_blocked_without_changing_card_counts_checked(
     cx: &mut gpui::TestAppContext,
 ) -> Result<()> {
     let (_root, panel, view, cx) = builder_canvas::native_fixture(cx);
