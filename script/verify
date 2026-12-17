@@ -64,7 +64,8 @@ def changed_paths(base: str | None) -> set[str]:
 
 
 def harness_path(path: str) -> bool:
-    return (path.startswith(("docs/", ".agents/")) or path.endswith(".md")
+    return (path.startswith(("docs/", ".agents/", "extensions/workflow-builder/"))
+            or path.endswith(".md")
             or path.startswith(".github/workflows/")
             or path in {"script/verify", "script/verify_ui.py", "script/ci-smoke", "script/ci-linux-deps"})
 

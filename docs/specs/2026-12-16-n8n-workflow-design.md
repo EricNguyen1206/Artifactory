@@ -101,21 +101,30 @@ Crate-internal module layout, the shim's exact covered API list derived from the
 
 Status on branch `rewrite/n8n-workflow` against the acceptance criteria above. Counts and exit codes are in the review handoff, not here.
 
-Implemented: n8n file import and export with unknown keys preserved; items, expressions and the native core nodes; the schema-aware catalog with `typeVersion` ranges, error outputs and blocked nodes; per-port routing with continue-on-fail, retry and mixed success and error output; the credential store, broker, static data and local community package install; the Bun shim host with Code nodes and an HTTP Request node; the n8n-layout shell, node details view, executions view, import and export and legacy upgrade with backup; the rewritten canvas with a frame-budget test.
+Implemented: n8n file import and export with unknown keys preserved (bounded: connection indexes up to 255, files up to 8 MiB); items, expressions and the native core nodes, with triggers that emit one seed item; the schema-aware catalog with `typeVersion` ranges, error outputs and blocked nodes; per-port routing with continue-on-fail (Continue emits the error item on `out`, an imported `continueErrorOutput` branch maps to the `error` port), retry, disabled-node pass-through and mixed success and error output; the credential store, broker, static data and local community package install; the Bun shim host with Code nodes, and an HTTP Request node that reads the n8n v3 and v4 parameters; the n8n-layout shell, node details view, executions view, import and export and legacy upgrade with backup; the canvas additions with a frame-budget test.
 
 Open:
 
-- Brokered and community HTTP requests fail closed in production: no profile endpoint allowlist source and no built-in credential kinds are wired into the production broker.
+- Brokered and community HTTP requests fail closed in production: no profile endpoint allowlist source is wired into the production broker.
 - The credential form renders from the schema, but no entry or save editor exists. The prototype shows one.
 - Node details inputs, outputs and per-node steps have no artifact-backed source. Run history is in memory only.
-- Split in Batches loop state is not implemented: `done` fires per iteration and the back edge delivers nothing.
-- `onError` Continue drops error items. n8n merges them into the main output.
+- Split in Batches loop state is not implemented. A Split in Batches node on a cycle is blocked with "loops over batches are not supported yet", and its branches are blocked with it.
+- Two producers wired into one non-merge input keep the last writer instead of merging.
+- The Webhook trigger has no payload field at launch, so it runs with an empty item.
+- Workflow static data is never read or written by nodes.
+- Cross-node expression references (`$node[...]`, `$('Name')`) see an empty scope.
+- HTTP Request refuses `multipart-form-data` and binary bodies, and reads none of the v1 and v2 `*Ui` parameters. A disabled community or Code node still needs its package and Docker to be dispatched.
+- Workflows imported before this branch stored no workspace and cannot be launched until imported again.
+- The new shell is gated by `api_version = 2`, and the shipped `extensions/workflow-builder/extension.toml` still says 1. Whether the shell becomes the default is the user's decision.
+- The palette Add node action is a status-message stub: graph editing and Fit view are not wired in the shell.
+- The canvas is not embedded in the Editor tab. The Editor tab shows a node-button list and an Open canvas action. Wiring and moving nodes on an n8n file use the legacy builder canvas, whose save refuses n8n files. The "rewritten canvas" is additions to the existing builder canvas.
+- Upgrading a legacy file to n8n cannot be reversed from the UI: `restore_legacy` is unavailable and the backup is restored by hand.
+- Prototype elements missing from the native UI: the editable workflow name, the Save button, the Credentials dialog, display options, an always-visible palette with add, zoom, Fit and the minimap inside the Editor tab, the Cancel state and the four-pane execution view.
 - Retained card, wire and text caches are not built, so the spec sentence "no per-frame text shaping" is unmet. The frame budget held in the `release-fast` test window only. The real `--release` build and the 30 second replay on the reference desktop are unmeasured.
 - Bun and Docker behavior on the pinned image is unverified: real sandbox tests, a multi-MB Code result, a community fixture with one brokered call, timeout, cancel mid-run and a package that tries `fetch`, `import()` or `process.env`.
 - The workflow switcher in the top bar goes beyond the prototype.
-- Defect: `graph::tests::workflow_versions_mixed_directory_keeps_all_entries` fails deterministically on this branch with `recursion limit exceeded` and passes at the fork base. `load_workflows` now fails the whole listing on a deeply nested future-version file instead of listing it as unsupported. Not fixed in this task.
-- Formatting drift: `cargo fmt --check` fails in `workflow_core`, `workflow_runtime` and `ai_workflow`, and `git diff --check` flags `ndv.rs`. The fork base is clean. Clippy is not installed in the verification environment, so it has not run.
-- Carried from the superseded plan: the ComfyUI image and video smoke run and installed packaging on macOS, Windows and Linux. The native walkthrough was not run, and `./script/verify targeted` and `full` did not pass.
+- `./script/verify targeted --base 2269240f` exits 1 (FAIL) in the final run. Every failure is environmental. Clippy is not installed, so no `./script/clippy` phase passed. `wu` tests cannot link (missing xcb, fontconfig and xkbcommon). The `extension_host` and `extensions_ui` tests fail on one wasm32-wasip2 case each. `ai_workflow` fails only `youtube` and `workflow_runtime` fails only its five FFmpeg tests, also at the fork base. Formatting, `git diff --check`, `scan_ui.py --check`, the harness unit tests and the scope report pass. The Rust test totals are in the review handoff.
+- Carried from the superseded plan: the ComfyUI image and video smoke run and installed packaging on macOS, Windows and Linux. The native walkthrough was not run.
 
 Manual verification still required in Wu on a desktop: import a real n8n workflow; an unresolved node and a blocked branch; edit parameters and reopen; run; an error output; the executions view; the credential form; import and export; upgrade a v1 workflow with its backup; cancel a running Code node; reduced motion; both density extremes; enlarged text; the workflow switcher.
 

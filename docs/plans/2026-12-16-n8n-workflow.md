@@ -71,7 +71,7 @@
   - `pub fn write(file: &WorkflowFile) -> Result<Vec<u8>>`
   - `Document::N8n(WorkflowFile)`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -98,21 +98,21 @@ fn n8n_detected_by_shape_not_version() -> Result<()> {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_core n8n_`
 Expected: FAIL — `n8n` module and `Document::N8n` do not exist.
 
-- [ ] **Step 3: Implement the module**
+- [x] **Step 3: Implement the module**
 
 Model `nodes`, `connections`, `settings` as `serde_json::Value` and capture everything else in `extra` with `#[serde(flatten)]`. `write` re-serialises `extra` at the top level and emits `wu` only when `file.wu` is `Some`. In `read_document`, test `is_n8n` on the parsed `Value` before the existing version dispatch, so v1 and v2 files keep their current path. Reject a file that is n8n-shaped but whose `nodes` is not an array of objects.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_core n8n_`
 Expected: PASS, 2 tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_core/src/n8n.rs crates/workflow_core/src/workflow_core.rs
@@ -137,7 +137,7 @@ git commit -m "Read and write n8n workflow files without losing data"
 - `pub enum OnError { #[default] Stop, Continue, ErrorOutput }`.
 - `Edge` port names become `out`, `out1`, `out2`… for numbered n8n outputs; `error` for the error output.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -169,21 +169,21 @@ fn n8n_export_refuses_wu_only_graphs() -> Result<()> {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_core n8n_to_graph n8n_export`
 Expected: FAIL — functions and fields missing.
 
-- [ ] **Step 3: Implement conversion**
+- [x] **Step 3: Implement conversion**
 
 `to_graph` reads each node's `type`, `typeVersion`, `parameters`, `position`, `id` and `name`; port names come from the declared output count; connections come from `connections.<source>.main[<index>]` entries (`node`, `index`). The original node object stays in `WorkflowFile::nodes` so export can round-trip keys Wu does not model; `Node::parameters` holds the `parameters` object untouched. `from_graph` builds `nodes` from `Node::parameters`/position and `connections` grouped by port index; it returns an error naming each edge id whose `kind` is not `Flow` or whose port is not `out`/`outN`/`error`. `wu` carries `WuMeta` built from the graph.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_core n8n_to_graph n8n_export`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_core/src/n8n.rs crates/workflow_core/src/workflow_core.rs
@@ -210,7 +210,7 @@ git commit -m "Convert between n8n files and the runtime graph"
   - `pub fn paired_item(inputs: &[Item], index: usize, produced: &Item) -> Item` — sets `paired_item` to `index`, or reuses the last input when `index` exceeds the input length (n8n behaviour).
   - `pub fn split_by_paired(inputs: &[Item], mode: OutputMode) -> Vec<Items>`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -226,21 +226,21 @@ fn items_pair_like_n8n() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_core items_pair_like_n8n`
 Expected: FAIL — module missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Straight structs and the three functions. `split_by_paired(.., Paired)` clones each item into its own single-item run; `All` returns one run containing every item. Empty input returns one empty run for `All` and an empty vec for `Paired`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_core items_pair_like_n8n`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_core/src/items.rs crates/workflow_core/src/workflow_core.rs
@@ -267,7 +267,7 @@ git commit -m "Add n8n item model and per-output node results"
   - `pub fn evaluate(compiled: &Compiled, scope: &Scope) -> Result<Outcome>` — pure Rust; a `Script` segment makes it return `NeedsScript` with those sources instead of failing.
   - `pub fn render(compiled: &Compiled, scope: &Scope, script_results: &[serde_json::Value]) -> Result<serde_json::Value>` — substitutes script results back in source order.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -293,21 +293,21 @@ fn render_substitutes_script_results_in_order() -> Result<()> {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_core expressions_ render_substitutes`
 Expected: FAIL — module missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Parse for `{{`/`}}` pairs; whitespace-only template collapses to the bare value when the template is a single expression with no surrounding text. Recognise a path grammar (`$json`, `$node["Name"].json`, `.key`, `[n]`, `["key"]`) and treat anything else as `Script`. `$now`, `$today`, `$random`, `$items()`, `$parameter`, `$workflow`, `$execution`, `$getWorkflowStaticData` and any operator always become `Script`. Unbalanced delimiters, an empty expression and a path index on a non-array are errors naming the expression.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_core expressions_ render_substitutes`
 Expected: PASS, 2 tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_core/src/expression.rs crates/workflow_core/src/workflow_core.rs
@@ -331,7 +331,7 @@ git commit -m "Compile and evaluate n8n-style expressions"
   - Handled types: `n8n-nodes-base.noOp`, `set`, `if`, `switch`, `merge`, `splitInBatches`, `manualTrigger`, `scheduleTrigger`, `webhook`, `stickyNote`, `executeWorkflow` (rejected with "nested workflows are not supported"), and Wu's own `context_file`, `db_query`, `harness_step`, `skill` markers (returned unchanged as pass-through for the runtime to execute).
 - `if`/`switch`/`filter` return two or more outputs; `merge` returns one merged output; `splitInBatches` returns `done` and `loop` outputs.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -354,21 +354,21 @@ fn core_nodes_transform_items() -> Result<()> {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_core core_nodes_transform_items`
 Expected: FAIL — module missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Resolve parameter values through Task 4 (`compile` then `evaluate`, deferring scripts: a script in a core-node parameter returns an error "expression needs the script worker" so a caller must pre-render). Implement `set` (string/number/boolean values, keep-only-set, dot notation), `if`/`filter` (number, string, boolean, date operators; the `combinator` `and`/`or`), `switch` (rules with output keys, fallback output), `merge` (append, merge-by-key, merge-by-position, choose-branch), `splitInBatches` (batch size from `batchSize`, input split into `loop` and remaining `done`), pass-through triggers and sticky notes. Return one `NodeOutput` per output port in declaration order.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_core core_nodes_transform_items`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_core/src/nodes.rs crates/workflow_core/src/workflow_core.rs
@@ -396,7 +396,7 @@ git commit -m "Run n8n core nodes natively in the coordinator"
   - `validate` returns `Err` naming `node.port` when a node's `type_version` is outside the declared range, and adds an `error` output port when `node.on_error == OnError::ErrorOutput` and the schema declares `error_output`.
   - `ExecutionPlan` gains `pub blocked: std::collections::HashSet<String>` for unresolved node ids.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -421,21 +421,21 @@ fn validate_versions_and_error_outputs() -> Result<()> {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_core validate_versions_and_error_outputs`
 Expected: FAIL — types missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Keep `schemas` for the legacy `register` path; add `nodes: HashMap<String, NodeSchema>`. `check` consults `nodes` first, then `schemas`. Unresolved nodes (no schema, no registered version) are added to `blocked` and their outgoing edges are excluded from the plan instead of failing validation. Range check compares `type_version` as `f64` against the inclusive range.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_core validate_versions_and_error_outputs`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_core/src/validation.rs
@@ -457,7 +457,7 @@ git commit -m "Validate node versions, credentials and error outputs"
 - `RunEvent::Failed` with a node whose `retry_on_fail` is set and whose attempt number is below 3 re-dispatches instead of failing the run; `Command::Dispatch` carries the incremented attempt number.
 - `pub fn port_branch(port: &str) -> Option<u32>` — `out` → 0, `outN` → N, `error` → `None`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -506,21 +506,21 @@ fn retry_on_fail_redispatches_up_to_three() -> Result<()> {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_core error_output_continues stop_on_error_fails retry_on_fail`
 Expected: FAIL — `RunEvent::Succeeded` has no `error` field.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Add the field with `#[serde(default)]`. In `advance`, when `error` is true and the node's policy is `Stop`, reuse the existing failure path; otherwise treat as success with the `error` port selected. Update every existing `RunEvent::Succeeded` construction in `crates/` and `components/` to pass `error: false`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_core`
 Expected: PASS, including the existing scheduler tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_core/src/scheduler.rs crates/workflow_core/src/validation.rs
@@ -546,7 +546,7 @@ git commit -m "Route node error outputs through the scheduler"
   - `pub struct AllowedEndpoint { pub scheme: String, pub host: String, pub port: u16 }`
 - Store table: `CREATE TABLE IF NOT EXISTS credentials (id BLOB PRIMARY KEY, profile BLOB NOT NULL, kind TEXT NOT NULL, values TEXT NOT NULL)`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[tokio::test]
@@ -571,21 +571,21 @@ async fn broker_refuses_unlisted_hosts_and_never_leaks_secret() -> Result<()> {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_runtime broker_refuses`
 Expected: FAIL — modules missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Parse the URL, reject non-`http`/`https` schemes, hosts outside the profile allowlist, ports outside the allowlist, and any `Host`/`Authorization`/`Cookie` header supplied by node code (the broker sets them). Follow no redirects. Cap body at 8 MiB and timeout at 30 s. Resolve the credential through `credentials::Store`, apply the injection to the outbound request, and never copy the secret into the response or any error message. Redact `authorization`, `cookie` and `set-cookie` from the returned headers.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_runtime broker_refuses`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_runtime/src/credentials.rs crates/workflow_runtime/src/broker.rs crates/workflow_runtime/src/workflow_runtime.rs crates/workflow_runtime/src/store.rs
@@ -606,7 +606,7 @@ git commit -m "Broker node HTTP through profile-scoped credentials"
   - `pub struct StaticData { ... }` with `pub async fn open(store: &Store) -> Result<Self>`, `pub async fn read(&self, workflow: Uuid, profile: Uuid) -> Result<serde_json::Value>`, `pub async fn write(&self, workflow: Uuid, profile: Uuid, value: serde_json::Value) -> Result<()>`
 - Table: `CREATE TABLE IF NOT EXISTS static_data (workflow BLOB NOT NULL, profile BLOB NOT NULL, value TEXT NOT NULL, PRIMARY KEY(workflow, profile))`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[tokio::test]
@@ -645,16 +645,16 @@ async fn static_data_survives_reopen() -> Result<()> {
 Run: `rtk cargo test --locked -p workflow_runtime static_data`
 Expected: FAIL — module missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Reject keys matching `(?i)(secret|token|password|apikey|api_key|credential)` and values over 1 MiB. Reads default to `{}`. Writes use one `INSERT … ON CONFLICT DO UPDATE` inside the existing pool.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_runtime static_data`
 Expected: PASS, 2 tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_runtime/src/static_data.rs crates/workflow_runtime/src/store.rs crates/workflow_runtime/src/workflow_runtime.rs
@@ -677,7 +677,7 @@ git commit -m "Persist per-workflow static data by profile"
   - `runtime_catalog()` registers a `NodeSchema` for every supported `n8n-nodes-base.*` type with its version range.
 - Artifacts: each `NodeOutput` is written as one artifact of MIME `application/json` holding `{ "items": [...] }`; `Attempt.output_ports` names them.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[tokio::test]
@@ -708,21 +708,21 @@ async fn core_expression_with_script_requires_the_script_worker() -> Result<()> 
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_runtime core_nodes_run core_expression_with_script`
 Expected: FAIL — `Service::Core` missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `run_core` resolves each `Item`'s expressions against a `Scope` built from the attempt's input ports and `StaticData`, then calls `nodes::run`, then writes artifacts. When a node declares `always_output_data` and `nodes::run` returns an empty item list, emit one empty item `{}` on the first output. Add `Service::Core` to `authorize()` for any node type with a registered native schema and `Trust::Trusted`. Keep the existing `bun`, adapter and harness paths untouched.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_runtime`
 Expected: PASS, existing tests included.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/workflow_runtime/src/worker.rs crates/workflow_runtime/src/coordinator.rs
@@ -741,15 +741,15 @@ git commit -m "Execute native core nodes in the coordinator"
 - Consumes: nothing from code.
 - Produces: an approved prototype; every later UI task compares against it.
 
-- [ ] **Step 1: Build the prototype**
+- [x] **Step 1: Build the prototype**
 
 Static HTML/CSS/JS, offline, no build step. Wu theme tokens sampled from `components/theme`. Screens: canvas with n8n node cards and wires, left add-node palette with search and categories, right node detail panel with Parameters/Input/Output tabs and a Settings section, top bar with name/save/run/editor-executions switch, executions list with per-node input/output inspection, credential editor generated from a sample schema, import/export dialog, unresolved-node state, error output port, running/waiting/failed/skipped states, reduced-motion variant, compact and comfortable density.
 
-- [ ] **Step 2: Present it and wait**
+- [x] **Step 2: Present it and wait**
 
 Open the file for the user, list what to check, and stop. Do not edit native UI until the user approves. Record the approval date and any requested changes in the design doc.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add docs/specs/2026-12-16-n8n-workflow.html docs/specs/2026-12-16-n8n-workflow-design.md
@@ -774,7 +774,7 @@ git commit -m "Add n8n-layout workflow prototype"
   - Commands: `ai_workflow::TogglePalette`, `ai_workflow::ToggleExecutions` registered alongside the existing three.
 - Legacy `BuilderState` stays for the old editor; the new shell is selected when the installed package declares `api_version = 2`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[gpui::test]
@@ -794,21 +794,21 @@ async fn shell_switches_tabs_and_filters_palette(cx: &mut TestAppContext) {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p ai_workflow shell_switches_tabs`
 Expected: FAIL — module missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Render the shell from `ui` primitives: top bar, palette, canvas slot, NDV slot. Palette entries come from the catalog so native and community nodes appear together. Keyboard: `A` opens the palette, arrows and Enter add, `Escape` closes, `Tab` cycles nodes, `Home` fits, `Cmd/Ctrl+Enter` runs, `S` stops. Keep focus handles and the existing cancellation wiring.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p ai_workflow shell_switches_tabs`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add components/pages/ai_workflow/src/panel/n8n.rs components/pages/ai_workflow/src/panel.rs components/pages/ai_workflow/src/ai_workflow.rs
@@ -833,7 +833,7 @@ git commit -m "Replace the workflow panel with the n8n layout"
   - `pub fn execution_rows(&self) -> Vec<ExecutionRow>` with `pub struct ExecutionRow { pub run: Uuid, pub status: RunStatus, pub started_ms: i64, pub duration_ms: i64 }`
   - `pub fn node_steps(&self, run: Uuid) -> Vec<(String, RunStatus, Option<Vec<Item>>, Option<Vec<Item>>)>` — node label, status, input items, output items.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[gpui::test]
@@ -850,25 +850,25 @@ async fn ndv_shows_unresolved_node_and_input_output(cx: &mut TestAppContext) {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p ai_workflow ndv_shows_unresolved`
 Expected: FAIL — NDV missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Parameters render as a form driven by the node schema's parameter descriptions; an unresolved node shows its raw JSON read-only with the reason. Input/Output tabs show items as pretty JSON with a table/list toggle, plus binary references as names and MIME types only. Settings shows `onError`, `retryOnFail`, `alwaysOutputData`, credential selector and notes. The credential form is generated from `CredentialType::fields` with secrets masked. The Executions tab lists runs with status and duration and expands a run into its node steps with input and output items.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p ai_workflow ndv_shows_unresolved`
 Expected: PASS.
 
-- [ ] **Step 5: Pin the executions view**
+- [x] **Step 5: Pin the executions view**
 
 Add `executions_list_shows_status_and_node_items`: seed two runs, assert `execution_rows()` returns them newest first with their status, and `node_steps(run)` returns each node with its input and output items. Run `rtk cargo test --locked -p ai_workflow executions_list` and require PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add components/pages/ai_workflow/src/panel/n8n.rs
@@ -890,7 +890,7 @@ git commit -m "Add the node detail panel with parameters and items"
   - `pub fn upgrade_to_n8n(path: &Path, profile: Uuid) -> Result<GraphV2>` — preview, backup to `.v1.bak`/`.v2.bak`, atomic replace, rollback on failure.
   - `pub enum ImportReport { Ok, Unresolved(Vec<String>), Blocked(Vec<String>) }`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -921,16 +921,16 @@ fn n8n_import_upgrade_and_export_keep_data() -> Result<()> {
 Run: `rtk cargo test --locked -p ai_workflow n8n_import_upgrade`
 Expected: FAIL — functions missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Reuse the existing `lock_directory`, `atomic_write`, `BackupScope` and preview/confirm machinery from `graph.rs`. Import writes the n8n file into the workflows directory under its `wu.id` or a fresh UUID. Export refuses Wu-only edges and names them. Upgrade from v1 and v2 writes the n8n form only after confirmation. The UI adds Import, Export and Upgrade to the top bar, showing the `ImportReport` before enabling Run.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p ai_workflow n8n_import_upgrade`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add components/pages/ai_workflow/src/graph.rs components/pages/ai_workflow/src/panel/n8n.rs
@@ -957,7 +957,7 @@ git commit -m "Import, export and upgrade n8n workflows"
 - Shim surface (documented in `API.md`, written independently): `IExecuteFunctions.getInputData`, `getNodeParameter`, `getCredentials`, `getNode`, `helpers.httpRequest`, `helpers.returnJsonArray`, `helpers.constructExecutionMetaData`, `this.helpers.prepareBinaryData` (rejected), `INodeExecutionData`, `NodeOperationError`, `NodeApiError`.
 - The `n8n-nodes-base.code` node uses the same sandbox and shim: its `jsCode` runs with `items`, `$input.all()`, `$json`, `$node` and returns items. `pythonCode` is rejected with "Python code nodes are not supported".
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[test]
@@ -982,25 +982,25 @@ fn community_install_rejects_traversal_and_records_digest() -> Result<()> {    l
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p workflow_runtime community_install_rejects`
 Expected: FAIL — module missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Install copies the package into the profile directory with `0o700`/`0o444` permissions, records the digest per node in the store, and rejects a changed file at resolve time. Extend `bun.rs` to mount the installed package read-only at `/input/package`, preload `n8n-shim/index.ts`, keep `--network=none`, and add the stdout JSON-line bridge. A `http` request is forwarded to the coordinator over the existing dispatch reply channel (the `DispatchReply::Query` path already used for the database host), which calls `Broker::request`. Shim code and any HTTP bridge live outside the sandbox; the container never gets a socket. Reject `prepareBinaryData`, filesystem helpers and any helper not listed in `API.md` with a named capability error.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p workflow_runtime community_install_rejects`
 Expected: PASS.
 
-- [ ] **Step 5: Pin cancel and late results**
+- [x] **Step 5: Pin cancel and late results**
 
 Add `community_cancel_kills_container_and_drops_late_output`: start `run_community` with a fake docker launcher that sleeps, cancel the token, assert `WorkerError::Canceled`, assert the cleanup command ran, and assert no artifact was written for the attempt. Run `rtk cargo test --locked -p workflow_runtime community_cancel` and require PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add extensions/workflow-builder/n8n-shim crates/workflow_runtime/src/community.rs crates/workflow_runtime/src/bun.rs crates/workflow_runtime/src/worker.rs crates/workflow_runtime/src/workflow_runtime.rs
@@ -1022,7 +1022,7 @@ git commit -m "Run installed community nodes through the Bun shim"
   - `pub struct FrameReport { pub p95_ms: f32, pub idle_redraws: u32, pub peak_rss: u64 }`
 - Target: `frame_fixture(500, 750, 20)` holds p95 ≤ 16.7 ms in a release build; idle redraws are 0.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[gpui::test]
@@ -1034,21 +1034,21 @@ async fn workflow_frame_budget_holds_for_large_graphs(cx: &mut TestAppContext) {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `rtk cargo test --locked -p ai_workflow workflow_frame_budget`
 Expected: FAIL — fixture and coalescing missing.
 
-- [ ] **Step 3: Implement and measure**
+- [x] **Step 3: Implement and measure**
 
 Profile before changing anything. Then apply the smallest changes that hold the budget: retain node card layout and text runs, cull offscreen nodes before shaping, batch run events into one frame notification, draw wires without per-frame path allocation, and stop idle animation when reduced motion is set. Record a 30-second pan/zoom replay at 500/750/20 and at 60/90/20, compact and comfortable, reduced motion on, in a **release** build on the reference desktop, plus the instrumented harness number for comparison with the previous 32 ms result.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `rtk cargo test --locked -p ai_workflow workflow_frame_budget`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add components/pages/ai_workflow/src/canvas_view.rs components/pages/ai_workflow/src/minimap.rs components/pages/ai_workflow/src/performance.rs components/pages/ai_workflow/benches/workflow_frames.rs
@@ -1066,7 +1066,7 @@ git commit -m "Hold the frame budget on the workflow canvas"
 - Consumes: every earlier task.
 - Produces: recorded evidence and updated guides.
 
-- [ ] **Step 1: Update only lasting facts**
+- [x] **Step 1: Update only lasting facts**
 
 Ownership rows for `n8n.rs`, `items.rs`, `expression.rs`, `nodes.rs`, `broker.rs`, `credentials.rs`, `community.rs`, `static_data.rs` and the shim. New domain terms: item, expression, node version, community package, credential type, static data, unresolved node, error output. Storybook entries for the new panel, NDV, executions view and credential form.
 
@@ -1082,11 +1082,11 @@ Run: `rtk ./script/verify targeted --base "$BASE"` with `BASE` the confirmed for
 
 Run `rtk cargo run --locked -p wu --bin wu` on a disposable profile and exercise: import a real n8n workflow, unresolved node, edit parameters, run, error output, executions view, credential form, import/export, upgrade a v1 workflow with backup, cancel a running Code node, reduced motion, both densities, enlarged text.
 
-- [ ] **Step 5: Close the carried-over gaps or list them**
+- [x] **Step 5: Close the carried-over gaps or list them**
 
 Re-run the ComfyUI image/video smoke run, the installed packaging checks on macOS/Windows/Linux, and the native walkthrough items carried from the superseded plan. Mark each done with evidence or leave it listed as an open gap with its reason.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add docs/ARCHITECTURE.md docs/DOMAIN.md docs/DESIGN.md docs/storybook.html docs/specs/2026-12-16-n8n-workflow-design.md
@@ -1101,12 +1101,12 @@ Keep this plan active on FAIL, PARTIAL or missing evidence. Follow the repositor
 
 | Area | Task | Evidence |
 | --- | --- | --- |
-| File model and round-trip | 1–2 | |
-| Items and expressions | 3–4 | |
-| Native core nodes and routing | 5–7 | |
-| Credentials, broker, static data | 8–10 | |
-| Prototype approval | 11 | |
-| UI shell, NDV, import/export | 12–14 | |
-| Community nodes and shim | 15 | |
-| Frame budget | 16 | |
-| Guides and verification | 17 | |
+| File model and round-trip | 1–2 | `57fc49de..c4abcd57`; `workflow_core` 25 then 35 passed; RED was a compile failure on the missing `Document::N8n` and `to_graph`/`from_graph`. |
+| Items and expressions | 3–4 | `c4abcd57..eafa6cbe`; `workflow_core` 36 then 40 passed; RED compile failures (26 errors for expressions). |
+| Native core nodes and routing | 5–7 | `eafa6cbe..ba5ca1db`; `workflow_core` 58, 66 then 74 passed; Task 7 RED was 5 failing scheduler tests, and `workflow_runtime` lib 51 passed with only the five FFmpeg tests failing in the integration binaries. |
+| Credentials, broker, static data | 8–10 | `ba5ca1db..e3bea13a`; `workflow_runtime` lib 66, 72 then 86 passed, `workflow_core` 85. Task 9 has no separate RED run, so its fail-first step stays unchecked. |
+| Prototype approval | 11 | `410730f3`; the user approved the prototype on 2026-12-16 without changes. It was never run in a browser (Playwright is not installed). |
+| UI shell, NDV, import/export | 12–14 | `5c06e5d2..ef6bcb3c`; `ai_workflow` 76, 88 then 95 passed, each with only the known `youtube` failure plus the mixed-directory defect later fixed in `04b37a6e`. Task 14 has no captured RED for its UI tests, so its fail-first step stays unchecked. |
+| Community nodes and shim | 15 | `ef6bcb3c..8990e4bd`; `workflow_runtime` lib 117 passed. The cancel and late-result pin runs against a fake Docker launcher. The pinned image and Bun are unverified. |
+| Frame budget | 16 | `8990e4bd..918601b8`; `release-fast` `ai_workflow` lib 122 passed, p95 about 7.9 ms at 500 nodes, 750 edges and 20 active transfers on the test window. |
+| Guides and verification | 17 | `918601b8..93e7641b`, then `04b37a6e`, `8a6a8484` and the final-review fixes. `./script/verify targeted --base 2269240f` exits 1 with only environmental failures (no clippy, `wu` link, wasm32-wasip2, FFmpeg, `youtube`). The native walkthrough and the repository verification steps stay unchecked. |

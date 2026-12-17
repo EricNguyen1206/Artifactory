@@ -89,6 +89,13 @@ class ScopeTests(unittest.TestCase):
                 self.assertEqual(fallback["mode"], "full")
                 self.assertTrue(fallback["reason"])
 
+    def test_workflow_builder_extension_assets_need_no_scope_decision(self):
+        for path in ("extensions/workflow-builder/n8n-shim/index.ts",
+                     "extensions/workflow-builder/workflow.json"):
+            with self.subTest(path=path):
+                self.assertTrue(self.verify["harness_path"](path))
+        self.assertFalse(self.verify["harness_path"]("extensions/other/new.ts"))
+
     def test_plan_integrity(self):
         load = self.verify["load_plan"]
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
