@@ -32,8 +32,6 @@ actions!(
         StopRun,
         /// Open the canvas workspace item.
         OpenCanvas,
-        /// Show or hide the list of workflows in this workspace.
-        ToggleSwitcher,
     ]
 );
 
@@ -56,10 +54,8 @@ pub fn bind_keys(cx: &mut App) {
     };
     let idle = Some("AiWorkflowShell && !palette_open && !Editor");
     let palette = Some("AiWorkflowShell && palette_open");
-    let switcher = Some("AiWorkflowShell && switcher_open");
     cx.bind_keys([
         KeyBinding::new("a", TogglePalette, idle),
-        KeyBinding::new("w", ToggleSwitcher, idle),
         KeyBinding::new("s", StopRun, idle),
         KeyBinding::new("home", FitView, idle),
         KeyBinding::new("tab", CycleNode, idle),
@@ -69,10 +65,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", MoveUp, palette),
         KeyBinding::new("down", MoveDown, palette),
         KeyBinding::new("enter", Confirm, palette),
-        KeyBinding::new("escape", Dismiss, switcher),
-        KeyBinding::new("up", MoveUp, switcher),
-        KeyBinding::new("down", MoveDown, switcher),
-        KeyBinding::new("enter", Confirm, switcher),
     ]);
 }
 
@@ -107,8 +99,6 @@ pub enum ShellEvent {
     NodeChanged(Box<Node>),
     /// The detail panel was closed; the owner flushes pending edits.
     Deselected,
-    /// The user picked a workflow in the switcher. The owner flushes edits before opening it.
-    OpenWorkflow(Uuid),
     ImportConfirmed(Vec<u8>),
     UpgradePreviewRequested,
     UpgradeConfirmed,
@@ -190,9 +180,6 @@ pub struct WorkflowShell {
     pub item_view: ItemView,
     pub expanded_run: Option<Uuid>,
     palette_highlight: usize,
-    switcher_open: bool,
-    switcher_highlight: usize,
-    workflow_list: Vec<(Uuid, String)>,
     entries: Vec<PaletteEntry>,
     nodes: Vec<String>,
     catalog: Catalog,
@@ -233,9 +220,6 @@ impl WorkflowShell {
             item_view: ItemView::Json,
             expanded_run: None,
             palette_highlight: 0,
-            switcher_open: false,
-            switcher_highlight: 0,
-            workflow_list: Vec::new(),
             entries: Self::palette_entries(catalog),
             nodes: Vec::new(),
             catalog: catalog.clone(),
@@ -337,53 +321,7 @@ impl WorkflowShell {
         self.palette_highlight
     }
 
-    pub fn set_workflow_list(&mut self, list: Vec<(Uuid, String)>, cx: &mut Context<Self>) {
-        self.workflow_list = list;
-        self.switcher_highlight = 0;
-        cx.notify();
-    }
-
-    pub fn workflow_list(&self) -> &[(Uuid, String)] {
-        &self.workflow_list
-    }
-
-    pub fn toggle_switcher(&mut self, cx: &mut Context<Self>) {
-        self.switcher_open = !self.switcher_open;
-        self.switcher_highlight = 0;
-        cx.notify();
-    }
-
-    pub fn switcher_is_open(&self) -> bool {
-        self.switcher_open
-    }
-
-    pub fn confirm_switcher(&mut self, cx: &mut Context<Self>) {
-        let Some((id, _)) = self.workflow_list.get(self.switcher_highlight) else {
-            return;
-        };
-        let id = *id;
-        self.pick_workflow(id, cx);
-    }
-
-    pub fn pick_workflow(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.switcher_open = false;
-        cx.emit(ShellEvent::OpenWorkflow(id));
-        cx.notify();
-    }
-
     fn move_highlight(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.switcher_open {
-            let count = self.workflow_list.len();
-            if count > 0 {
-                self.switcher_highlight = if forward {
-                    (self.switcher_highlight + 1) % count
-                } else {
-                    (self.switcher_highlight + count - 1) % count
-                };
-                cx.notify();
-            }
-            return;
-        }
         let count = self.matching_entries().count();
         if count == 0 {
             return;
@@ -397,10 +335,6 @@ impl WorkflowShell {
     }
 
     fn confirm_palette(&mut self, cx: &mut Context<Self>) {
-        if self.switcher_open {
-            self.confirm_switcher(cx);
-            return;
-        }
         let Some(entry) = self.matching_entries().nth(self.palette_highlight) else {
             return;
         };
@@ -460,9 +394,7 @@ impl WorkflowShell {
 
     /// Escape closes the palette first, then clears the selection.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.switcher_open {
-            self.toggle_switcher(cx);
-        } else if self.palette_open {
+        if self.palette_open {
             self.close_palette(cx);
         } else {
             self.deselect(cx);
@@ -526,9 +458,6 @@ impl WorkflowShell {
         if self.palette_open {
             context.add("palette_open");
         }
-        if self.switcher_open {
-            context.add("switcher_open");
-        }
         context
     }
 }
@@ -562,10 +491,6 @@ pub fn render_shell(
             window.focus(&shell.focus_handle, cx);
             shell.toggle_palette(cx);
         }))
-        .on_action(cx.listener(|shell, _: &ToggleSwitcher, window, cx| {
-            window.focus(&shell.focus_handle, cx);
-            shell.toggle_switcher(cx);
-        }))
         .on_action(cx.listener(|shell, _: &MoveUp, _, cx| shell.move_highlight(false, cx)))
         .on_action(cx.listener(|shell, _: &MoveDown, _, cx| shell.move_highlight(true, cx)))
         .on_action(cx.listener(|shell, _: &Confirm, _, cx| shell.confirm_palette(cx)))
@@ -579,9 +504,6 @@ pub fn render_shell(
                 .min_h_0()
                 .when(shell.palette_open, |this| {
                     this.child(render_palette(shell, cx))
-                })
-                .when(shell.switcher_open, |this| {
-                    this.child(render_switcher(shell, cx))
                 })
                 .child(match shell.tab {
                     Tab::Editor => render_canvas_slot(shell, cx),
@@ -613,16 +535,10 @@ fn render_top_bar(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
         .items_center()
         .border_b_1()
         .border_color(border)
-        .child(
-            Button::new(
-                "shell-switcher",
-                shell
-                    .current
-                    .as_ref()
-                    .map_or_else(|| "Workflow".to_owned(), |(_, graph)| graph.name.clone()),
-            )
-            .on_click(cx.listener(|shell, _, _, cx| shell.toggle_switcher(cx))),
-        )
+        .child(Typography::new(shell.current.as_ref().map_or_else(
+            || "Workflow".to_owned(),
+            |(_, graph)| graph.name.clone(),
+        )))
         .child(
             Button::new("shell-run", "Test workflow")
                 .style(ButtonStyle::Filled)
@@ -667,45 +583,6 @@ fn render_top_bar(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> imp
                 .size(LabelSize::XSmall)
                 .color(Color::Muted),
         )
-}
-
-fn render_switcher(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> impl IntoElement {
-    let colors = cx.theme().colors();
-    v_flex()
-        .w(px(220.0))
-        .h_full()
-        .p_2()
-        .gap_1()
-        .border_r_1()
-        .border_color(colors.border)
-        .child(Typography::new("Workflows").size(LabelSize::Small))
-        .children(
-            shell
-                .workflow_list
-                .iter()
-                .enumerate()
-                .map(|(index, (id, name))| {
-                    let id = *id;
-                    div()
-                        .id(("switcher-entry", index))
-                        .px_2()
-                        .py_1()
-                        .cursor_pointer()
-                        .when(index == shell.switcher_highlight, |this| {
-                            this.bg(colors.element_selected)
-                        })
-                        .hover(|style| style.bg(colors.element_hover))
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.pick_workflow(id, cx)))
-                        .child(Typography::new(name.clone()).size(LabelSize::Small))
-                }),
-        )
-        .when(shell.workflow_list.is_empty(), |this| {
-            this.child(
-                Typography::new("No workflows in this workspace.")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
-        })
 }
 
 fn render_palette(shell: &WorkflowShell, cx: &mut Context<WorkflowShell>) -> impl IntoElement {
@@ -941,27 +818,6 @@ mod tests {
             assert!(!shell.palette_open);
             assert!(shell.palette_query.is_empty());
         });
-    }
-
-    #[gpui::test]
-    async fn switcher_is_keyboard_operable_and_escape_closes_it(cx: &mut gpui::TestAppContext) {
-        let shell = init_shell(cx);
-        let (events, _subscription) = collect_events(&shell, cx);
-        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
-        shell.update(cx, |shell, cx| {
-            shell.set_workflow_list(vec![(first, "One".into()), (second, "Two".into())], cx);
-            shell.toggle_switcher(cx);
-            assert!(shell.key_context().contains("switcher_open"));
-            shell.dismiss(cx);
-            assert!(!shell.switcher_is_open());
-            shell.toggle_switcher(cx);
-            shell.move_highlight(true, cx);
-            shell.confirm_palette(cx);
-            assert!(!shell.switcher_is_open());
-        });
-        cx.run_until_parked();
-        let events = events.lock().expect("events");
-        assert_eq!(*events, vec![ShellEvent::OpenWorkflow(second)]);
     }
 
     #[gpui::test]

@@ -1236,7 +1236,6 @@ impl WorkflowPanel {
                 n8n::ShellEvent::FitView => {}
                 n8n::ShellEvent::NodeChanged(node) => panel.apply_node_change(node, cx),
                 n8n::ShellEvent::Deselected => panel.flush_node_edits(cx),
-                n8n::ShellEvent::OpenWorkflow(id) => panel.select_workflow(*id, cx),
                 n8n::ShellEvent::ImportConfirmed(bytes) => panel.import_n8n(bytes.clone(), cx),
                 n8n::ShellEvent::UpgradePreviewRequested => panel.preview_n8n_upgrade(cx),
                 n8n::ShellEvent::UpgradeConfirmed => panel.confirm_n8n_upgrade(cx),

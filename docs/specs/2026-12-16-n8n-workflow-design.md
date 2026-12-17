@@ -121,11 +121,11 @@ Open:
 - Prototype elements missing from the native UI: the editable workflow name, the Save button, the Credentials dialog, display options, an always-visible palette with add, zoom, Fit and the minimap inside the Editor tab, the Cancel state and the four-pane execution view.
 - Retained card, wire and text caches are not built, so the spec sentence "no per-frame text shaping" is unmet. The frame budget held in the `release-fast` test window only. The real `--release` build and the 30 second replay on the reference desktop are unmeasured.
 - Bun and Docker behavior on the pinned image is unverified: real sandbox tests, a multi-MB Code result, a community fixture with one brokered call, timeout, cancel mid-run and a package that tries `fetch`, `import()` or `process.env`.
-- The workflow switcher in the top bar goes beyond the prototype.
+- There is no workflow list in the n8n layout: the switcher was removed because the prototype has none, so the shell opens only the first visible workflow of the library until a proper list exists. Others stay on disk and open through import.
 - `./script/verify targeted --base 2269240f` exits 1 (FAIL) in the final run. Every failure is environmental. Clippy is not installed, so no `./script/clippy` phase passed. `wu` tests cannot link (missing xcb, fontconfig and xkbcommon). The `extension_host` and `extensions_ui` tests fail on one wasm32-wasip2 case each. `ai_workflow` fails only `youtube` and `workflow_runtime` fails only its five FFmpeg tests, also at the fork base. Formatting, `git diff --check`, `scan_ui.py --check`, the harness unit tests and the scope report pass. The Rust test totals are in the review handoff.
 - Carried from the superseded plan: the ComfyUI image and video smoke run and installed packaging on macOS, Windows and Linux. The native walkthrough was not run.
 
-Manual verification still required in Wu on a desktop: import a real n8n workflow; an unresolved node and a blocked branch; edit parameters and reopen; run; an error output; the executions view; the credential form; import and export; upgrade a v1 workflow with its backup; cancel a running Code node; reduced motion; both density extremes; enlarged text; the workflow switcher.
+Manual verification still required in Wu on a desktop: import a real n8n workflow; an unresolved node and a blocked branch; edit parameters and reopen; run; an error output; the executions view; the credential form; import and export; upgrade a v1 workflow with its backup; cancel a running Code node; reduced motion; both density extremes; enlarged text.
 
 ## Prototype
 
