@@ -21,9 +21,23 @@ pub fn path(root: &Path, profile: Uuid) -> PathBuf {
     root.join(DIRECTORY).join(format!("{profile}.json"))
 }
 
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+fn read_capped(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(std::io::Error::other("file is larger than 1 MiB"));
+    }
+    Ok(bytes)
+}
+
 pub fn load(root: &Path, profile: Uuid) -> Loaded {
     let path = path(root, profile);
-    let bytes = match fs::read(&path) {
+    let bytes = match read_capped(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
         Err(error) => {
@@ -40,10 +54,11 @@ pub fn load(root: &Path, profile: Uuid) -> Loaded {
         };
     };
     let mut loaded = Loaded::default();
-    for entry in entries {
-        match AllowedEndpoint::parse(&entry) {
+    // The entry text is never echoed: a pasted URL may carry userinfo.
+    for (index, entry) in entries.iter().enumerate() {
+        match AllowedEndpoint::parse(entry) {
             Ok(endpoint) => loaded.endpoints.push(endpoint),
-            Err(error) => loaded.skipped.push(format!("{entry:?}: {error}")),
+            Err(error) => loaded.skipped.push(format!("entry {}: {error}", index + 1)),
         }
     }
     loaded
@@ -54,10 +69,11 @@ pub fn load(root: &Path, profile: Uuid) -> Loaded {
 pub fn save(root: &Path, profile: Uuid, entries: &[String]) -> Result<()> {
     let normalized: Vec<String> = entries
         .iter()
-        .map(|entry| {
+        .enumerate()
+        .map(|(index, entry)| {
             AllowedEndpoint::parse(entry)
                 .map(|endpoint| endpoint.to_string())
-                .with_context(|| format!("{entry:?} is not an allowed endpoint"))
+                .with_context(|| format!("entry {} is not an allowed endpoint", index + 1))
         })
         .collect::<Result<_>>()?;
     write_atomic(
@@ -74,8 +90,13 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let staged = directory.join(format!(".{}.tmp", Uuid::new_v4()));
     let written =
         write_private(&staged, bytes).and_then(|()| fs::rename(&staged, path).map_err(Into::into));
-    if written.is_err() {
-        fs::remove_file(&staged).ok();
+    if written.is_err()
+        && let Err(error) = fs::remove_file(&staged)
+    {
+        eprintln!(
+            "workflow endpoint allowlist: could not remove {}: {error}",
+            staged.display()
+        );
     }
     written
 }
@@ -148,6 +169,29 @@ mod tests {
             fs::read_dir(path(root.path(), profile).parent().context("dir")?)?.count(),
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_reports_never_echo_the_entry_and_huge_files_are_refused() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = Uuid::new_v4();
+        let file = path(root.path(), profile);
+        fs::create_dir_all(file.parent().context("dir")?)?;
+        fs::write(&file, r#"["https://user:hunter2@x.example"]"#)?;
+        let loaded = load(root.path(), profile);
+        assert_eq!(loaded.skipped.len(), 1);
+        assert!(!format!("{loaded:?}").contains("hunter2"));
+        let error = save(
+            root.path(),
+            profile,
+            &["https://user:hunter2@x.example".into()],
+        )
+        .expect_err("userinfo");
+        assert!(!format!("{error:#}").contains("hunter2"));
+        fs::write(&file, vec![b' '; MAX_FILE_BYTES as usize + 1])?;
+        let loaded = load(root.path(), profile);
+        assert!(loaded.endpoints.is_empty() && loaded.skipped.len() == 1);
         Ok(())
     }
 

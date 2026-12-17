@@ -247,7 +247,8 @@ impl WorkflowPanel {
         cx.notify();
     }
 
-    /// Names and kinds only. Secret values stay in the keyring and never reach this process.
+    /// Names and kinds only. Stored secrets stay in the keyring. Linked credentials are only
+    /// checked for an API key here, and the key is never returned.
     fn load_credentials(&mut self, cx: &mut Context<Self>) {
         let Some(profile) = self.builder.library.as_ref().map(|library| library.profile) else {
             return;

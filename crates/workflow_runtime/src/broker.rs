@@ -89,6 +89,8 @@ pub struct Broker {
     root: PathBuf,
     profile: Uuid,
     linked: Option<Sources>,
+    #[cfg(test)]
+    linked_domain_override: Option<Vec<AllowedEndpoint>>,
     allowed: Vec<AllowedEndpoint>,
     types: BTreeMap<String, CredentialType>,
     credentials: Store,
@@ -129,6 +131,8 @@ impl Broker {
             root: root.to_path_buf(),
             profile,
             linked: None,
+            #[cfg(test)]
+            linked_domain_override: None,
             allowed: loaded.endpoints,
             types: crate::credentials::builtin_types()
                 .into_iter()
@@ -178,26 +182,36 @@ impl Broker {
         let port = url
             .port_or_known_default()
             .context("request url has no port")?;
-        // Only this profile's credential contributes domains, and only when the request uses it.
-        let credential_domains = match request.credential {
-            Some(id) => {
-                let mut domains = self.credentials.allowed_domains(self.profile, id).await?;
-                if let Some(link) = self.linked_link(id).await? {
-                    domains.extend(crate::linked::default_domains(&link));
+        // A linked key goes only to its provider's host. The profile allowlist and stored
+        // domains never widen that, because the key belongs to another tool's account.
+        let linked = match request.credential {
+            Some(id) => self.linked_link(id).await?,
+            None => None,
+        };
+        let effective: Vec<AllowedEndpoint> = match &linked {
+            Some(link) => {
+                let domains = self.linked_domains(link);
+                ensure!(
+                    !domains.is_empty(),
+                    "{} has no known API host for this provider, so its key cannot be sent",
+                    agent_harness::api_keys::tool_name(link.harness)
+                );
+                domains
+            }
+            None => {
+                let mut domains = self.allowed.clone();
+                if let Some(id) = request.credential {
+                    domains.extend(self.credentials.allowed_domains(self.profile, id).await?);
                 }
                 domains
             }
-            None => Vec::new(),
         };
         ensure!(
-            self.allowed
-                .iter()
-                .chain(&credential_domains)
-                .any(|endpoint| {
-                    endpoint.scheme == url.scheme()
-                        && endpoint.host.eq_ignore_ascii_case(host)
-                        && endpoint.port == port
-                }),
+            effective.iter().any(|endpoint| {
+                endpoint.scheme == url.scheme()
+                    && endpoint.host.eq_ignore_ascii_case(host)
+                    && endpoint.port == port
+            }),
             "endpoint is not in the allowlist"
         );
         for (name, _) in &request.headers {
@@ -293,6 +307,14 @@ impl Broker {
             headers,
             body,
         })
+    }
+
+    fn linked_domains(&self, link: &Link) -> Vec<AllowedEndpoint> {
+        #[cfg(test)]
+        if let Some(domains) = &self.linked_domain_override {
+            return domains.clone();
+        }
+        crate::linked::default_domains(link)
     }
 
     async fn linked_link(&self, id: Uuid) -> Result<Option<Link>> {
@@ -1021,6 +1043,8 @@ mod tests {
         };
         write_store(&sources.codex_auth_file, auth)?;
         harness.broker.linked = Some(sources.clone());
+        // Production defaults are real provider hosts; tests point them at the local server.
+        harness.broker.linked_domain_override = Some(std::mem::take(&mut harness.broker.allowed));
         let id = crate::linked::id(&codex_link());
         Ok(Linked {
             harness,
@@ -1160,7 +1184,7 @@ mod tests {
             .request(linked_request(&fixture), scope)
             .await
             .expect_err("store removed");
-        assert!(error.to_string().contains("credential"), "{error:#}");
+        assert_refused_by_allowlist(&error);
         Ok(())
     }
 
@@ -1168,7 +1192,7 @@ mod tests {
     async fn linked_credentials_bring_their_provider_host_and_nothing_wider() -> Result<()> {
         let mut fixture =
             linked_fixture(&format!(r#"{{"OPENAI_API_KEY":"{LINKED_KEY}"}}"#)).await?;
-        fixture.harness.broker.allowed.clear();
+        fixture.harness.broker.linked_domain_override = None;
         let scope = fixture.harness.scope;
         let mut other_host = get("https://evil.example/v1");
         other_host.credential = Some(fixture.id);
@@ -1196,6 +1220,77 @@ mod tests {
             .await
             .expect_err("allowlist passes, consent is still missing");
         assert!(error.to_string().contains("permission"), "{error:#}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_profile_allowlist_never_widens_where_a_linked_key_goes() -> Result<()> {
+        let mut fixture =
+            linked_fixture(&format!(r#"{{"OPENAI_API_KEY":"{LINKED_KEY}"}}"#)).await?;
+        let scope = fixture.harness.scope;
+        crate::linked::allow(fixture.root.path(), scope.profile, "codex")?;
+        let other = TcpListener::bind("127.0.0.1:0").await?;
+        let other_port = other.local_addr()?.port();
+        fixture.harness.broker.allowed.push(AllowedEndpoint {
+            scheme: "http".into(),
+            host: "127.0.0.1".into(),
+            port: other_port,
+        });
+        let mut request = get(&format!("http://127.0.0.1:{other_port}/x"));
+        request.credential = Some(fixture.id);
+        let error = fixture
+            .harness
+            .broker
+            .request(request, scope)
+            .await
+            .expect_err("allowlisted host that is not the provider's");
+        assert_refused_by_allowlist(&error);
+        assert_secret_free(&error);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), other.accept())
+                .await
+                .is_err(),
+            "the other host was contacted"
+        );
+        // The provider's own host still works.
+        let reply = fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await?;
+        assert_eq!(reply.body, b"fine");
+        fixture.harness.server.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_provider_without_a_known_host_cannot_receive_its_key() -> Result<()> {
+        let mut fixture = linked_fixture("{}").await?;
+        write_store(
+            &fixture.sources.opencode_auth_file,
+            &format!(r#"{{"openrouter":{{"type":"api","key":"{LINKED_KEY}"}}}}"#),
+        )?;
+        let link = Link {
+            harness: agent_harness::HarnessId::Opencode,
+            provider: "openrouter".into(),
+        };
+        fixture.id = crate::linked::id(&link);
+        fixture.harness.broker.linked_domain_override = None;
+        let scope = fixture.harness.scope;
+        crate::linked::allow(fixture.root.path(), scope.profile, "opencode")?;
+        fixture.harness.broker.allowed.push(AllowedEndpoint {
+            scheme: "http".into(),
+            host: "127.0.0.1".into(),
+            port: fixture.harness.port,
+        });
+        let error = fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await
+            .expect_err("no provider host");
+        assert!(error.to_string().contains("no known API host"), "{error:#}");
+        assert_secret_free(&error);
         Ok(())
     }
 

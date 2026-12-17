@@ -4,6 +4,7 @@
 
 use std::{
     fmt,
+    io::Read as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -209,12 +210,20 @@ fn string_at(value: &Option<Value>, key: &str) -> Option<String> {
 }
 
 fn read_json(path: &Path) -> Option<Value> {
-    let file = std::fs::File::open(path).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_STORE_BYTES {
+    // Checked before opening: opening a FIFO or device would block or read without end.
+    if !std::fs::metadata(path).ok()?.file_type().is_file() {
         return None;
     }
-    serde_json::from_reader(file).ok()
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_STORE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
 }
 
 #[cfg(test)]
@@ -356,6 +365,31 @@ mod tests {
         ] {
             assert!(!error.to_string().contains(KEY));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_under_the_size_cap_are_read() {
+        let directory = tempfile::tempdir().expect("directory");
+        let sources = sources(directory.path(), &[]);
+        let codex = Link {
+            harness: HarnessId::Codex,
+            provider: OPENAI.into(),
+        };
+        std::fs::create_dir_all(sources.codex_auth_file.parent().expect("parent")).expect("dir");
+        let fifo = std::ffi::CString::new(sources.codex_auth_file.as_os_str().as_encoded_bytes())
+            .expect("path");
+        // A FIFO with no writer would block an open forever.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(sources.read(&codex).is_err());
+        assert!(sources.list().is_empty());
+        std::fs::remove_file(&sources.codex_auth_file).expect("remove");
+        let padding = " ".repeat(MAX_STORE_BYTES as usize);
+        write(
+            &sources.codex_auth_file,
+            &format!(r#"{{"OPENAI_API_KEY":"{KEY}"}}{padding}"#),
+        );
+        assert!(sources.read(&codex).is_err());
     }
 
     #[test]

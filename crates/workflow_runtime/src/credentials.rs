@@ -214,11 +214,17 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
         if migrated == 0 {
-            sqlx::query(
+            let altered = sqlx::query(
                 "ALTER TABLE credentials ADD COLUMN allowed_domains TEXT NOT NULL DEFAULT '[]'",
             )
             .execute(&self.pool)
-            .await?;
+            .await;
+            // Another process may have migrated between the check and the ALTER.
+            if let Err(error) = altered
+                && !error.to_string().contains("duplicate column name")
+            {
+                return Err(error.into());
+            }
         }
         Ok(())
     }
@@ -270,10 +276,11 @@ impl Store {
         let domains = credential
             .allowed_domains
             .iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(index, entry)| {
                 AllowedEndpoint::parse(entry)
                     .map(|endpoint| endpoint.to_string())
-                    .with_context(|| format!("{entry:?} is not an allowed endpoint"))
+                    .with_context(|| format!("allowed domain {} is not an endpoint", index + 1))
             })
             .collect::<Result<Vec<_>>>()?;
         if owner.is_some() {
