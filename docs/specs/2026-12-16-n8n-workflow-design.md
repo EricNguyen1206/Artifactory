@@ -126,7 +126,7 @@ Open:
 - `./script/verify targeted --base 2269240f` exits 1 (FAIL) in the final run. Every failure is environmental. Clippy is not installed, so no `./script/clippy` phase passed. `wu` tests cannot link (missing xcb, fontconfig and xkbcommon). The `extension_host` and `extensions_ui` tests fail on one wasm32-wasip2 case each. `ai_workflow` fails only `youtube` and `workflow_runtime` fails only its five FFmpeg tests, also at the fork base. Formatting, `git diff --check`, `scan_ui.py --check`, the harness unit tests and the scope report pass. The Rust test totals are in the review handoff.
 - Carried from the superseded plan: the ComfyUI image and video smoke run and installed packaging on macOS, Windows and Linux. The native walkthrough was not run.
 
-Manual verification still required in Wu on a desktop: import a real n8n workflow; an unresolved node and a blocked branch; edit parameters and reopen; run; an error output; the executions view; the credential form; import and export; upgrade a v1 workflow with its backup; cancel a running Code node; reduced motion; both density extremes; enlarged text.
+Manual verification still required in Wu on a desktop: import a real n8n workflow; an unresolved node and a blocked branch; edit parameters and reopen; run; an error output; the executions view; the credential form; a linked credential and its Allow Wu to read it button; import and export; upgrade a v1 workflow with its backup; cancel a running Code node; reduced motion; both density extremes; enlarged text.
 
 ## Prototype
 
