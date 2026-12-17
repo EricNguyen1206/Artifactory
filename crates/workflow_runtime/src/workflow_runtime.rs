@@ -1,3 +1,4 @@
+pub mod allowlist;
 pub mod broker;
 #[cfg(unix)]
 pub mod community;

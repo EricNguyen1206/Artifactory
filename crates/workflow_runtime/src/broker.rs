@@ -22,6 +22,38 @@ pub struct AllowedEndpoint {
     pub port: u16,
 }
 
+impl AllowedEndpoint {
+    /// Exact scheme, host and port: `https://api.example.com` or `http://127.0.0.1:8080`.
+    /// No wildcards, userinfo, path, query or fragment. The host is lower-cased.
+    pub fn parse(entry: &str) -> Result<Self> {
+        let entry = entry.trim();
+        ensure!(
+            !entry.contains(['*', '@']),
+            "wildcards and userinfo are not allowed"
+        );
+        let url = Url::parse(entry).context("not a url like https://host")?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "scheme is not http or https"
+        );
+        ensure!(
+            url.path() == "/" && url.query().is_none() && url.fragment().is_none(),
+            "an endpoint has no path, query or fragment"
+        );
+        Ok(Self {
+            scheme: url.scheme().into(),
+            host: url.host_str().context("no host")?.to_ascii_lowercase(),
+            port: url.port_or_known_default().context("no port")?,
+        })
+    }
+}
+
+impl fmt::Display for AllowedEndpoint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}://{}:{}", self.scheme, self.host, self.port)
+    }
+}
+
 pub struct BrokerRequest {
     pub method: String,
     pub url: String,
@@ -72,9 +104,13 @@ impl Broker {
     }
 
     pub fn with_secrets(root: &Path, profile: Uuid, secrets: SecretStore) -> Result<Self> {
+        let loaded = crate::allowlist::load(root, profile);
+        for skipped in &loaded.skipped {
+            eprintln!("workflow endpoint allowlist: skipped {skipped}");
+        }
         Ok(Self {
             profile,
-            allowed: Vec::new(),
+            allowed: loaded.endpoints,
             types: crate::credentials::builtin_types()
                 .into_iter()
                 .map(|kind| (kind.name.clone(), kind))
@@ -123,12 +159,20 @@ impl Broker {
         let port = url
             .port_or_known_default()
             .context("request url has no port")?;
+        // Only this profile's credential contributes domains, and only when the request uses it.
+        let credential_domains = match request.credential {
+            Some(id) => self.credentials.allowed_domains(self.profile, id).await?,
+            None => Vec::new(),
+        };
         ensure!(
-            self.allowed.iter().any(|endpoint| {
-                endpoint.scheme == url.scheme()
-                    && endpoint.host.eq_ignore_ascii_case(host)
-                    && endpoint.port == port
-            }),
+            self.allowed
+                .iter()
+                .chain(&credential_domains)
+                .any(|endpoint| {
+                    endpoint.scheme == url.scheme()
+                        && endpoint.host.eq_ignore_ascii_case(host)
+                        && endpoint.port == port
+                }),
             "endpoint is not in the allowlist"
         );
         for (name, _) in &request.headers {
@@ -311,6 +355,7 @@ mod tests {
                 profile,
                 kind: kind.into(),
                 values: BTreeMap::new(),
+                allowed_domains: Vec::new(),
             };
             broker.credentials().put(&credential).await?;
             assert_eq!(broker.resolve(credential.id).await?.0, expected);
@@ -321,6 +366,7 @@ mod tests {
                 profile,
                 kind: kind.into(),
                 values: BTreeMap::new(),
+                allowed_domains: Vec::new(),
             };
             broker.credentials().put(&credential).await?;
             let injection = broker.resolve(credential.id).await?.0;
@@ -408,6 +454,7 @@ mod tests {
                 ("username".into(), "user".into()),
                 ("password".into(), SECRET.into()),
             ]),
+            allowed_domains: Vec::new(),
         };
         broker.credentials.put(&credential).await?;
         let server = tokio::spawn(async move {
@@ -685,6 +732,7 @@ mod tests {
             profile: other_profile,
             kind: "api".into(),
             values: BTreeMap::from([("token".into(), SECRET.into())]),
+            allowed_domains: Vec::new(),
         };
         harness.broker.credentials.put(&foreign).await?;
         let mut request = get(&base);
@@ -696,6 +744,178 @@ mod tests {
             .expect_err("foreign");
         assert!(error.to_string().contains("credential"));
         assert!(!format!("{error:#}").contains(SECRET));
+        Ok(())
+    }
+
+    async fn credential_with_domains(harness: &Harness, domains: Vec<String>) -> Result<Uuid> {
+        let credential = Credential {
+            id: Uuid::new_v4(),
+            profile: harness.scope.profile,
+            kind: "api".into(),
+            values: BTreeMap::from([("token".into(), SECRET.into())]),
+            allowed_domains: domains,
+        };
+        harness.broker.credentials.put(&credential).await?;
+        Ok(credential.id)
+    }
+
+    fn assert_refused_by_allowlist(error: &anyhow::Error) {
+        assert!(error.to_string().contains("allowlist"), "{error:#}");
+        assert!(!format!("{error:#}").contains(SECRET));
+    }
+
+    #[tokio::test]
+    async fn without_profile_or_credential_entries_every_request_is_refused() -> Result<()> {
+        let (mut harness, _root) = harness(Injection::Bearer, ok_response("", b"")).await?;
+        harness.broker.allowed.clear();
+        let url = format!("http://127.0.0.1:{}/x", harness.port);
+        let error = harness
+            .broker
+            .request(get(&url), harness.scope)
+            .await
+            .expect_err("empty allowlist");
+        assert_refused_by_allowlist(&error);
+        let mut with_credential = get(&url);
+        with_credential.credential = Some(harness.credential);
+        let error = harness
+            .broker
+            .request(with_credential, harness.scope)
+            .await
+            .expect_err("credential without domains");
+        assert_refused_by_allowlist(&error);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_profile_entry_in_the_allowlist_file_allows_the_request() -> Result<()> {
+        let (harness, root) = harness(Injection::Bearer, ok_response("", b"fine")).await?;
+        crate::allowlist::save(
+            root.path(),
+            harness.scope.profile,
+            &[format!("http://127.0.0.1:{}", harness.port)],
+        )?;
+        let broker =
+            Broker::with_secrets(root.path(), harness.scope.profile, SecretStore::memory())?;
+        let reply = broker
+            .request(
+                get(&format!("http://127.0.0.1:{}/x", harness.port)),
+                harness.scope,
+            )
+            .await?;
+        assert_eq!(reply.body, b"fine");
+        let other = Broker::with_secrets(root.path(), Uuid::new_v4(), SecretStore::memory())?;
+        let error = other
+            .request(
+                get(&format!("http://127.0.0.1:{}/x", harness.port)),
+                Scope {
+                    profile: other.profile,
+                    workspace: harness.scope.workspace,
+                },
+            )
+            .await
+            .expect_err("another profile has no entry");
+        assert_refused_by_allowlist(&error);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn credential_domains_apply_only_to_requests_using_that_credential() -> Result<()> {
+        let (mut harness, _root) = harness(Injection::Bearer, ok_response("", b"ok")).await?;
+        harness.broker.allowed.clear();
+        let url = format!("http://127.0.0.1:{}/x", harness.port);
+        let scoped =
+            credential_with_domains(&harness, vec![format!("HTTP://127.0.0.1:{}", harness.port)])
+                .await?;
+
+        let error = harness
+            .broker
+            .request(get(&url), harness.scope)
+            .await
+            .expect_err("no credential");
+        assert_refused_by_allowlist(&error);
+        let mut other = get(&url);
+        other.credential = Some(harness.credential);
+        let error = harness
+            .broker
+            .request(other, harness.scope)
+            .await
+            .expect_err("a different credential");
+        assert_refused_by_allowlist(&error);
+
+        let mut request = get(&url);
+        request.credential = Some(scoped);
+        let reply = harness.broker.request(request, harness.scope).await?;
+        assert_eq!(reply.body, b"ok");
+        let seen = harness.server.await?;
+        assert!(
+            seen.to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {SECRET}").to_ascii_lowercase())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn another_profiles_credential_domains_do_not_apply() -> Result<()> {
+        let (mut harness, _root) = harness(Injection::Bearer, ok_response("", b"")).await?;
+        harness.broker.allowed.clear();
+        let foreign = Credential {
+            id: Uuid::new_v4(),
+            profile: Uuid::new_v4(),
+            kind: "api".into(),
+            values: BTreeMap::from([("token".into(), SECRET.into())]),
+            allowed_domains: vec![format!("http://127.0.0.1:{}", harness.port)],
+        };
+        harness.broker.credentials.put(&foreign).await?;
+        let mut request = get(&format!("http://127.0.0.1:{}/x", harness.port));
+        request.credential = Some(foreign.id);
+        let error = harness
+            .broker
+            .request(request, harness.scope)
+            .await
+            .expect_err("foreign credential");
+        assert_refused_by_allowlist(&error);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_malformed_allowlist_file_leaves_the_broker_closed() -> Result<()> {
+        let (harness, root) = harness(Injection::Bearer, ok_response("", b"")).await?;
+        let file = crate::allowlist::path(root.path(), harness.scope.profile);
+        std::fs::create_dir_all(file.parent().context("directory")?)?;
+        std::fs::write(&file, "{\"endpoints\": \"*\"")?;
+        let broker =
+            Broker::with_secrets(root.path(), harness.scope.profile, SecretStore::memory())?;
+        let error = broker
+            .request(
+                get(&format!("http://127.0.0.1:{}/x", harness.port)),
+                harness.scope,
+            )
+            .await
+            .expect_err("malformed file");
+        assert_refused_by_allowlist(&error);
+        Ok(())
+    }
+
+    #[test]
+    fn endpoint_entries_are_exact_and_normalized() -> Result<()> {
+        assert_eq!(
+            AllowedEndpoint::parse(" HTTPS://API.Example.com ")?.to_string(),
+            "https://api.example.com:443"
+        );
+        assert_eq!(AllowedEndpoint::parse("http://127.0.0.1:8080")?.port, 8080);
+        for bad in [
+            "https://*.example.com",
+            "*",
+            "https://user:pw@example.com",
+            "https://user@example.com",
+            "https://example.com/v1",
+            "https://example.com/?a=1",
+            "ws://example.com",
+            "example.com",
+            "",
+        ] {
+            assert!(AllowedEndpoint::parse(bad).is_err(), "{bad:?}");
+        }
         Ok(())
     }
 

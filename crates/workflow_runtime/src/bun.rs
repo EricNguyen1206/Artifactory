@@ -1275,6 +1275,7 @@ mod community_sandbox {
                 profile: fixture.profile,
                 kind: "fixtureApi".into(),
                 values: BTreeMap::from([("token".into(), SECRET.into())]),
+                allowed_domains: Vec::new(),
             })
             .await?;
         let outputs = fixture

@@ -105,7 +105,7 @@ Implemented: n8n file import and export with unknown keys preserved (bounded: co
 
 Open:
 
-- Brokered and community HTTP requests fail closed in production: no profile endpoint allowlist source is wired into the production broker.
+- No UI edits the endpoint allowlist or a credential's allowed domains. A request is allowed when its endpoint (exact scheme, host and port) is in the profile allowlist file `<runtime root>/allowlist/<profile>.json` or in the allowed domains of the credential it uses; with neither it fails closed. Edit the file, or call `workflow_runtime::allowlist::save`.
 - The credential form renders from the schema, but no entry or save editor exists. The prototype shows one.
 - Node details inputs, outputs and per-node steps have no artifact-backed source. Run history is in memory only.
 - Split in Batches loop state is not implemented. A Split in Batches node on a cycle is blocked with "loops over batches are not supported yet", and its branches are blocked with it.

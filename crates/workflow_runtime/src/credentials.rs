@@ -1,3 +1,4 @@
+use crate::broker::AllowedEndpoint;
 use anyhow::{Context, Result, bail};
 use sqlx::{
     SqlitePool,
@@ -69,7 +70,7 @@ pub async fn list_kinds(root: &Path, profile: Uuid) -> Result<Vec<(Uuid, String)
 
 /// `values` is a SQL keyword, so every statement quotes it. The column holds only the
 /// field names; secret values live in the host secret storage.
-pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS credentials (id BLOB PRIMARY KEY, profile BLOB NOT NULL, kind TEXT NOT NULL, \"values\" TEXT NOT NULL)";
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS credentials (id BLOB PRIMARY KEY, profile BLOB NOT NULL, kind TEXT NOT NULL, \"values\" TEXT NOT NULL, allowed_domains TEXT NOT NULL DEFAULT '[]')";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Credential {
@@ -77,6 +78,8 @@ pub struct Credential {
     pub profile: Uuid,
     pub kind: String,
     pub values: BTreeMap<String, String>,
+    /// Endpoints this credential may be sent to, in the n8n sense of allowed domains. Not secret.
+    pub allowed_domains: Vec<String>,
 }
 
 impl fmt::Debug for Credential {
@@ -87,6 +90,7 @@ impl fmt::Debug for Credential {
             .field("profile", &self.profile)
             .field("kind", &self.kind)
             .field("values", &format_args!("<{} redacted>", self.values.len()))
+            .field("allowed_domains", &self.allowed_domains)
             .finish()
     }
 }
@@ -204,7 +208,53 @@ impl Store {
 
     async fn ensure(&self) -> Result<()> {
         sqlx::query(SCHEMA).execute(&self.pool).await?;
+        let migrated: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('credentials') WHERE name = 'allowed_domains'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if migrated == 0 {
+            sqlx::query(
+                "ALTER TABLE credentials ADD COLUMN allowed_domains TEXT NOT NULL DEFAULT '[]'",
+            )
+            .execute(&self.pool)
+            .await?;
+        }
         Ok(())
+    }
+
+    /// Domains the credential allows, in stored form. An entry that no longer parses is dropped,
+    /// so a damaged row never widens what a credential can reach. A credential of another
+    /// profile or an unknown id has none.
+    async fn domain_entries(&self, profile: Uuid, id: Uuid) -> Result<Vec<String>> {
+        self.ensure().await?;
+        let stored = sqlx::query_scalar::<_, String>(
+            "SELECT allowed_domains FROM credentials WHERE id = ? AND profile = ?",
+        )
+        .bind(id)
+        .bind(profile)
+        .fetch_optional(&self.pool)
+        .await?;
+        let entries: Vec<String> = stored
+            .and_then(|stored| serde_json::from_str(&stored).ok())
+            .unwrap_or_default();
+        Ok(entries
+            .into_iter()
+            .filter(|entry| AllowedEndpoint::parse(entry).is_ok())
+            .collect())
+    }
+
+    pub(crate) async fn allowed_domains(
+        &self,
+        profile: Uuid,
+        id: Uuid,
+    ) -> Result<Vec<AllowedEndpoint>> {
+        Ok(self
+            .domain_entries(profile, id)
+            .await?
+            .iter()
+            .filter_map(|entry| AllowedEndpoint::parse(entry).ok())
+            .collect())
     }
 
     pub async fn put(&self, credential: &Credential) -> Result<()> {
@@ -217,6 +267,15 @@ impl Store {
             bail!("credential id belongs to another profile");
         }
         let names: Vec<&String> = credential.values.keys().collect();
+        let domains = credential
+            .allowed_domains
+            .iter()
+            .map(|entry| {
+                AllowedEndpoint::parse(entry)
+                    .map(|endpoint| endpoint.to_string())
+                    .with_context(|| format!("{entry:?} is not an allowed endpoint"))
+            })
+            .collect::<Result<Vec<_>>>()?;
         if owner.is_some() {
             // The keyring never replaces in place, so an update would leave two items.
             self.secrets.remove(credential.id).await?;
@@ -225,14 +284,16 @@ impl Store {
             .set(credential.id, serde_json::to_vec(&credential.values)?)
             .await?;
         let written = sqlx::query(
-            "INSERT INTO credentials (id, profile, kind, \"values\") VALUES (?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, \"values\" = excluded.\"values\"
+            "INSERT INTO credentials (id, profile, kind, \"values\", allowed_domains) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, \"values\" = excluded.\"values\",
+             allowed_domains = excluded.allowed_domains
              WHERE credentials.profile = excluded.profile",
         )
         .bind(credential.id)
         .bind(credential.profile)
         .bind(&credential.kind)
         .bind(Json(names))
+        .bind(Json(&domains))
         .execute(&self.pool)
         .await;
         match written {
@@ -266,6 +327,7 @@ impl Store {
             profile,
             kind,
             values,
+            allowed_domains: self.domain_entries(profile, id).await?,
         })
     }
 
@@ -319,7 +381,75 @@ mod tests {
             profile,
             kind: "api".into(),
             values: BTreeMap::from([("token".into(), secret.into())]),
+            allowed_domains: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn domains_persist_validate_and_old_rows_decode() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("c.db");
+        let (profile, old_id) = (Uuid::new_v4(), Uuid::new_v4());
+        // A database written before allowed_domains existed.
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let old = SqlitePool::connect_with(options).await?;
+        sqlx::query("CREATE TABLE credentials (id BLOB PRIMARY KEY, profile BLOB NOT NULL, kind TEXT NOT NULL, \"values\" TEXT NOT NULL)")
+            .execute(&old)
+            .await?;
+        sqlx::query("INSERT INTO credentials (id, profile, kind, \"values\") VALUES (?, ?, 'api', '[\"token\"]')")
+            .bind(old_id)
+            .bind(profile)
+            .execute(&old)
+            .await?;
+        old.close().await;
+
+        let secrets = SecretStore::memory();
+        secrets
+            .set(
+                old_id,
+                serde_json::to_vec(&BTreeMap::from([("token", "t")]))?,
+            )
+            .await?;
+        let store = Store::open_lazy(&path, secrets)?;
+        let decoded = store.get(profile, old_id).await?.context("old row")?;
+        assert!(decoded.allowed_domains.is_empty());
+
+        let mut fresh = credential(profile, "s");
+        fresh.allowed_domains = vec!["HTTPS://API.Example.com".into()];
+        store.put(&fresh).await?;
+        let stored = store.get(profile, fresh.id).await?.context("fresh")?;
+        assert_eq!(stored.allowed_domains, vec!["https://api.example.com:443"]);
+        assert!(
+            store
+                .allowed_domains(Uuid::new_v4(), fresh.id)
+                .await?
+                .is_empty()
+        );
+
+        for bad in [
+            "https://*.example.com",
+            "https://u:p@example.com",
+            "example.com",
+        ] {
+            fresh.allowed_domains = vec![bad.into()];
+            assert!(store.put(&fresh).await.is_err(), "{bad}");
+        }
+        sqlx::query("UPDATE credentials SET allowed_domains = ? WHERE id = ?")
+            .bind("[\"https://*.example.com\", \"https://ok.example\"]")
+            .bind(fresh.id)
+            .execute(&store.pool)
+            .await?;
+        assert_eq!(
+            store
+                .get(profile, fresh.id)
+                .await?
+                .context("fresh")?
+                .allowed_domains,
+            vec!["https://ok.example"]
+        );
+        Ok(())
     }
 
     #[tokio::test]
