@@ -19,6 +19,8 @@
 | Per-port routing, error port, mixed success and error output, blocked nodes | [scheduler.rs](../crates/workflow_core/src/scheduler.rs) |
 | Credential types and secret storage | [credentials.rs](../crates/workflow_runtime/src/credentials.rs) |
 | Outbound HTTP for sandboxed nodes | [broker.rs](../crates/workflow_runtime/src/broker.rs) |
+| Linked credentials: ids, labels, consent and per-provider defaults | [linked.rs](../crates/workflow_runtime/src/linked.rs) |
+| Read-only API keys of Claude Code, Codex and opencode | [api_keys.rs](../crates/agent_harness/src/api_keys.rs) |
 | Per-profile endpoint allowlist file | [allowlist.rs](../crates/workflow_runtime/src/allowlist.rs) |
 | Community package install, digest and resolution | [community.rs](../crates/workflow_runtime/src/community.rs) |
 | Per-workflow static data | [static_data.rs](../crates/workflow_runtime/src/static_data.rs) |

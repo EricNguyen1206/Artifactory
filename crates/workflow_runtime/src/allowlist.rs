@@ -60,12 +60,20 @@ pub fn save(root: &Path, profile: Uuid, entries: &[String]) -> Result<()> {
                 .with_context(|| format!("{entry:?} is not an allowed endpoint"))
         })
         .collect::<Result<_>>()?;
-    let path = path(root, profile);
-    let directory = path.parent().context("allowlist path has no directory")?;
+    write_atomic(
+        &path(root, profile),
+        &serde_json::to_vec_pretty(&normalized)?,
+    )
+}
+
+/// Replaces `path` through a staged file readable only by the owner, so a reader never sees
+/// half a file and a failed write keeps the old one.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let directory = path.parent().context("path has no directory")?;
     fs::create_dir_all(directory)?;
-    let staged = directory.join(format!(".{profile}.{}.tmp", Uuid::new_v4()));
-    let written = write_private(&staged, &serde_json::to_vec_pretty(&normalized)?)
-        .and_then(|()| fs::rename(&staged, &path).map_err(Into::into));
+    let staged = directory.join(format!(".{}.tmp", Uuid::new_v4()));
+    let written =
+        write_private(&staged, bytes).and_then(|()| fs::rename(&staged, path).map_err(Into::into));
     if written.is_err() {
         fs::remove_file(&staged).ok();
     }

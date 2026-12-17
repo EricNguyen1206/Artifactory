@@ -1,6 +1,12 @@
 use crate::credentials::{Credential, CredentialType, Injection, SecretStore, Store};
+use agent_harness::api_keys::{Link, Sources};
 use anyhow::{Context, Result, bail, ensure};
-use std::{collections::BTreeMap, fmt, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use url::Url;
 use uuid::Uuid;
 
@@ -80,7 +86,9 @@ pub struct BrokerResponse {
 }
 
 pub struct Broker {
+    root: PathBuf,
     profile: Uuid,
+    linked: Option<Sources>,
     allowed: Vec<AllowedEndpoint>,
     types: BTreeMap<String, CredentialType>,
     credentials: Store,
@@ -99,8 +107,17 @@ impl fmt::Debug for Broker {
 }
 
 impl Broker {
+    /// The production broker: stored credentials in the keyring, and linked credentials read from
+    /// the tools installed on this machine.
     pub fn new(root: &Path, profile: Uuid) -> Result<Self> {
-        Self::with_secrets(root, profile, SecretStore::Keyring)
+        let mut broker = Self::with_secrets(root, profile, SecretStore::Keyring)?;
+        broker.linked = Sources::detect();
+        Ok(broker)
+    }
+
+    pub fn with_linked(mut self, sources: Sources) -> Self {
+        self.linked = Some(sources);
+        self
     }
 
     pub fn with_secrets(root: &Path, profile: Uuid, secrets: SecretStore) -> Result<Self> {
@@ -109,7 +126,9 @@ impl Broker {
             eprintln!("workflow endpoint allowlist: skipped {skipped}");
         }
         Ok(Self {
+            root: root.to_path_buf(),
             profile,
+            linked: None,
             allowed: loaded.endpoints,
             types: crate::credentials::builtin_types()
                 .into_iter()
@@ -161,7 +180,13 @@ impl Broker {
             .context("request url has no port")?;
         // Only this profile's credential contributes domains, and only when the request uses it.
         let credential_domains = match request.credential {
-            Some(id) => self.credentials.allowed_domains(self.profile, id).await?,
+            Some(id) => {
+                let mut domains = self.credentials.allowed_domains(self.profile, id).await?;
+                if let Some(link) = self.linked_link(id).await? {
+                    domains.extend(crate::linked::default_domains(&link));
+                }
+                domains
+            }
             None => Vec::new(),
         };
         ensure!(
@@ -270,8 +295,46 @@ impl Broker {
         })
     }
 
+    async fn linked_link(&self, id: Uuid) -> Result<Option<Link>> {
+        let Some(sources) = &self.linked else {
+            return Ok(None);
+        };
+        if self.credentials.contains(self.profile, id).await? {
+            return Ok(None);
+        }
+        Ok(crate::linked::find(sources, id))
+    }
+
+    /// The key is read here, per request, from the other tool's store and handed straight to the
+    /// request builder. Without the profile's consent nothing is read.
+    async fn resolve_linked(&self, link: &Link, id: Uuid) -> Result<(Injection, Credential)> {
+        let Some(sources) = &self.linked else {
+            bail!("credential not found in this profile");
+        };
+        let tool = agent_harness::api_keys::tool_name(link.harness);
+        ensure!(
+            crate::linked::is_allowed(&self.root, self.profile, link.harness),
+            "Wu needs your permission to read {tool}'s credentials"
+        );
+        let key = sources.read(link)?;
+        let (injection, field_name) = crate::linked::injection(link);
+        Ok((
+            injection,
+            Credential {
+                id,
+                profile: self.profile,
+                kind: "linked".into(),
+                values: BTreeMap::from([(field_name.into(), key.expose().to_owned())]),
+                allowed_domains: Vec::new(),
+            },
+        ))
+    }
+
     async fn resolve(&self, id: Uuid) -> Result<(Injection, Credential)> {
         let Some(credential) = self.credentials.get(self.profile, id).await? else {
+            if let Some(link) = self.linked_link(id).await? {
+                return self.resolve_linked(&link, id).await;
+            }
             bail!("credential not found in this profile");
         };
         let Some(credential_type) = self.types.get(&credential.kind) else {
@@ -916,6 +979,247 @@ mod tests {
         ] {
             assert!(AllowedEndpoint::parse(bad).is_err(), "{bad:?}");
         }
+        Ok(())
+    }
+
+    const LINKED_KEY: &str = "sk-linked-fixture-key-424242";
+
+    struct Linked {
+        harness: Harness,
+        root: tempfile::TempDir,
+        _home: tempfile::TempDir,
+        sources: Sources,
+        id: Uuid,
+    }
+
+    fn write_store(path: &Path, content: &str) -> Result<()> {
+        std::fs::create_dir_all(path.parent().context("directory")?)?;
+        std::fs::write(path, content)?;
+        Ok(())
+    }
+
+    fn codex_link() -> Link {
+        Link {
+            harness: agent_harness::HarnessId::Codex,
+            provider: "openai".into(),
+        }
+    }
+
+    async fn linked_fixture(auth: &str) -> Result<Linked> {
+        let (mut harness, root) = harness(
+            Injection::Bearer,
+            ok_response("Set-Cookie: s=1\r\n", b"fine"),
+        )
+        .await?;
+        let home = tempfile::tempdir()?;
+        let sources = Sources {
+            claude_config_file: home.path().join(".claude.json"),
+            claude_credentials_file: home.path().join(".claude").join(".credentials.json"),
+            codex_auth_file: home.path().join(".codex").join("auth.json"),
+            opencode_auth_file: home.path().join("opencode").join("auth.json"),
+            env: std::sync::Arc::new(|_| None),
+        };
+        write_store(&sources.codex_auth_file, auth)?;
+        harness.broker.linked = Some(sources.clone());
+        let id = crate::linked::id(&codex_link());
+        Ok(Linked {
+            harness,
+            root,
+            _home: home,
+            sources,
+            id,
+        })
+    }
+
+    fn linked_request(fixture: &Linked) -> BrokerRequest {
+        let mut request = get(&format!("http://127.0.0.1:{}/x", fixture.harness.port));
+        request.credential = Some(fixture.id);
+        request
+    }
+
+    fn assert_secret_free(error: &anyhow::Error) {
+        let rendered = format!("{error:#} {error:?}");
+        assert!(!rendered.contains(LINKED_KEY), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn a_linked_credential_is_refused_until_the_profile_allows_the_tool() -> Result<()> {
+        let fixture = linked_fixture(&format!(r#"{{"OPENAI_API_KEY":"{LINKED_KEY}"}}"#)).await?;
+        let scope = fixture.harness.scope;
+        let error = fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await
+            .expect_err("no consent yet");
+        assert!(
+            error
+                .to_string()
+                .contains("permission to read Codex's credentials"),
+            "{error:#}"
+        );
+        assert_secret_free(&error);
+
+        crate::linked::allow(fixture.root.path(), Uuid::new_v4(), "codex")?;
+        let error = fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await
+            .expect_err("another profile's consent does not apply");
+        assert!(error.to_string().contains("permission"), "{error:#}");
+
+        crate::linked::allow(fixture.root.path(), scope.profile, "claude-code")?;
+        assert!(
+            fixture
+                .harness
+                .broker
+                .request(linked_request(&fixture), scope)
+                .await
+                .is_err(),
+            "consent for another tool does not apply"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn after_consent_the_key_reaches_the_server_and_nowhere_else() -> Result<()> {
+        let fixture = linked_fixture(&format!(r#"{{"OPENAI_API_KEY":"{LINKED_KEY}"}}"#)).await?;
+        let scope = fixture.harness.scope;
+        crate::linked::allow(fixture.root.path(), scope.profile, "codex")?;
+        let reply = fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await?;
+        let seen = fixture.harness.server.await?;
+        assert!(
+            seen.to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {LINKED_KEY}").to_ascii_lowercase())
+        );
+        assert_eq!(reply.body, b"fine");
+        assert!(!format!("{reply:?}").contains(LINKED_KEY));
+        assert!(!format!("{:?}", fixture.harness.broker).contains(LINKED_KEY));
+        assert!(!format!("{:?}", fixture.sources).contains(LINKED_KEY));
+        for entry in crate::linked::list(&fixture.sources, fixture.root.path(), scope.profile) {
+            assert!(!format!("{entry:?}").contains(LINKED_KEY));
+        }
+
+        let mut pending = vec![fixture.root.path().to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(directory)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let bytes = std::fs::read(&path)?;
+                    assert!(
+                        !bytes
+                            .windows(LINKED_KEY.len())
+                            .any(|window| window == LINKED_KEY.as_bytes()),
+                        "the key reached {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        assert!(
+            !fixture
+                .harness
+                .broker
+                .credentials()
+                .list(scope.profile)
+                .await?
+                .iter()
+                .any(|credential| credential.id == fixture.id)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oauth_only_or_changed_stores_fail_closed_without_a_secret() -> Result<()> {
+        let fixture = linked_fixture(
+            r#"{"OPENAI_API_KEY":null,"tokens":{"access_token":"chatgpt-oauth-fixture"}}"#,
+        )
+        .await?;
+        let scope = fixture.harness.scope;
+        crate::linked::allow(fixture.root.path(), scope.profile, "codex")?;
+        let error = fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await
+            .expect_err("oauth only");
+        assert!(error.to_string().contains("no API key"), "{error:#}");
+        assert!(!format!("{error:#}").contains("chatgpt-oauth-fixture"));
+
+        std::fs::remove_file(&fixture.sources.codex_auth_file)?;
+        let error = fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await
+            .expect_err("store removed");
+        assert!(error.to_string().contains("credential"), "{error:#}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn linked_credentials_bring_their_provider_host_and_nothing_wider() -> Result<()> {
+        let mut fixture =
+            linked_fixture(&format!(r#"{{"OPENAI_API_KEY":"{LINKED_KEY}"}}"#)).await?;
+        fixture.harness.broker.allowed.clear();
+        let scope = fixture.harness.scope;
+        let mut other_host = get("https://evil.example/v1");
+        other_host.credential = Some(fixture.id);
+        let error = fixture
+            .harness
+            .broker
+            .request(other_host, scope)
+            .await
+            .expect_err("host outside the provider");
+        assert_refused_by_allowlist(&error);
+        let error = fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await
+            .expect_err("local server is not the provider host");
+        assert_refused_by_allowlist(&error);
+
+        let mut provider_host = get("https://api.openai.com/v1/models");
+        provider_host.credential = Some(fixture.id);
+        let error = fixture
+            .harness
+            .broker
+            .request(provider_host, scope)
+            .await
+            .expect_err("allowlist passes, consent is still missing");
+        assert!(error.to_string().contains("permission"), "{error:#}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_anthropic_key_is_sent_as_x_api_key() -> Result<()> {
+        let mut fixture = linked_fixture("{}").await?;
+        write_store(
+            &fixture.sources.claude_config_file,
+            &format!(r#"{{"primaryApiKey":"{LINKED_KEY}"}}"#),
+        )?;
+        let link = Link {
+            harness: agent_harness::HarnessId::ClaudeCode,
+            provider: "anthropic".into(),
+        };
+        fixture.id = crate::linked::id(&link);
+        let scope = fixture.harness.scope;
+        crate::linked::allow(fixture.root.path(), scope.profile, "claude-code")?;
+        fixture
+            .harness
+            .broker
+            .request(linked_request(&fixture), scope)
+            .await?;
+        let seen = fixture.harness.server.await?.to_ascii_lowercase();
+        assert!(seen.contains(&format!("x-api-key: {LINKED_KEY}")), "{seen}");
         Ok(())
     }
 

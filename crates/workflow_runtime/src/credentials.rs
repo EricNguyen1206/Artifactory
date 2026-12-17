@@ -306,6 +306,20 @@ impl Store {
         }
     }
 
+    pub(crate) async fn contains(&self, profile: Uuid, id: Uuid) -> Result<bool> {
+        self.ensure().await?;
+        Ok(
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM credentials WHERE id = ? AND profile = ?",
+            )
+            .bind(id)
+            .bind(profile)
+            .fetch_optional(&self.pool)
+            .await?
+            .is_some(),
+        )
+    }
+
     pub async fn get(&self, profile: Uuid, id: Uuid) -> Result<Option<Credential>> {
         self.ensure().await?;
         let row = sqlx::query_scalar::<_, String>(

@@ -194,6 +194,7 @@ pub trait Harness: Send + Sync {
 pub mod accounts;
 pub mod acp;
 pub mod antigravity;
+pub mod api_keys;
 mod catalog;
 mod catalog_failure;
 pub use catalog_failure::{CatalogFailure, CatalogFailureCode};

@@ -543,7 +543,7 @@ The n8n-layout [shell](../components/pages/ai_workflow/src/panel/n8n.rs) follows
 
 - A blocked node and its downstream wires draw with the warning color and a dashed border. Output ports carry labels: IF true and false, Split in Batches done and loop, Switch by number. A disabled node carries a muted Disabled label. The import badge names the reason a Split in Batches loop is blocked.
 - The node details view edits only values a single-line editor holds exactly: short single-line strings, numbers and booleans. Longer text, multi-line text, objects, arrays and null show read-only with a note so nothing truncated is written back. Settings are read-only on an unresolved node.
-- The credential form is generated from the credential type and masks secret fields.
+- The credential form is generated from the credential type and masks secret fields. The credential selector lists linked credentials beside stored ones ("Claude Code · API key", "Codex · API key", "opencode · provider"). One without an API key is disabled and says so. One the profile has not allowed yet shows an Allow Wu to read it button.
 - The executions view shows an explicit empty state when step data is unavailable.
 
 ## Visual evidence

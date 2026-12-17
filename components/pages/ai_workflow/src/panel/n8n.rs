@@ -99,6 +99,8 @@ pub enum ShellEvent {
     NodeChanged(Box<Node>),
     /// The detail panel was closed; the owner flushes pending edits.
     Deselected,
+    /// The user agreed that this profile may read the named tool's credentials.
+    AllowLinkedCredential(String),
     ImportConfirmed(Vec<u8>),
     UpgradePreviewRequested,
     UpgradeConfirmed,

@@ -141,6 +141,15 @@ pub struct CredentialChoice {
     pub id: Uuid,
     pub name: String,
     pub kind: String,
+    /// Set when the credential points at a key another tool holds.
+    pub linked: Option<LinkedState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedState {
+    pub tool: String,
+    pub has_api_key: bool,
+    pub allowed: bool,
 }
 
 /// A saved workflow reads back with rewritten `source` objects (keys the editor does not
@@ -446,6 +455,10 @@ impl WorkflowShell {
         self.credentials = choices;
         self.credential_types = types;
         cx.notify();
+    }
+
+    pub fn allow_linked(&mut self, tool: &str, cx: &mut Context<Self>) {
+        cx.emit(ShellEvent::AllowLinkedCredential(tool.to_owned()));
     }
 
     pub fn credential_choices(&self) -> &[CredentialChoice] {
@@ -1112,7 +1125,9 @@ pub(super) fn render_settings(
     let choices: Vec<&CredentialChoice> = shell
         .credentials
         .iter()
-        .filter(|choice| kinds.contains(&&choice.kind))
+        .filter(|choice| {
+            kinds.contains(&&choice.kind) || (choice.linked.is_some() && !kinds.is_empty())
+        })
         .collect();
     let credential_forms: Vec<&CredentialType> = shell
         .credential_types
@@ -1194,19 +1209,39 @@ pub(super) fn render_settings(
         })
         .children(choices.into_iter().enumerate().map(|(index, choice)| {
             let (node_id, id) = (node_id.to_string(), choice.id);
-            let label = format!("{} ({})", choice.name, choice.kind);
-            Button::new(("ndv-credential", index), label)
-                .style(if node.credential == Some(id) {
-                    ButtonStyle::Filled
-                } else {
-                    ButtonStyle::Subtle
-                })
-                .disabled(!resolved)
-                .on_click(
-                    cx.listener(move |shell, _, _, cx| {
-                        shell.set_credential(&node_id, Some(id), cx)
-                    }),
+            let usable = choice
+                .linked
+                .as_ref()
+                .is_none_or(|linked| linked.has_api_key);
+            let label = if choice.linked.is_some() {
+                choice.name.clone()
+            } else {
+                format!("{} ({})", choice.name, choice.kind)
+            };
+            let needs_permission = choice
+                .linked
+                .as_ref()
+                .filter(|linked| linked.has_api_key && !linked.allowed)
+                .map(|linked| linked.tool.clone());
+            h_flex()
+                .gap_1()
+                .child(
+                    Button::new(("ndv-credential", index), label)
+                        .style(if node.credential == Some(id) {
+                            ButtonStyle::Filled
+                        } else {
+                            ButtonStyle::Subtle
+                        })
+                        .disabled(!resolved || !usable)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.set_credential(&node_id, Some(id), cx)
+                        })),
                 )
+                .children(needs_permission.map(|tool| {
+                    Button::new(("ndv-credential-allow", index), "Allow Wu to read it")
+                        .style(ButtonStyle::Subtle)
+                        .on_click(cx.listener(move |shell, _, _, cx| shell.allow_linked(&tool, cx)))
+                }))
         }))
         .children(credential_forms.into_iter().map(render_credential_form))
         .child(

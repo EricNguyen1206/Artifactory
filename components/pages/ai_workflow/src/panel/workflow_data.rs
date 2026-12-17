@@ -253,14 +253,19 @@ impl WorkflowPanel {
             return;
         };
         let runtime_root = self.runtime_root.clone();
+        let sources = self.linked_sources.clone();
         let listing = gpui_tokio::Tokio::spawn_result(cx, async move {
-            workflow_runtime::credentials::list_kinds(&runtime_root, profile).await
+            let stored = workflow_runtime::credentials::list_kinds(&runtime_root, profile).await?;
+            let linked = sources
+                .map(|sources| workflow_runtime::linked::list(&sources, &runtime_root, profile))
+                .unwrap_or_default();
+            Ok((stored, linked))
         });
         self.edit.credentials = Some(cx.spawn(async move |this, cx| {
             let result = listing.await;
             if let Err(error) = this.update(cx, |panel, cx| {
                 let choices = match result {
-                    Ok(kinds) => kinds
+                    Ok((stored, linked)) => stored
                         .into_iter()
                         .map(|(id, kind)| n8n::CredentialChoice {
                             name: format!(
@@ -269,7 +274,18 @@ impl WorkflowPanel {
                             ),
                             id,
                             kind,
+                            linked: None,
                         })
+                        .chain(linked.into_iter().map(|entry| n8n::CredentialChoice {
+                            id: entry.id,
+                            name: entry.label,
+                            kind: "linked".into(),
+                            linked: Some(n8n::LinkedState {
+                                tool: entry.tool.into(),
+                                has_api_key: entry.has_api_key,
+                                allowed: entry.allowed,
+                            }),
+                        }))
                         .collect(),
                     Err(error) => {
                         panel.status_message =
@@ -289,6 +305,23 @@ impl WorkflowPanel {
                 log::debug!("Workflow panel closed before credentials loaded: {error}");
             }
         }));
+    }
+
+    /// The user confirmed that this profile may read the tool's credentials.
+    pub(super) fn allow_linked_credential(&mut self, tool: &str, cx: &mut Context<Self>) {
+        let Some(profile) = self.builder.library.as_ref().map(|library| library.profile) else {
+            return;
+        };
+        match workflow_runtime::linked::allow(&self.runtime_root, profile, tool) {
+            Ok(()) => self.load_credentials(cx),
+            Err(error) => {
+                self.status_message = Some((
+                    format!("Cannot save your permission: {error:#}").into(),
+                    true,
+                ));
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn apply_node_change(&mut self, node: &Node, cx: &mut Context<Self>) {
@@ -582,6 +615,98 @@ mod tests {
             assert!(shell.credential_choices().is_empty());
         });
         Ok(())
+    }
+
+    fn wait_for_credentials(
+        shell: &Entity<n8n::WorkflowShell>,
+        cx: &mut TestAppContext,
+        ready: impl Fn(&[n8n::CredentialChoice]) -> bool,
+    ) {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if shell.read_with(cx, |shell, _| ready(shell.credential_choices())) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    async fn linked_credentials_are_listed_without_values_and_need_permission(
+        cx: &mut TestAppContext,
+    ) {
+        const KEY: &str = "sk-panel-fixture-key-777";
+        let fixture = fixture(cx).expect("fixture");
+        let home = tempfile::tempdir().expect("home");
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).expect("codex dir");
+        std::fs::write(
+            codex.join("auth.json"),
+            format!(r#"{{"OPENAI_API_KEY":"{KEY}"}}"#),
+        )
+        .expect("auth");
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).expect("claude dir");
+        std::fs::write(
+            claude.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"oauth-fixture"}}"#,
+        )
+        .expect("credentials");
+        fixture.panel.update(cx, |panel, _| {
+            panel.linked_sources = Some(agent_harness::api_keys::Sources {
+                claude_config_file: home.path().join(".claude.json"),
+                claude_credentials_file: claude.join(".credentials.json"),
+                codex_auth_file: codex.join("auth.json"),
+                opencode_auth_file: home.path().join("opencode").join("auth.json"),
+                env: Arc::new(|_| None),
+            });
+        });
+        open(&fixture, cx);
+        let shell = shell(&fixture, cx);
+        wait_for_credentials(&shell, cx, |choices| choices.len() == 2);
+        shell.read_with(cx, |shell, _| {
+            let choices = shell.credential_choices();
+            let names: Vec<&str> = choices.iter().map(|choice| choice.name.as_str()).collect();
+            assert_eq!(names, ["Claude Code · no API key", "Codex · API key"]);
+            let states: Vec<_> = choices
+                .iter()
+                .map(|choice| {
+                    choice
+                        .linked
+                        .as_ref()
+                        .map(|linked| (linked.has_api_key, linked.allowed))
+                })
+                .collect();
+            assert_eq!(states, [Some((false, false)), Some((true, false))]);
+            assert!(!format!("{choices:?}").contains(KEY));
+        });
+
+        shell.update(cx, |shell, cx| shell.allow_linked("codex", cx));
+        wait_for_credentials(&shell, cx, |choices| {
+            choices
+                .iter()
+                .any(|choice| choice.linked.as_ref().is_some_and(|linked| linked.allowed))
+        });
+        shell.read_with(cx, |shell, _| {
+            let allowed: Vec<&str> = shell
+                .credential_choices()
+                .iter()
+                .filter(|choice| choice.linked.as_ref().is_some_and(|linked| linked.allowed))
+                .map(|choice| choice.name.as_str())
+                .collect();
+            assert_eq!(allowed, ["Codex · API key"]);
+        });
+        let runtime_root = fixture
+            .panel
+            .read_with(cx, |panel, _| panel.runtime_root.clone());
+        let consent = std::fs::read_to_string(
+            runtime_root
+                .join("linked_consent")
+                .join(format!("{}.json", fixture.profile)),
+        )
+        .expect("consent file");
+        assert_eq!(consent, r#"["codex"]"#);
+        assert!(!consent.contains(KEY));
     }
 
     #[gpui::test]

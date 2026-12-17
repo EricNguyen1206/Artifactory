@@ -436,6 +436,8 @@ pub struct WorkflowPanel {
     shell: Entity<n8n::WorkflowShell>,
     pending_upgrade: Option<crate::graph::N8nUpgradePreview>,
     runtime_root: PathBuf,
+    /// Where the other tools keep their logins. Tests leave it empty so none is ever read.
+    linked_sources: Option<agent_harness::api_keys::Sources>,
     edit: workflow_data::EditState,
     run_history: Vec<n8n::RunRecord>,
     catalog_notice: Option<SharedString>,
@@ -1236,6 +1238,9 @@ impl WorkflowPanel {
                 n8n::ShellEvent::FitView => {}
                 n8n::ShellEvent::NodeChanged(node) => panel.apply_node_change(node, cx),
                 n8n::ShellEvent::Deselected => panel.flush_node_edits(cx),
+                n8n::ShellEvent::AllowLinkedCredential(tool) => {
+                    panel.allow_linked_credential(tool, cx)
+                }
                 n8n::ShellEvent::ImportConfirmed(bytes) => panel.import_n8n(bytes.clone(), cx),
                 n8n::ShellEvent::UpgradePreviewRequested => panel.preview_n8n_upgrade(cx),
                 n8n::ShellEvent::UpgradeConfirmed => panel.confirm_n8n_upgrade(cx),
@@ -1260,6 +1265,11 @@ impl WorkflowPanel {
             shell,
             pending_upgrade: None,
             runtime_root: paths::state_dir().join("workflows"),
+            linked_sources: if cfg!(test) {
+                None
+            } else {
+                agent_harness::api_keys::Sources::detect()
+            },
             edit: Default::default(),
             run_history: Vec::new(),
             catalog_notice: None,

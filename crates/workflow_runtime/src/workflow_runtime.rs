@@ -6,6 +6,7 @@ pub mod credentials;
 #[cfg(all(unix, feature = "test-support"))]
 #[path = "../tests/journeys/fixtures.rs"]
 pub mod journeys;
+pub mod linked;
 pub mod static_data;
 pub mod store;
 pub use store::{Effect, Store, StoreError};
